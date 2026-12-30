@@ -11,7 +11,6 @@ use crate::authority::policy::{Extension, FsOp, GrantStack, Layer};
 use crate::error::Error;
 use crate::path::{Dir, EntryName, LeafMode, Located, Visibility, Writing, utf8, walk};
 use crate::shell::runtime::Shell;
-use std::io::Write as _;
 
 const FOLDER: &str = "output";
 
@@ -21,9 +20,7 @@ impl Shell {
         let target = self.kept()?.absent(EntryName::fresh("").ok()?);
         let target = self.writable(target)?;
         let name = utf8(target.real().as_path()).ok()?.to_owned();
-        let mut file = target.stage_vacant(Visibility::Private).ok()?;
-        file.file().write_all(bytes).ok()?;
-        file.install_vacant().ok()?;
+        target.write_new(bytes, Visibility::Private).ok()?;
         Some(name)
     }
 

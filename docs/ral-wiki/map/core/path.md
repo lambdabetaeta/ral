@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 99206dd03
-generated_at_date: 2026-12-29
+generated_at_commit: a20913dfd
+generated_at_date: 2026-12-30
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
 
@@ -21,7 +21,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 ## Physical, through held objects
 
 - `handle.rs`, `handle/` — the physical resolver. `object.rs` defines `OpenDirectory`, `Dir`, `Located`, and the authority markers `Unjudged`, `Reading`, `Writing`, `Installing`; `object/{directory,read,write}.rs` define handle-relative operations; `resolve.rs` defines `walk`, `walk_dir`, `walk_lenient`, `walk_excluded` and `standing`, which tells what is absent from what cannot be seen; `trace.rs` defines `Trace`, `RealPath`, `ObjectId`, `ObjectStat`, `Step`; `exclusion.rs` defines `Excluded` (`evidence`), `ExclusionEvidence`, `Walked`; `names.rs` defines `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` defines `failure_trace`.
-- `handle/{linux,macos,windows,unix}.rs` — per-host walk steps and held-directory rename; `Rename::Vacant` uses native no-replace operations. Linux also provides `mutable_by` for a held object and `kinds` for directory entry types.
+- `handle/{linux,macos,windows,unix}.rs` — per-host walk steps and held-directory rename. `Located::write_new`, for a free name, and a staged `>` both end in `StagedWrite::land`: flush, then rename. Each has an answer on every file system. `sync_file` asks a Mac's share, which has no full flush, for the plain one. Where Unix has no rename that refuses a taken name (NFS, a FAT disk on a Mac), an empty file made exclusively takes the name first, and is replaced; a kill between the two leaves it empty. Windows falls back to the older rename class. Linux also provides `mutable_by` for a held object and `kinds` for directory entry types.
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `overlaps_folded`, `Excluded::matches` (an exclusion under `collision_key`), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).

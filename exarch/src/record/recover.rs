@@ -17,7 +17,7 @@ use super::{
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
-use ral_core::own::OwnDir;
+use ral_core::own::{OwnDir, sync_file};
 use ral_core::path::CwdPath;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -558,7 +558,7 @@ impl Recovery {
         let uncertain = |stage, error: io::Error| Unwritten::Uncertain(failed(dir, stage, &error));
         if tear(scanned, measured_len).is_some() {
             file.set_len(scanned.end)
-                .and_then(|()| file.sync_data())
+                .and_then(|()| sync_file(&file))
                 .map_err(untouched)?;
             crate::crash::hit(crate::crash::Point::ResumeTruncated);
         }
@@ -574,8 +574,7 @@ impl Recovery {
         let reaching = batch.len();
         write_through(&file, batch, reaching)
             .map_err(|error| uncertain(RecordingStage::Append, error))?;
-        file.sync_data()
-            .map_err(|error| uncertain(RecordingStage::Sync, error))?;
+        sync_file(&file).map_err(|error| uncertain(RecordingStage::Sync, error))?;
         Ok(draft.install(file))
     }
 }

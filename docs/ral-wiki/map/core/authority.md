@@ -1,5 +1,5 @@
 ---
-generated_at_commit: aa65c3b6c
+generated_at_commit: a20913dfd
 generated_at_date: 2026-12-30
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
@@ -44,9 +44,10 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ## `core/src/own.rs`, `own/`
 
-- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `read_laid` (a file that anybody may have laid there), `open_named`, `kind_named`, `create_named`, `download` (a new file in the user's folder, with the mark that macOS and Windows have for one from elsewhere); authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own`.
+- `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `read_laid` (a file that anybody may have laid there), `open_named`, `kind_named`, `write_named`, `download` (a new file in the user's folder, with the mark that macOS and Windows have for one from elsewhere); authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own`.
 - `OwnDir::{xdg_existing, xdg_fresh, position}` — uncached XDG lookup, with creation only in `xdg_fresh`, and the held directory's resolved position.
-- `OwnDir::{create_dir, try_stat, rename_vacant, publish}` — exclusive directory creation, absence-sensitive stat, and no-replace rename or publication. `publish_beside` takes the next number where the name is taken, and leaves the sync of the directory to its caller. `publish` returns the installed read-write handle; Windows does not sync the directory namespace.
+- `OwnDir::{create_dir, try_stat}` — exclusive directory creation, and a stat that tells absence.
+- `OwnDir::{write_new, write_beside, replace, store}`, `UserFile::{seed, replace}` and `write_named` take the bytes and the name, and end in `StagedWrite::land` ([[map/core/path|path]]), so at the name the file is whole or as it was. `write_new` refuses a taken name, syncs the directory and returns the read-write handle; `write_beside` takes the next number where the name is taken, and leaves the sync of the directory to its caller. What is written in place is a lock or a journal (`open_write`, `append`), which goes to the disk by `sync_file`.
 - `own/site.rs` — `Silent::{Read, Write}` mark the authority mints; `Silent::ListEntryName` marks the Unicode check for listing entries.
 
 ## See also

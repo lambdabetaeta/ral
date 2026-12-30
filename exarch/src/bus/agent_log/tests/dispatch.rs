@@ -409,7 +409,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
 
     let dir = fixture_dir("dispatch-cut-image");
     drop(
-        dir.publish(RECORD, &cut, ral_core::path::Visibility::Private)
+        dir.write_new(RECORD, &cut, ral_core::path::Visibility::Private)
             .unwrap(),
     );
     let started = scanned(&dir).replay.head(live.id()).started.clone();

@@ -456,7 +456,7 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     let known = |entry: &Stored| {
         entry.name == record::RECORD
             || BEFORE_LOG.contains(&entry.name.as_str())
-            || entry.is_unpublished()
+            || entry.is_half_made()
     };
     let unsaid = || {
         (folder.list()).is_ok_and(|left| left.iter().all(known))

@@ -426,7 +426,7 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
         panic!("one active scratch in {cache}")
     };
     let old = cache.dir(name).unwrap();
-    old.publish("old-marker", b"before restart", Visibility::Private)
+    old.write_new("old-marker", b"before restart", Visibility::Private)
         .unwrap();
     cut(
         &fixture,
@@ -447,7 +447,7 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     let fresh = cache.dir(name).unwrap();
     assert!(!old.same_directory(&fresh));
     assert!(fresh.dir("tmp").is_ok());
-    old.publish("old-fd", b"after replacement", Visibility::Private)
+    old.write_new("old-fd", b"after replacement", Visibility::Private)
         .unwrap();
     assert_eq!(old.read("old-marker").unwrap(), b"before restart");
     assert!(fresh.try_stat("old-marker").unwrap().is_none());
@@ -679,13 +679,13 @@ fn certified(run: &OwnDir) -> Cursor {
 fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> OwnDir {
     let run = fixture.make_run(name);
     let _lock = RunLock::try_acquire(&run).unwrap();
-    run.publish(
+    run.write_new(
         "scratch",
         &source.read("scratch").unwrap(),
         Visibility::Private,
     )
     .unwrap();
-    run.publish(RECORD, bytes, Visibility::Private).unwrap();
+    run.write_new(RECORD, bytes, Visibility::Private).unwrap();
     run
 }
 

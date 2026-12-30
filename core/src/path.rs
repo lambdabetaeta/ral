@@ -50,7 +50,7 @@ pub use handle::{
     Authority, Dir, DirEntry, EntryName, Excluded, ExclusionEvidence, Handle, Kind, LeafMode,
     Listing, Located, NotAnEntryName, ObjectId, Op, Reading, RealPath, RootName, ScopedDir, Stat,
     Step, Trace, Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, open_discard,
-    walk, walk_dir, walk_lenient,
+    sync_file, walk, walk_dir, walk_lenient,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use handle::{Standing, chmod_by, mutable_by, standing};

@@ -169,7 +169,7 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
     for bytes in [b"".as_slice(), b"{head".as_slice(), sealed.as_bytes()] {
         let dir = fixture_dir("damaged-head");
         drop(
-            dir.publish(RECORD, bytes, ral_core::path::Visibility::Private)
+            dir.write_new(RECORD, bytes, ral_core::path::Visibility::Private)
                 .unwrap(),
         );
         let refused = scan(dir.open_update(RECORD).unwrap(), &dir).err().unwrap();

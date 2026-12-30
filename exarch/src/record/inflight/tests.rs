@@ -104,7 +104,7 @@ fn answer(lines: impl IntoIterator<Item = Line>, restarted: bool) -> String {
         bytes: 0..head.len() as u64,
         sum,
     };
-    let mut file = dir.publish(RECORD, &head, Visibility::Private).unwrap();
+    let mut file = dir.write_new(RECORD, &head, Visibility::Private).unwrap();
     let mut end = Cursor {
         commit: 1,
         end: head.len() as u64,

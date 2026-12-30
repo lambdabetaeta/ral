@@ -263,7 +263,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         ("machine-gone", &cut, true),
     ] {
         let run = OwnDir::for_test(tag).unwrap();
-        run.publish(RECORD, log, ral_core::path::Visibility::Private)
+        run.write_new(RECORD, log, ral_core::path::Visibility::Private)
             .unwrap();
         let scan = || recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
         let mut tree = scan();

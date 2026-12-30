@@ -117,7 +117,7 @@ impl Scratch {
             root: root.path().to_owned(),
             stem,
         };
-        run.publish(BINDING, &to_datum_vec(binding), Visibility::Private)?;
+        run.write_new(BINDING, &to_datum_vec(binding), Visibility::Private)?;
         crate::crash::hit(crate::crash::Point::ScratchBound);
         Ok(scratch)
     }
@@ -312,7 +312,7 @@ impl SharedScratch {
 
     /// A new mark for the engine `id`, locked for as long as this process lives. An id is used once.
     pub(crate) fn claim(&self, id: &str) -> io::Result<File> {
-        self.dir.publish(id, b"", Visibility::Secret)?;
+        self.dir.write_new(id, b"", Visibility::Secret)?;
         let mark = self.dir.open_update(id)?;
         rustix::fs::fcntl_lock(&mark, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
         Ok(mark)
@@ -450,17 +450,10 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
     if root.try_stat(item)?.is_none() {
         return Ok(());
     }
-    loop {
-        let retired = format!("{RETIRED_PREFIX}{}", random_stem()?);
-        match root.rename_vacant(item, &retired) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            result => {
-                result?;
-                crate::crash::hit(crate::crash::Point::ScratchRetired);
-                return Ok(());
-            }
-        }
-    }
+    // Under the namespace's lock nobody has this name.
+    root.rename(item, &format!("{RETIRED_PREFIX}{}", random_stem()?))?;
+    crate::crash::hit(crate::crash::Point::ScratchRetired);
+    Ok(())
 }
 
 /// Remove what `app`'s dead runs left in their scratch, or say why some of it is still there.
@@ -634,7 +627,7 @@ mod tests {
 
                 let stale = root.create_dir(item).unwrap();
                 let marker = stale
-                    .publish("marker", b"crashed owner", Visibility::Private)
+                    .write_new("marker", b"crashed owner", Visibility::Private)
                     .unwrap();
                 let resume =
                     || Scratch::resumed(EXARCH, &run, RunLock::try_existing(&run).unwrap());

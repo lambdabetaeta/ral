@@ -209,7 +209,7 @@ fn walks_stay_off_the_other_link(dir: &Path, walked: &str, other: &str) {
     let loc = located_with(&dir.join(walked), LeafMode::Follow).unwrap();
     let mut staged = loc.stage(Visibility::Public).unwrap();
     staged.file().write_all(b"new").unwrap();
-    staged.publish().unwrap();
+    staged.replace().unwrap();
     assert_eq!(read_all(&dir.join(walked)), "new");
     assert_eq!(read_all(&dir.join(other)), "old");
 }

@@ -25,7 +25,8 @@ pub(crate) use object::{
 };
 pub use object::{
     Authority, Dir, DirEntry, Handle, LeafMode, Listing, Located, Op, Reading, ScopedDir, Unjudged,
-    Visibility, Vouched, Writing, exists, kind_of, open_discard, walk, walk_dir, walk_lenient,
+    Visibility, Vouched, Writing, exists, kind_of, open_discard, sync_file, walk, walk_dir,
+    walk_lenient,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use object::{Standing, chmod_by, mutable_by, standing};

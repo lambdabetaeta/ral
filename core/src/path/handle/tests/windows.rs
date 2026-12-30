@@ -298,8 +298,8 @@ fn a_held_prefix_refuses_a_rename_while_it_lives() {
 /// Enumeration supplies names only; a volume whose handle answers no 128-bit
 /// id still lists with the same 64-bit identity as [`ObjectId::of`], and a
 /// zero reparse tag where that class is unsupported. It creates a directory
-/// under the held one, and its atomic write fails, for want of
-/// `FileRenameInfoEx`, leaving no sibling. `RAL_TEST_FAT_VOLUME` names a
+/// under the held one, and its writes land, over a file and at a free name,
+/// but not at a taken one, leaving no sibling. `RAL_TEST_FAT_VOLUME` names a
 /// directory on such a volume, a FAT VHD, which may be mounted with no drive
 /// letter (a `\\?\Volume{GUID}\` spelling).
 #[test]
@@ -334,8 +334,18 @@ fn a_listing_uses_the_handles_64_bit_identity_on_a_volume_without_128_bit_ids() 
     assert!(at("made").is_dir());
     let mut staged = walked(&at("f")).stage(Visibility::Public).unwrap();
     staged.file().write_all(b"new").unwrap();
-    assert!(staged.publish().is_err());
-    assert_eq!(names_in(tmp.path()), ["d", "f", "made"]);
+    staged.replace().unwrap();
+    assert_eq!(read_all(&at("f")), "new");
+    let vacant = |body: &[u8]| {
+        writing(dir.absent(name("g")))
+            .write_new(body, Visibility::Public)
+            .map(drop)
+    };
+    vacant(b"new").unwrap();
+    let taken = vacant(b"other").unwrap_err();
+    assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(read_all(&at("g")), "new");
+    assert_eq!(names_in(tmp.path()), ["d", "f", "g", "made"]);
 }
 
 /// A directory step holds the directory in place by asking the traverse right
@@ -437,7 +447,7 @@ fn a_dropped_or_failed_staged_write_leaves_no_sibling() {
     let old = tmp.path().join("old");
     std::fs::rename(&f, &old).unwrap();
     std::fs::create_dir(&f).unwrap();
-    assert!(staged.publish().is_err());
+    assert!(staged.replace().is_err());
     std::fs::remove_file(&old).unwrap();
     assert_eq!(names_in(tmp.path()), ["f"]);
     assert!(f.is_dir());
@@ -593,17 +603,19 @@ fn a_component_renamed_is_adopted_and_one_moved_is_refused() {
 
 /// The commit renames the staged sibling by its handle with the held
 /// directory as `RootDirectory`, over a target the walk held and into a name
-/// the walk found absent alike; no sibling is left beside it.
+/// the walk found absent alike, though another has it open, as only
+/// `FileRenameInformationEx` can; no sibling is left beside it.
 #[test]
-fn publish_through_file_rename_information_ex_lands_the_file() {
+fn a_replace_lands_the_file_though_another_reads_the_old_one() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("f"), b"old").unwrap();
+    let _reader = File::open(tmp.path().join("f")).unwrap();
     for (leaf, before) in [("f", "old"), ("g", "")] {
         let located = walked(&tmp.path().join(leaf));
         assert_eq!(located.stat().is_some(), !before.is_empty());
         let mut staged = located.stage(Visibility::Public).unwrap();
         staged.file().write_all(b"new").unwrap();
-        staged.publish().unwrap();
+        staged.replace().unwrap();
         assert_eq!(read_all(&tmp.path().join(leaf)), "new");
     }
     let mut names: Vec<_> = std::fs::read_dir(tmp.path())
@@ -614,10 +626,10 @@ fn publish_through_file_rename_information_ex_lands_the_file() {
     assert_eq!(names, ["f", "g"]);
 }
 
-/// Publication uses both handles, not the source name or the directory's old
+/// A rename uses both handles, not the source name or the directory's old
 /// path, even when those names have moved and the old path is occupied again.
 #[test]
-fn publication_keeps_the_held_directory_and_source_after_they_are_renamed() {
+fn a_rename_keeps_the_held_directory_and_source_after_they_are_renamed() {
     let tmp = tempfile::tempdir().unwrap();
     let original = tmp.path().join("original");
     let moved = tmp.path().join("moved");
@@ -625,7 +637,7 @@ fn publication_keeps_the_held_directory_and_source_after_they_are_renamed() {
     let dir = attributes_of(&original);
     std::fs::rename(&original, &moved).unwrap();
     std::fs::create_dir(&original).unwrap();
-    let target = "published-\u{1f4c4}";
+    let target = "landed-\u{1f4c4}";
     std::fs::write(original.join(target), b"untouched").unwrap();
 
     let from = name("staged");
@@ -885,7 +897,7 @@ fn a_staged_write_is_owner_only_when_it_is_secret() {
         assert!(!dacl_of(&at).0, "the leaf inherits before it is replaced");
         let mut staged = walked(&at).stage(visibility).unwrap();
         staged.file().write_all(b"new").unwrap();
-        staged.publish().unwrap();
+        staged.replace().unwrap();
         assert_eq!(read_all(&at), "new");
         let (protected, aces) = dacl_of(&at);
         assert_eq!(protected, owner_only, "{visibility:?}");

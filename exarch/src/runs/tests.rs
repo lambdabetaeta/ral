@@ -107,7 +107,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             let unpublished = new(3);
             let held = new(4);
             let lock = app::RunLock::try_acquire(&held).unwrap();
-            held.publish(app::RECORD, b"torn head", Visibility::Private)
+            held.write_new(app::RECORD, b"torn head", Visibility::Private)
                 .unwrap();
 
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
@@ -260,7 +260,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
             let item = scratch_path.file_name().unwrap().to_str().unwrap();
             let stale = cache.create_dir(item).unwrap();
             stale
-                .publish("proof", b"old scratch", Visibility::Private)
+                .write_new("proof", b"old scratch", Visibility::Private)
                 .unwrap();
             let binding = run.read("scratch").unwrap();
 
@@ -501,7 +501,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             let placed = new(3, &at("jail"), false, Some("at a place"));
             let damaged = nth(&project, 4);
             damaged
-                .publish(app::RECORD, b"torn", Visibility::Private)
+                .write_new(app::RECORD, b"torn", Visibility::Private)
                 .unwrap();
             let living = new(5, &ShellLocation::Here, false, None);
             let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&living)).unwrap();
@@ -769,7 +769,7 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
                 let run = nth(&project, second);
                 drop(app::RunLock::try_acquire(&run).unwrap());
                 scratch(&run);
-                run.publish(app::STDERR_LOG, b"words", Visibility::Private)
+                run.write_new(app::STDERR_LOG, b"words", Visibility::Private)
                     .unwrap();
                 run
             };
@@ -783,13 +783,12 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             // Killed as it wrote its binding, or its log.
             let writing = {
                 let run = begun(6);
-                let staged = run.create_fresh(".ral-write-", ".0", Visibility::Private);
-                staged.unwrap();
+                run.open_write(".ral-write-0.0").unwrap();
                 name(&run)
             };
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
-            more.publish("notes", b"", Visibility::Private).unwrap();
+            more.write_new("notes", b"", Visibility::Private).unwrap();
             start(&logged);
             let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
             let staged = Decision::Stage(NonEmpty::one(words));
@@ -798,7 +797,7 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
             let windows = app::EXARCH.windows().unwrap();
             for run in [&dead, &young] {
-                (windows.publish(&format!("{run}.sock"), b"", Visibility::Private)).unwrap();
+                (windows.write_new(&format!("{run}.sock"), b"", Visibility::Private)).unwrap();
             }
             sweep_unbegun(app::EXARCH, cwd);
             let listened: Vec<_> = (windows.list().unwrap().into_iter())
@@ -860,7 +859,7 @@ fn each_given_file_is_saved_under_its_own_name() {
             let files = run.make_dir(app::FILES).unwrap();
             for bytes in [b"first".as_slice(), b"second"] {
                 files
-                    .publish_beside("poster.pdf", bytes, Visibility::Private)
+                    .write_beside("poster.pdf", bytes, Visibility::Private)
                     .unwrap();
             }
             let downloads = tempfile::tempdir().unwrap();

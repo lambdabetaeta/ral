@@ -765,16 +765,19 @@ impl Draft {
     /// Publish the draft as a new run's record, atomically.
     pub(crate) fn publish(self) -> Result<Recovered, Unwritten> {
         let dir = self.replay.run_dir();
+        let write = || dir.write_new(RECORD, &self.bytes, Visibility::Private);
         #[cfg(not(any(test, feature = "test-util")))]
-        let publication = dir.publish(RECORD, &self.bytes, Visibility::Private);
+        let publication = write();
         #[cfg(any(test, feature = "test-util"))]
-        let publication = ral_core::own::on_publish(
+        let publication = ral_core::test_access::on_landing(
             || crate::crash::hit(crate::crash::Point::StartStaged),
-            || crate::crash::hit(crate::crash::Point::StartPublished),
-            || dir.publish(RECORD, &self.bytes, Visibility::Private),
+            write,
         );
         match publication {
-            Ok(file) => Ok(self.install(file)),
+            Ok(file) => {
+                crate::crash::hit(crate::crash::Point::StartPublished);
+                Ok(self.install(file))
+            }
             Err(error) => {
                 let error = failed(dir, RecordingStage::Append, &error.into());
                 Err(match dir.try_stat(RECORD) {
@@ -941,7 +944,7 @@ impl Log {
     /// The sync of the lines written so far, to run without holding the log.
     pub(crate) fn syncer(&self) -> impl FnOnce() -> io::Result<()> + use<> {
         let file = Arc::clone(&self.file);
-        move || file.sync_data()
+        move || ral_core::own::sync_file(&file)
     }
 
     /// `agent`'s state as replaying the run's lines gives it.

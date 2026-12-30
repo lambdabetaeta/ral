@@ -141,20 +141,14 @@ pub enum KernelReply {
 #[strum(serialize_all = "kebab-case")]
 pub enum WindowsPathOperation {
     StoredName,
-    Rename,
     Remove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
 #[error("{}", words(self))]
-#[allow(
-    clippy::enum_variant_names,
-    reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their encoded labels"
-)]
 #[strum(serialize_all = "kebab-case")]
 pub enum WindowsInformationClass {
     FileNormalizedNameInfo,
-    FileRenameInformationEx,
     FileDispositionInformationEx,
 }
 

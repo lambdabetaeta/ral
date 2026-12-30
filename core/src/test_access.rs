@@ -21,7 +21,26 @@ use crate::shell::concurrency::HandleInner;
 use crate::shell::runtime::{Mooring, Settled, Shell};
 use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;
+use std::cell::Cell;
 use std::sync::Arc;
+
+thread_local! {
+    static ON_LANDING: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// Run `f`, each file that this thread lands calling `staged` once it is synced.
+pub fn on_landing<T>(staged: fn(), f: impl FnOnce() -> T) -> T {
+    ON_LANDING.set(Some(staged));
+    let done = f();
+    ON_LANDING.set(None);
+    done
+}
+
+pub(crate) fn landing() {
+    if let Some(staged) = ON_LANDING.get() {
+        staged();
+    }
+}
 
 /// The builtin's cached closed scheme.
 pub fn builtin_scheme(entry: &BuiltinEntry) -> &Arc<Scheme> {

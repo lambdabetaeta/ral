@@ -52,7 +52,7 @@ impl Dispatch<'_> {
         // The folder may be new.
         run.sync().map_err(unkept)?;
         let (kept, _) = files
-            .publish_beside(name, bytes, Visibility::Private)
+            .write_beside(name, bytes, Visibility::Private)
             .map_err(unkept)?;
         files.sync().map_err(unkept)?;
         let path = shown(files.path().join(&kept));

@@ -407,7 +407,7 @@ impl PendingWrite {
         };
         let (outcome, published) = match (handle, fate) {
             (WriteHandle::Atomic(_), Fate::Abort) => (WriteOutcome::Aborted, Ok(())),
-            (WriteHandle::Atomic(staged), Fate::Commit) => match staged.publish() {
+            (WriteHandle::Atomic(staged), Fate::Commit) => match staged.replace() {
                 Ok(()) => (WriteOutcome::Committed, Ok(())),
                 Err(e) => (WriteOutcome::Failed, Err(e)),
             },
@@ -525,7 +525,7 @@ impl Shell {
         })?;
         // Synced here, so that the look comes last but for the rename.
         let written = (writer.write_all(new))
-            .and_then(|()| writer.sync_all())
+            .and_then(|()| crate::path::sync_file(&writer))
             .map_err(io_error(IoOperation::Write, path));
         drop(writer);
         // In this process no other edit comes between the look and the rename.

@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformationEx, NtCreateFile,
-    NtSetInformationFile, SYMLINK_FLAG_RELATIVE,
+    FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation,
+    FileRenameInformationEx, NtCreateFile, NtSetInformationFile, SYMLINK_FLAG_RELATIVE,
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
@@ -916,28 +916,29 @@ fn rename_by_handle(handle: &File, dir: &File, to: &EntryName, rename: Rename) -
             name.len(),
         );
     }
-    let mut block = IO_STATUS_BLOCK::default();
-    // SAFETY: both handles are live, `info` is the struct the class names,
-    // the buffer has the size passed, and `block` receives the completion.
-    let status = unsafe {
-        NtSetInformationFile(
-            handle.as_raw_handle(),
-            &raw mut block,
-            info.cast(),
-            buf.size(),
-            FileRenameInformationEx,
-        )
-    };
-    if status != STATUS_SUCCESS {
-        // SAFETY: a plain conversion of a status code.
-        let code = unsafe { RtlNtStatusToDosError(status) };
-        return Err(class_refused(
-            io::Error::from_raw_os_error(code.cast_signed()),
-            crate::fact::WindowsPathOperation::Rename,
-            crate::fact::WindowsInformationClass::FileRenameInformationEx,
-        ));
+    let mut status = STATUS_SUCCESS;
+    // FAT and some servers have only the older class, which reads `Flags` as the
+    // `BOOLEAN` "replace if exists": nonzero exactly for `Replace`.
+    for class in [FileRenameInformationEx, FileRenameInformation] {
+        let mut block = IO_STATUS_BLOCK::default();
+        // SAFETY: both handles are live, `info` is the struct either class names,
+        // the buffer has the size passed, and `block` receives the completion.
+        status = unsafe {
+            NtSetInformationFile(
+                handle.as_raw_handle(),
+                &raw mut block,
+                info.cast(),
+                buf.size(),
+                class,
+            )
+        };
+        if status == STATUS_SUCCESS {
+            return Ok(());
+        }
     }
-    Ok(())
+    // SAFETY: a plain conversion of a status code.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    Err(io::Error::from_raw_os_error(code.cast_signed()))
 }
 
 /// Rename the staged sibling by its existing `DELETE`-capable handle.
@@ -963,10 +964,9 @@ pub(super) fn rename(
     leaf: Option<&File>,
     _from: &EntryName,
     to: &EntryName,
-    rename: Rename,
 ) -> io::Result<()> {
     let renamed = reopen_shared(held(leaf)?, DELETE)?;
-    rename_by_handle(&renamed, dir, to, rename)
+    rename_by_handle(&renamed, dir, to, Rename::Replace)
 }
 
 /// Remove the entry the walk holds by `leaf`, by its handle: reopened with

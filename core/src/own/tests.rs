@@ -3,6 +3,7 @@
 use super::*;
 use crate::fact::{OwnJsonCause, PathIoLeaf};
 use crate::path::XdgKind;
+use crate::test_access::on_landing;
 use std::collections::BTreeMap;
 
 /// A directory of the test's own, which the program keeps as it keeps its
@@ -91,11 +92,13 @@ fn try_stat_distinguishes_absence_from_an_invalid_name() {
 }
 
 #[test]
-fn publish_returns_the_installed_read_write_file_and_never_overwrites() {
+fn write_new_returns_the_installed_read_write_file_and_never_overwrites() {
     use std::io::{Seek as _, SeekFrom};
 
-    let dir = scratch("publish");
-    let mut file = dir.publish("record", b"one", Visibility::Private).unwrap();
+    let dir = scratch("write-new");
+    let mut file = dir
+        .write_new("record", b"one", Visibility::Private)
+        .unwrap();
     assert_eq!(file.stream_position().unwrap(), 3);
     file.seek(SeekFrom::Start(0)).unwrap();
     let mut bytes = Vec::new();
@@ -103,7 +106,7 @@ fn publish_returns_the_installed_read_write_file_and_never_overwrites() {
     assert_eq!(bytes, b"one");
     file.write_all(b" two").unwrap();
     assert_eq!(
-        dir.publish("record", b"other", Visibility::Private)
+        dir.write_new("record", b"other", Visibility::Private)
             .unwrap_err()
             .kind(),
         io::ErrorKind::AlreadyExists
@@ -113,11 +116,11 @@ fn publish_returns_the_installed_read_write_file_and_never_overwrites() {
 }
 
 #[test]
-fn publish_beside_takes_the_next_number_and_replaces_nothing() {
-    let dir = scratch("publish-beside");
+fn write_beside_takes_the_next_number_and_replaces_nothing() {
+    let dir = scratch("write-beside");
     let keep = |name, bytes: &[u8]| {
-        let published = dir.publish_beside(name, bytes, Visibility::Private);
-        published.unwrap().0
+        let written = dir.write_beside(name, bytes, Visibility::Private);
+        written.unwrap().0
     };
     for (name, kept) in [
         ("a.tar.gz", ["a.tar.gz", "a.tar 2.gz", "a.tar 3.gz"]),
@@ -155,50 +158,41 @@ fn a_download_is_marked_as_come_from_elsewhere() {
     assert_eq!(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
 }
 
+/// An export or a seed cut midway leaves no part of itself at the name.
 #[test]
-fn vacant_publish_refuses_a_name_taken_after_staging() {
-    let dir = scratch("publish-contended");
-    let name = dir.entry(OwnAct::Make, "record").unwrap();
-    let mut staged = dir
-        .find(OwnAct::Make, &name)
-        .unwrap()
-        .stage_vacant(Visibility::Private)
-        .unwrap();
-    staged.file().write_all(b"staged").unwrap();
-    dir.append("record").unwrap().write_all(b"other").unwrap();
-    assert_eq!(
-        staged.install_vacant().unwrap_err().kind(),
-        io::ErrorKind::AlreadyExists
-    );
-    assert_eq!(dir.read("record").unwrap(), b"other");
-    assert_eq!(
-        dir.list().unwrap().len(),
-        1,
-        "the refused sibling is discarded"
-    );
-}
-
-#[test]
-fn rename_vacant_retains_the_source_on_collision() {
-    let dir = scratch("rename-vacant");
-    dir.create_dir("run").unwrap().append("proof").unwrap();
-    dir.create_dir("occupied").unwrap();
-    for taken in ["occupied", "run"] {
-        assert_eq!(
-            dir.rename_vacant("run", taken).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
+fn a_name_is_absent_until_its_file_is_whole_and_one_taken_meanwhile_is_kept() {
+    thread_local! {
+        static AT: std::cell::RefCell<PathBuf> = std::cell::RefCell::default();
     }
-    dir.rename_vacant("run", "retired").unwrap();
-    assert!(dir.try_stat("run").unwrap().is_none());
-    assert!(
-        dir.dir("retired")
-            .unwrap()
-            .try_stat("proof")
-            .unwrap()
-            .is_some()
-    );
-    assert!(dir.dir("occupied").unwrap().list().unwrap().is_empty());
+    fn take() {
+        AT.with_borrow(|at| {
+            assert!(!at.exists(), "{at:?} is there before its file is whole");
+            std::fs::write(at, "other").unwrap();
+        });
+    }
+    let dir = scratch("write-contended");
+    let at = dir.path().join("record");
+    AT.set(at.clone());
+    let seed = UserFile { path: at.clone() };
+    let taken = Err(io::ErrorKind::AlreadyExists);
+    let cases: [(&dyn Fn() -> Result<bool, OwnError>, _); 3] = [
+        (&|| write_named(&at, b"whole").map(|()| true), taken),
+        (&|| seed.seed("whole"), Ok(false)),
+        (
+            &|| {
+                dir.write_new("record", b"whole", Visibility::Private)
+                    .map(|_| true)
+            },
+            taken,
+        ),
+    ];
+    for (write, told) in cases {
+        let written = on_landing(take, write);
+        assert_eq!(written.map_err(|e| e.kind()), told);
+        assert_eq!(dir.read("record").unwrap(), b"other");
+        assert_eq!(dir.list().unwrap().len(), 1, "no sibling is left");
+        dir.remove("record").unwrap();
+    }
 }
 
 #[cfg(windows)]
@@ -206,10 +200,10 @@ fn rename_vacant_retains_the_source_on_collision() {
 fn retiring_a_directory_respects_windows_delete_sharing() {
     let dir = scratch("retire-held");
     let old = dir.create_dir("run").unwrap();
-    assert!(dir.rename_vacant("run", "retired").is_err());
+    assert!(dir.rename("run", "retired").is_err());
     assert!(dir.try_stat("retired").unwrap().is_none());
     drop(old);
-    dir.rename_vacant("run", "retired").unwrap();
+    dir.rename("run", "retired").unwrap();
 }
 
 #[cfg(unix)]
@@ -305,8 +299,8 @@ mod unix {
         ] {
             assert!(matches!(refused, Err(OwnError::Linked(_))), "{refused:?}");
         }
-        let published = dir.publish("l", b"replacement", Visibility::Private);
-        assert_eq!(published.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let written = dir.write_new("l", b"replacement", Visibility::Private);
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(dir.stat("l").unwrap().kind, Kind::Symlink);
         assert_eq!(dir.read("target").unwrap(), b"{}");
     }
@@ -350,8 +344,8 @@ mod unix {
             assert_eq!(mode(&file), kept, "{visibility:?}");
         }
         dir.store("s", &value(&[]), Visibility::Secret).unwrap();
-        let (name, _file) = dir.create_fresh("", ".lock", Visibility::Private).unwrap();
-        for fresh in ["s", &name] {
+        dir.write_new("fresh", b"", Visibility::Private).unwrap();
+        for fresh in ["s", "fresh"] {
             assert_eq!(mode(&dir.path().join(fresh)), 0o600, "{fresh}");
         }
     }
@@ -620,9 +614,9 @@ mod unix {
                 if os.kind == crate::fact::IoKind::PermissionDenied && os.raw == Some(libc::EACCES)
         ));
 
-        // A publish whose directory sync fails has installed its file.
-        let published = gate.publish("file", b"contents", Visibility::Private);
-        assert!(sync_refused_at(&published.unwrap_err(), at));
+        // A write whose directory sync fails has installed its file.
+        let written = gate.write_new("file", b"contents", Visibility::Private);
+        assert!(sync_refused_at(&written.unwrap_err(), at));
         assert_eq!(gate.read("file").unwrap(), b"contents");
     }
 
@@ -630,7 +624,7 @@ mod unix {
     fn retiring_a_directory_does_not_retarget_its_old_handle() {
         let dir = scratch("retire-held");
         let old = dir.create_dir("run").unwrap();
-        dir.rename_vacant("run", "retired").unwrap();
+        dir.rename("run", "retired").unwrap();
         let fresh = dir.create_dir("run").unwrap();
         old.append("proof").unwrap();
         assert!(fresh.try_stat("proof").unwrap().is_none());
@@ -813,10 +807,9 @@ mod unix {
     fn a_name_the_user_gives_is_never_made_over_anything_there() {
         let dir = scratch("named-create");
         symlink("nowhere", dir.path().join("l")).unwrap();
-        let mut file = create_named(&dir.path().join("out")).unwrap();
-        file.write_all(b"exported").unwrap();
+        write_named(&dir.path().join("out"), b"exported").unwrap();
         for taken in ["out", "l"] {
-            let refused = create_named(&dir.path().join(taken)).unwrap_err();
+            let refused = write_named(&dir.path().join(taken), b"other").unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
             assert!(refused.to_string().contains("never overwritten"));
         }
@@ -934,28 +927,6 @@ fn open_write_makes_where_absent_and_never_truncates() {
     assert_eq!(dir.read("run.lock").unwrap(), b"abc");
     again.set_len(1).unwrap();
     assert_eq!(dir.read("run.lock").unwrap(), b"a");
-}
-
-#[test]
-fn create_fresh_invents_a_name_and_makes_the_file() {
-    let dir = scratch("fresh");
-    let (name, mut file) = dir
-        .create_fresh("frame-", ".json", Visibility::Public)
-        .unwrap();
-    let invented = name
-        .strip_prefix("frame-")
-        .and_then(|rest| rest.strip_suffix(".json"));
-    assert!(
-        invented.is_some_and(|s| s.len() == 16 && s.chars().all(|c| c.is_ascii_alphanumeric())),
-        "{name}"
-    );
-    file.write_all(b"x").unwrap();
-    assert_eq!(dir.read(&name).unwrap(), b"x");
-    let (other, _) = dir
-        .create_fresh("frame-", ".json", Visibility::Public)
-        .unwrap();
-    assert_ne!(name, other);
-    assert!(dir.create_fresh("a/", "", Visibility::Public).is_err());
 }
 
 #[test]

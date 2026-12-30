@@ -5,7 +5,7 @@ use super::super::resolve::{
     LeafMode, Links, MAX_HOPS, Mode, OnMissing, Vetted, finish, walk, walk_dir, walk_dir_made,
     walk_lenient, walk_with,
 };
-use super::super::unix::mode_for_another_group;
+use super::super::unix::{claim_then_replace, mode_for_another_group};
 use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, host};
 use super::{remove_tree, writable, writing};
 use crate::data::datum::Datum;
@@ -645,23 +645,23 @@ fn a_listing_is_sorted_and_stated_as_it_is_yielded() {
 }
 
 /// A write staged beside a leaf lands in the directory the walk held, whatever
-/// that directory is called by the time it is published.
+/// that directory is called by the time it lands.
 #[test]
-fn a_staged_write_publishes_under_the_held_directory() {
+fn a_staged_write_lands_under_the_held_directory() {
     let dir = laid(&["d/f=old"]);
     let mut staged = dir.located("d/f").stage(Visibility::Public).unwrap();
     assert_eq!(staged.target().real().as_path(), dir.join("d/f"));
     staged.file().write_all(b"new").unwrap();
     dir.rename("d", "moved");
-    staged.publish().unwrap();
+    staged.replace().unwrap();
     assert_eq!(dir.text("moved/f"), "new");
     assert!(!dir.join("d").exists(), "the old name was not recreated");
     assert_eq!(dir.count("moved"), 1, "no sibling is left beside the leaf");
 }
 
-/// An unpublished write leaves the leaf as it was and nothing beside it.
+/// A write that has not landed leaves the leaf as it was and nothing beside it.
 #[test]
-fn a_staged_write_shows_only_once_it_is_published() {
+fn a_staged_write_shows_only_once_it_lands() {
     let dir = laid(&["old=old", "taken=old"]);
     drop(dir.located("old").stage(Visibility::Public).unwrap());
     assert_eq!((dir.text("old").as_str(), dir.count("")), ("old", 2));
@@ -669,13 +669,13 @@ fn a_staged_write_shows_only_once_it_is_published() {
     let mut staged = dir.located("fresh").stage(Visibility::Public).unwrap();
     staged.file().write_all(b"made").unwrap();
     assert!(!dir.join("fresh").exists());
-    staged.publish().unwrap();
+    staged.replace().unwrap();
     assert_eq!((dir.text("fresh").as_str(), dir.count("")), ("made", 3));
 
     let staged = dir.located("taken").stage(Visibility::Public).unwrap();
     std::fs::remove_file(dir.join("taken")).unwrap();
     std::fs::create_dir_all(dir.join("taken/inside")).unwrap();
-    assert!(staged.publish().is_err(), "no file replaces a directory");
+    assert!(staged.replace().is_err(), "no file replaces a directory");
     assert!(dir.join("taken/inside").is_dir());
     assert_eq!(dir.count(""), 3);
 }
@@ -690,7 +690,7 @@ fn a_sibling_swapped_at_its_name_before_the_rename_is_what_lands() {
     let sibling = dir.join(staged.name.as_os_str());
     std::fs::remove_file(&sibling).unwrap();
     std::fs::write(&sibling, "substitute").unwrap();
-    staged.publish().unwrap();
+    staged.replace().unwrap();
     assert_eq!(dir.text("f"), "substitute");
 }
 
@@ -1021,7 +1021,7 @@ fn a_staged_write_is_owner_only_unless_it_is_public() {
         let mut staged = dir.located("f").stage(visibility).unwrap();
         let made = staged.file().metadata().unwrap().mode() & 0o7777;
         assert_eq!(made, mode, "{visibility:?}");
-        staged.publish().unwrap();
+        staged.replace().unwrap();
         assert_eq!(dir.mode("f"), mode, "{visibility:?}");
     }
 }
@@ -1039,7 +1039,7 @@ fn a_public_staged_write_keeps_the_group() {
     std::os::unix::fs::chown(dir.join("f"), None, Some(other.as_raw())).unwrap();
     dir.set_mode("f", 0o2660);
     let staged = dir.located("f").stage(Visibility::Public).unwrap();
-    staged.publish().unwrap();
+    staged.replace().unwrap();
     let kept = std::fs::metadata(dir.join("f")).unwrap();
     assert_eq!((kept.gid(), kept.mode() & 0o7777), (other.as_raw(), 0o2660));
 }
@@ -1081,7 +1081,7 @@ fn a_public_staged_write_has_the_acl_of_the_old_file_and_no_other() {
         dir.located(name)
             .stage(Visibility::Public)
             .unwrap()
-            .publish()
+            .replace()
             .unwrap();
         let file = std::fs::File::open(dir.join(name)).unwrap();
         assert_eq!(host::access_acl(&file).unwrap(), acl, "{name}");
@@ -1342,4 +1342,24 @@ fn rename_replaces() {
     rename("d", "e").unwrap();
     assert!(dir.join("e").is_dir() && !dir.join("d").exists());
     assert_eq!(refusal(rename("absent", "x")), ErrorKind::NotFound);
+}
+
+/// What a file system that cannot rename without replacing is asked instead.
+#[test]
+fn a_claimed_name_takes_a_staged_file_at_a_free_name_only() {
+    let dir = laid(&["s=new", "taken=old"]);
+    let (held, staged) = (
+        File::open(&*dir).unwrap(),
+        File::open(dir.join("s")).unwrap(),
+    );
+    let claim = |from: &str, to: &str| claim_then_replace(&held, &staged, &name(from), &name(to));
+    assert_eq!(refusal(claim("s", "taken")), ErrorKind::AlreadyExists);
+    assert_eq!(
+        (dir.text("s"), dir.text("taken")),
+        ("new".into(), "old".into())
+    );
+    assert_eq!(refusal(claim("gone", "free")), ErrorKind::NotFound);
+    assert!(!dir.join("free").exists());
+    claim("s", "free").unwrap();
+    assert_eq!((dir.text("free").as_str(), dir.count(".")), ("new", 2));
 }

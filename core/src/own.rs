@@ -22,6 +22,7 @@ use self::site::Silent;
 use crate::authority::policy::Ungoverned;
 use crate::environ::EnvVars;
 use crate::host;
+pub use crate::path::sync_file;
 use crate::path::{
     Access, Dir, EntryName, Handle, Kind, LeafMode, LexicalPath, Located, Reading, RealPath,
     Resolver, Stat, Visibility, Writing, XdgKind, app_dir, dangling, extension, file_name, shown,
@@ -46,31 +47,6 @@ static ROOTS: Mutex<BTreeMap<PathBuf, OwnDir>> = Mutex::new(BTreeMap::new());
 #[cfg(test)]
 thread_local! {
     static BEFORE_WITHIN_DESCENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-}
-
-/// The `staged` and `renamed` hooks of [`on_publish`].
-#[cfg(any(test, feature = "test-util"))]
-type PublishHooks = (fn(), fn());
-
-#[cfg(any(test, feature = "test-util"))]
-thread_local! {
-    static ON_PUBLISH: std::cell::Cell<Option<PublishHooks>> = const { std::cell::Cell::new(None) };
-}
-
-/// Run `f` with this thread's [`OwnDir::publish`] calling `staged` once the
-/// file is synced, and `renamed` once it is installed, before the directory
-/// sync.
-#[cfg(any(test, feature = "test-util"))]
-#[doc(hidden)]
-pub fn on_publish<T>(staged: fn(), renamed: fn(), f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<PublishHooks>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ON_PUBLISH.set(self.0);
-        }
-    }
-    let _restore = Restore(ON_PUBLISH.replace(Some((staged, renamed))));
-    f()
 }
 
 // ── The minting points ────────────────────────────────────────────────
@@ -332,9 +308,9 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Whether this is what a write that was killed before it could publish has left.
+    /// Whether this is what a write that was killed before it landed has left.
     #[must_use]
-    pub fn is_unpublished(&self) -> bool {
+    pub fn is_half_made(&self) -> bool {
         self.stat.kind == Kind::File && self.name.starts_with(EntryName::STAGED)
     }
 }
@@ -582,14 +558,14 @@ impl OwnDir {
         Ok(self.find(OwnAct::Open, &name)?.stat().cloned())
     }
 
-    /// Install `bytes` at a vacant `name`, returning the staged read-write handle
+    /// Make the vacant `name`, holding `bytes` whole, returning the read-write handle
     /// positioned after the bytes. Sync the file before renaming, then sync this
     /// directory. Windows does not certify namespace changes across power loss.
     ///
     /// # Errors
     /// `AlreadyExists` for a taken name, including a link; the stage's, write's,
-    /// rename's or sync's. A directory sync failure leaves the file installed.
-    pub fn publish(
+    /// rename's or sync's. A directory sync failure leaves the file there.
+    pub fn write_new(
         &self,
         name: &str,
         bytes: &[u8],
@@ -600,43 +576,21 @@ impl OwnDir {
         Ok(file)
     }
 
-    /// [`Self::publish`] before it syncs this directory: on an error nothing is installed.
+    /// [`Self::write_new`] before it syncs this directory: on an error nothing is made.
     fn install(&self, name: &str, bytes: &[u8], visibility: Visibility) -> Result<File, OwnError> {
         let name = self.entry(OwnAct::Make, name)?;
-        let mut staged = self
-            .find(OwnAct::Make, &name)?
-            .stage_vacant(visibility)
-            .map_err(|error| self.failed(OwnAct::Make, &name, error))?;
-        let failed = |error| self.failed(OwnAct::Write, &name, error);
-        staged.file().write_all(bytes).map_err(failed)?;
-        staged.sync().map_err(failed)?;
-        #[cfg(any(test, feature = "test-util"))]
-        let (on_staged, on_renamed) = ON_PUBLISH.get().unzip();
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(hook) = on_staged {
-            hook();
-        }
-        let file = staged.install_vacant().map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                self.failed(OwnAct::Make, &name, error)
-            } else {
-                failed(error)
-            }
-        })?;
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(hook) = on_renamed {
-            hook();
-        }
-        Ok(file)
+        self.find(OwnAct::Make, &name)?
+            .write_new(bytes, visibility)
+            .map_err(|error| self.failed(OwnAct::Make, &name, error))
     }
 
-    /// Install `bytes` as [`Self::publish`] does at `name`, or where that is taken at the
-    /// first vacant of `stem 2.ext`, `stem 3.ext`, and so on. Returns the name it took too.
+    /// Make `name` as [`Self::write_new`] does, or where that is taken the first vacant
+    /// of `stem 2.ext`, `stem 3.ext`, and so on. Returns the name it took too.
     /// The caller syncs this directory.
     ///
     /// # Errors
-    /// The stage's, write's or rename's: nothing is installed.
-    pub fn publish_beside(
+    /// The stage's, write's or rename's: nothing is made.
+    pub fn write_beside(
         &self,
         name: &str,
         bytes: &[u8],
@@ -717,7 +671,7 @@ impl OwnDir {
             .stage(visibility)
             .map_err(failed)?;
         staged.file().write_all(bytes).map_err(failed)?;
-        staged.publish().map_err(failed)
+        staged.replace().map_err(failed)
     }
 
     /// The bytes of `name`.
@@ -771,27 +725,6 @@ impl OwnDir {
         self.open_made(name, Access::Write, Visibility::Public)
     }
 
-    /// A file made now for writing under an invented name: `prefix`, sixteen
-    /// random alphanumerics, `suffix`.  The name and the handle.
-    ///
-    /// # Errors
-    /// The make's; `InvalidInput` for a `prefix` or `suffix` that is no part
-    /// of an entry name.
-    pub fn create_fresh(
-        &self,
-        prefix: &str,
-        suffix: &str,
-        visibility: Visibility,
-    ) -> Result<(String, File), OwnError> {
-        let text = EntryName::fresh_text(prefix, suffix);
-        let name = EntryName::parse(OsStr::new(&text))
-            .map_err(|e| io_at(OwnAct::Make, &self.path().join(prefix), e.into()))?;
-        let file = writing(self.0.dir.absent(name.clone()))
-            .open_data(Access::Write, visibility)
-            .map_err(|e| self.failed(OwnAct::Make, &name, e))?;
-        Ok((text, file))
-    }
-
     /// Rename `from` to `to` in this directory, over whatever `to` is.
     ///
     /// # Errors
@@ -804,26 +737,6 @@ impl OwnDir {
         (self.find(OwnAct::Rename, &from)?)
             .rename(&to)
             .map_err(|e| self.failed(OwnAct::Rename, &from, e))
-    }
-
-    /// Rename `from` to a vacant `to` in this held directory.
-    /// Does not follow links or sync. On Windows no handle may deny delete sharing.
-    ///
-    /// # Errors
-    /// `NotFound` for a missing source, `AlreadyExists` for a taken
-    /// destination; the lookup's or the rename's.
-    pub fn rename_vacant(&self, from: &str, to: &str) -> Result<(), OwnError> {
-        let from = self.entry(OwnAct::Rename, from)?;
-        let to = self.entry(OwnAct::Rename, to)?;
-        (self.find(OwnAct::Rename, &from)?)
-            .rename_vacant(&to)
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    self.failed(OwnAct::Make, &to, error)
-                } else {
-                    self.failed(OwnAct::Rename, &from, error)
-                }
-            })
     }
 
     /// Move `name` into the directory `to`, over what is there. Does not sync.
@@ -1152,7 +1065,7 @@ impl UserFile {
         };
         let mut staged = target.stage(Visibility::Public).map_err(failed)?;
         staged.file().write_all(text.as_bytes()).map_err(failed)?;
-        staged.publish().map_err(failed)
+        staged.replace().map_err(failed)
     }
 
     /// Create with `text` if absent, creating parent directories as needed.
@@ -1165,25 +1078,15 @@ impl UserFile {
         let found = (dir.target(&name, LeafMode::NoFollow))
             .map(writing)
             .map_err(|e| walked(OwnAct::Make, &self.path, e))?;
-        let mut file = match found.create_new(Visibility::Public) {
-            Ok(file) => file,
-            // Something is there, or another process seeded it between the
-            // walk and the make.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(io_at(OwnAct::Make, &self.path, e)),
-        };
-        let written = file
-            .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all());
-        if let Err(e) = written {
-            drop(file);
-            // Remove an incomplete seed on write failure.
-            let _ = (dir.locate(&name, LeafMode::NoFollow))
-                .map(writing)
-                .and_then(|leaf| leaf.remove());
-            return Err(io_at(OwnAct::Write, &self.path, e));
+        match found.write_new(text.as_bytes(), Visibility::Public) {
+            Ok(_) => {
+                let _ = sync_dir(&dir);
+                Ok(true)
+            }
+            // Something is there, or another process seeded it meanwhile.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io_at(OwnAct::Make, &self.path, e)),
         }
-        Ok(true)
     }
 
     /// The directory the file sits in, made where absent and held, and the
@@ -1307,16 +1210,17 @@ pub fn kind_named(path: &Path) -> Option<Kind> {
         .kind()
 }
 
-/// Exclusively create the user-named file for writing.
+/// Make the user-named file, holding `bytes` whole, where nothing is.
 ///
 /// # Errors
 /// [`OwnError::NoCwd`], `AlreadyExists` for any existing entry (including a
-/// link), or an OS create error.
-pub fn create_named(path: &Path) -> Result<File, OwnError> {
+/// link), or an OS create or write error.
+pub fn write_named(path: &Path, bytes: &[u8]) -> Result<(), OwnError> {
     let found =
         walk(&anchored(path)?, LeafMode::NoFollow).map_err(|e| walked(OwnAct::Make, path, e))?;
     writing(found)
-        .create_new(Visibility::Public)
+        .write_new(bytes, Visibility::Public)
+        .map(drop)
         .map_err(|e| io_at(OwnAct::Make, path, e))
 }
 
@@ -1325,12 +1229,12 @@ pub fn create_named(path: &Path) -> Result<File, OwnError> {
 /// the name it took.
 ///
 /// # Errors
-/// [`OwnError::NoCwd`]; the walk's; and [`OwnDir::publish_beside`]'s.
+/// [`OwnError::NoCwd`]; the walk's; and [`OwnDir::write_beside`]'s.
 pub fn download(folder: &Path, name: &str, bytes: &[u8]) -> Result<String, OwnError> {
     let spelling = anchored(folder)?;
     let dir = walk_dir(&spelling).map_err(|e| walked(OwnAct::Open, folder, e))?;
     let dir = OwnDir::new(writing(dir), spelling);
-    let (saved, file) = dir.publish_beside(name, bytes, Visibility::Public)?;
+    let (saved, file) = dir.write_beside(name, bytes, Visibility::Public)?;
     // The file is there: a failure told now would have it saved twice.
     let _ = dir.sync();
     mark_foreign(&file, &dir.path().join(&saved));

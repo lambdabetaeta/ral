@@ -8,7 +8,7 @@ use crate::app::ManagedRun;
 use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, recover};
 use crate::site::{Silent, site};
 use crate::window::{Dial, transcript};
-use ral_core::own::create_named;
+use ral_core::own::{sync_file, write_named};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -87,7 +87,10 @@ pub(super) fn export_to(dial: &Dial<'_>, agent: AgentId, line: u64, dest: &Path)
 }
 
 fn write_new(dest: &Path, text: &str) -> io::Result<()> {
-    site!(Silent::ExportDestination, create_named(dest))?.write_all(text.as_bytes())
+    Ok(site!(
+        Silent::ExportDestination,
+        write_named(dest, text.as_bytes())
+    )?)
 }
 
 /// Export a run, living or not, up to its last whole line. It needs no lock: a
@@ -125,7 +128,7 @@ fn export_standing(
     let rendered = rendered(tree.records(id)?)?;
     #[cfg(test)]
     BEFORE_EXPORT_SYNC.with(|before| before.take().map_or(Ok(()), |before| before()))?;
-    tree.file.sync_all().map_err(|error| {
+    sync_file(&tree.file).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("could not sync {}/{RECORD}: {error}", managed.run),

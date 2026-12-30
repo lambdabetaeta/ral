@@ -10,7 +10,7 @@ pub(in crate::path) enum Audited {
     Create,
     /// Atomic `>` commit: renames the staged sibling within the held parent.
     #[cfg(unix)]
-    Publish,
+    Replace,
     /// Opens the held leaf, or verifies its recorded identity after an open
     /// by name beneath the held parent.
     Reopen,
@@ -154,7 +154,7 @@ pub(in crate::path) enum Silent {
     #[cfg(unix)]
     WalkRename,
     /// Renames an entry of a held directory within it, to a name none may hold
-    /// yet: a publication or the program's own rotation, whose caller cards it.
+    /// yet: a new file or the program's own rotation, whose caller cards it.
     #[cfg(unix)]
     RenameVacant,
     /// Reopens a held directory for reading, which an `O_PATH` or `O_SEARCH`

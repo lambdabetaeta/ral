@@ -7,7 +7,7 @@ const TAIL: &[u8] = b"{interrupted append";
 const CONTINUE: &str = "Carry on where you left off.";
 
 fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
-    drop(dir.publish(name, bytes, Visibility::Private).unwrap());
+    drop(dir.write_new(name, bytes, Visibility::Private).unwrap());
 }
 
 /// Fire `label`'s current booking, returning the line that posts its wakeup.

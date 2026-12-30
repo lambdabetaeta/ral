@@ -226,7 +226,7 @@ fn crash_log_dir() -> Option<OwnDir> {
 }
 
 /// Write the panic report both platform hooks share: a new file in `dir`,
-/// `crash-<unix-ts>-<random>.log`, holding the panic message and a captured
+/// `crash-<unix-ts>.log`, holding the panic message and a captured
 /// backtrace, after the terminal/console has already been restored by the
 /// caller.  Where no log could be kept, the panic message goes to stderr in its
 /// place.  Every write (including the stderr notice) ignores errors — a panic
@@ -238,10 +238,13 @@ fn write_crash_log(dir: Option<&OwnDir>, info: &std::panic::PanicHookInfo<'_>) {
         .map_or(0, |d| d.as_secs());
     let bt = std::backtrace::Backtrace::force_capture();
     let kept = dir.and_then(|dir| {
-        let (name, mut file) = dir
-            .create_fresh(&format!("crash-{ts}-"), ".log", Visibility::Private)
+        let (name, _) = dir
+            .write_beside(
+                &format!("crash-{ts}.log"),
+                format!("{info}\n\n{bt}").as_bytes(),
+                Visibility::Private,
+            )
             .ok()?;
-        file.write_all(format!("{info}\n\n{bt}").as_bytes()).ok()?;
         Some(dir.path().join(name))
     });
     let _ = match kept {

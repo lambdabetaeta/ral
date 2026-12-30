@@ -154,7 +154,7 @@ impl DraftFile {
         }
         let name = format!("prompt-{}.md", std::process::id());
         let (name, _) = dir
-            .publish_beside(&name, bytes, Visibility::Secret)
+            .write_beside(&name, bytes, Visibility::Secret)
             .map_err(|e| format!("could not create secret editor draft: {e}"))?;
         Ok(Self { dir, name })
     }

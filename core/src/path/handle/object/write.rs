@@ -2,13 +2,13 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
+use std::io::{self, Write as _};
 use std::sync::Arc;
 
 use super::super::error::directory_error;
 use super::{
     Authority, AuthorityMarker, Data, Dir, EntryName, Kind, Leaf, LeafMode, Located, Node,
-    RealPath, Sharing, StagedWrite, Streamed, Trace, Writing, host, step_into,
+    RealPath, Sharing, StagedWrite, Streamed, Trace, Writing, host, step_into, sync_file,
 };
 
 /// What a data open is for: [`Located::open_data`]'s argument, and what each
@@ -202,7 +202,7 @@ impl Located<Writing> {
     /// staged over only where the user may write it: the rename asks the
     /// directory alone.  Only `Public` gives a present leaf's sibling its owner,
     /// mode and, where permitted, group; until then the sibling is its
-    /// writer's alone. The staged write retains its target for publication.
+    /// writer's alone. The staged write retains its target for the commit.
     ///
     /// # Errors
     /// [`data`](Self::data)'s; `InvalidInput` for a special file, held or
@@ -231,12 +231,6 @@ impl Located<Writing> {
             }
             return Ok(staged);
         }
-        self.stage_sibling(visibility)
-    }
-
-    /// Stage for an exclusive publication; refuse a target already observed present.
-    pub(crate) fn stage_vacant(self, visibility: Visibility) -> io::Result<StagedWrite> {
-        self.create_target()?;
         self.stage_sibling(visibility)
     }
 
@@ -275,6 +269,19 @@ impl Located<Writing> {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Make the absent leaf, holding `bytes` whole: the read-write handle, after them.
+    /// The caller syncs the directory.
+    ///
+    /// # Errors
+    /// `AlreadyExists` where anything is there, a link included, or has come
+    /// meanwhile; the write's. Nothing is made.
+    pub(crate) fn write_new(self, bytes: &[u8], visibility: Visibility) -> io::Result<File> {
+        self.create_target()?;
+        let mut staged = self.stage_sibling(visibility)?;
+        staged.file().write_all(bytes)?;
+        staged.land(Rename::Vacant)
     }
 
     /// Opens the held leaf or creates the absent leaf exclusively with
@@ -370,17 +377,7 @@ impl Located<Writing> {
     /// rename's.
     pub(crate) fn rename(self, to: &EntryName) -> io::Result<()> {
         let (_, from) = self.present()?;
-        host::rename(self.dir(), self.handle(), from, to, Rename::Replace)
-    }
-
-    /// Rename a leaf without replacing an existing target.
-    pub(crate) fn rename_vacant(self, to: &EntryName) -> io::Result<()> {
-        let (_, from) = self.present()?;
-        // Some hosts accept a self-rename even with replacement disabled.
-        if from == to {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        host::rename(self.dir(), self.handle(), from, to, Rename::Vacant)
+        host::rename(self.dir(), self.handle(), from, to)
     }
 
     /// Create a private directory at this absent, write-judged target.
@@ -445,8 +442,7 @@ impl Located<Writing> {
 }
 
 impl StagedWrite {
-    /// Written through before [`publish`](Self::publish) or
-    /// [`install_vacant`](Self::install_vacant).
+    /// Written through before the sibling lands.
     pub(crate) fn file(&mut self) -> &mut File {
         self.file.as_mut().expect("the sibling has not landed")
     }
@@ -459,50 +455,35 @@ impl StagedWrite {
         &self.target
     }
 
-    /// Commit: sync the sibling, then rename it over the leaf's name.  Where
-    /// the host renames by name, as Unix does, the source is `name` under
-    /// `dir`: POSIX has no publish-by-handle, so a process with write
-    /// permission on the directory can put a substitute at the sibling's name
-    /// between the sync and the rename.  On failure the sibling is unlinked
-    /// before the error returns, so a failed publish leaves the target as it
-    /// was and nothing beside it.  Then the directory is synced, best effort.
-    /// No check follows: what the name holds later is not this write's to
-    /// assert.
+    /// Land over the leaf's name, then sync the directory, best effort. POSIX renames by name, so
+    /// whoever may write the directory can put a substitute at the sibling's name between the sync
+    /// and the rename. On failure the target is as it was.
     ///
     /// # Errors
     /// The sync's, or the rename's.
-    pub(crate) fn publish(mut self) -> io::Result<()> {
-        self.sync()?;
-        let _file = self.install(Rename::Replace)?;
+    pub(crate) fn replace(mut self) -> io::Result<()> {
+        self.land(Rename::Replace)?;
         let _ = host::sync_dir(self.target.dir());
         Ok(())
     }
 
-    /// Make the sibling's contents durable.
-    ///
-    /// # Errors
-    /// The sync's.
-    pub(crate) fn sync(&self) -> io::Result<()> {
-        self.pending().sync_all()
-    }
-
-    /// Install the sibling without replacing the target, returning the
-    /// original read-write handle. The caller has called
-    /// [`sync`](Self::sync) and syncs the directory afterwards.
-    ///
-    /// # Errors
-    /// The rename's; `AlreadyExists` where the name is taken.
-    pub(crate) fn install_vacant(mut self) -> io::Result<File> {
-        self.install(Rename::Vacant)
-    }
-
-    fn install(&mut self, rename: Rename) -> io::Result<File> {
-        let file = self.pending();
+    /// Sync the sibling and rename it to the leaf's name: its handle.
+    fn land(&mut self, rename: Rename) -> io::Result<File> {
+        sync_file(self.pending())?;
+        #[cfg(feature = "test-util")]
+        crate::test_access::landing();
+        // The older Windows rename replaces no file that is open.
+        if let Leaf::Held { dir, stat, .. } = &self.target.leaf {
+            self.target.leaf = Leaf::Stated {
+                dir: Arc::clone(dir),
+                stat: stat.clone(),
+            };
+        }
         let to = self
             .target
             .leaf_name()
             .expect("a staged write targets a named leaf");
-        host::rename_staged(self.target.dir(), file, &self.name, to, rename)?;
+        host::rename_staged(self.target.dir(), self.pending(), &self.name, to, rename)?;
         Ok(self.file.take().expect("the sibling just landed"))
     }
 }

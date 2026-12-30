@@ -489,6 +489,7 @@ enum Leaf {
     /// macOS alone: a leaf the host will not hold — its permissions refuse
     /// it, or it is a special file (a FIFO, a socket, a device), which macOS
     /// cannot hold without opening — its stat, and its directory's handle.
+    /// Anywhere, a staged write's target as it lands.
     Stated { dir: Arc<File>, stat: Stat },
 }
 
@@ -698,9 +699,25 @@ pub(crate) struct Streamed {
     created: bool,
 }
 
-/// An atomic write owns its target and exclusive sibling together until
-/// [`publish`](Self::publish). Dropping it before publication unlinks the
-/// sibling. Replacement leaves existing hard links on the old inode; the
+/// Flush `file` to the disk.
+///
+/// # Errors
+/// The flush's.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    let full = file.sync_all();
+    // A Mac's network share has no full flush, only the plain one.
+    #[cfg(target_os = "macos")]
+    if full
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported)
+    {
+        return Ok(rustix::fs::fsync(file)?);
+    }
+    full
+}
+
+/// An atomic write owns its target and exclusive sibling together until it
+/// lands. Dropping it before then unlinks the sibling. Replacement leaves existing hard links on the old inode; the
 /// new file's owner, xattrs and ACLs follow kernel inheritance.
 #[must_use]
 pub(crate) struct StagedWrite {
