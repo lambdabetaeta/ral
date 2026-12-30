@@ -10,6 +10,7 @@ A `Host` handler runs on the dispatching thread, inside the dispatch that called
 
 - In exarch, `Agent::ral` borrows the transport from `EngineState` separately from `Dispatch`'s borrows of `Body`, `AgentAddress` and `Fleet`. The enquiry handler therefore has no reference with which to re-enter or probe its own engine (`exarch/src/agent/{shell,enquiry}.rs`).
 - Generic carrier hosts can retain a transport reference, so `dispatch_to_report` registers that transport in the thread-local `DISPATCHING` registry and `forbid_reentry` checks it at `dispatch_to_report`, `probe` and `end` (`core/src/carrier.rs`, `core/src/carrier/identity.rs`, `core/src/carrier/socket/front.rs`). Raw `Transport::dispatch` is not a guarded entry point.
+- A `SessionHost` answers workers on their threads, or over a socket on one of its own, and `end` waits for that thread; so it holds no transport (`core/src/shell/runtime/mooring.rs`).
 - Pinned by `an_enquiry_handler_cannot_reenter_its_transport` (`core/src/carrier/identity/tests.rs`).
 
 ## See also

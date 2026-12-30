@@ -27,6 +27,7 @@ use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
 use crate::io::{Io, WriteFault};
 use crate::path::{CwdPath, RealPath};
 use crate::process::{CancelCause, Scope, SessionScope};
+use crate::protocol::Fault;
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::source::{CallSite, FileId, Source, SourceDb, Span};
 use std::collections::HashMap;
@@ -224,16 +225,23 @@ impl Shell {
     /// Ask the host synchronously, using the current scope.
     ///
     /// # Errors
-    /// The run has no enquiry handler, or the handler returns an error.
+    /// Nobody answers here, the answerer returns an error, or the scope is stopped.
     pub fn enquire(
         &self,
         mooring: &Mooring,
         req: crate::data::FOValue,
     ) -> Settled<crate::data::FOValue> {
-        match &mooring.enquiry {
-            Some(handler) => handler.enquire(req, &self.scope),
-            None => Err(no_enquiry_handler().into()),
-        }
+        let answer = match (mooring.enquiry, &mooring.session) {
+            (Some(run), _) => run(req, &self.scope),
+            (None, Some(session)) => session.enquire(req, &self.scope),
+            (None, None) => Err(no_enquiry_handler()),
+        };
+        answer.or_else(|error| {
+            // A stop outranks the error that it made of the answer.
+            self.scope.poll()?;
+            // As if it had crossed a socket.
+            Err(Fault::from(error).into_error().into())
+        })
     }
 
     /// Register `text`, read from `origin`, returning the [`FileId`] the

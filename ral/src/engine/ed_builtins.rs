@@ -258,7 +258,7 @@ mod tests {
     use ral_core::fact::{ActualValue, AdmissionFailure};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
-    use ral_core::shell::runtime::{Break, EnquiryHandler};
+    use ral_core::shell::runtime::Break;
     use ral_core::{TerminalAccess, protocol::Run};
     use std::cell::Cell;
 
@@ -287,28 +287,16 @@ mod tests {
         assert_eq!(boundaries, ["_ed-state"]);
     }
 
-    /// A host giving one answer to every read and counting what it is asked.
-    struct Host {
-        answer: Settled<FOValue>,
-        asked: Cell<usize>,
-    }
-
-    impl EnquiryHandler for Host {
-        fn enquire(&self, request: FOValue, _: &Scope) -> Settled<FOValue> {
-            self.asked.set(self.asked.get() + 1);
+    /// Run `run` before a host answering `answer` to every read: its result and how often the
+    /// host was asked.
+    fn run_before(answer: Result<FOValue, Error>, run: Run) -> (Settled<Value>, usize) {
+        let asked = &Cell::new(0);
+        let host = move |request, _: &Scope| {
+            asked.set(asked.get() + 1);
             match Enquiry::decode(&request) {
                 Ok(Enquiry::SetState(_)) => Ok(FOValue::Unit),
-                _ => self.answer.clone(),
+                _ => answer.clone(),
             }
-        }
-    }
-
-    /// Run `run` before a host answering `answer`: its result and how often the
-    /// host was asked.
-    fn run_before(answer: Settled<FOValue>, run: Run) -> (Settled<Value>, usize) {
-        let host = Host {
-            answer,
-            asked: Cell::new(0),
         };
         let mut runtime = ral_core::test_helper::core_runtime();
         runtime.install_builtins(ED_BUILTINS);
@@ -318,7 +306,7 @@ mod tests {
             enquiry: Some(&host),
             ..RunRequest::from(run)
         });
-        (report.expect_ran().into_settled(), host.asked.get())
+        (report.expect_ran().into_settled(), asked.get())
     }
 
     fn raised<T>(refused: Settled<T>) -> Error {
@@ -424,7 +412,7 @@ mod tests {
         let refusal = Error::new(StateFailure::NoEnquiryHandler)
             .with_context("host transaction")
             .with_hints(["first", "second"]);
-        let error = raised(run_before(Err(refusal.clone().into()), history()).0);
+        let error = raised(run_before(Err(refusal.clone()), history()).0);
         assert_eq!(error.reason, refusal.reason);
         assert_eq!(error.context(), refusal.context());
         assert_eq!(error.hints(), refusal.hints());

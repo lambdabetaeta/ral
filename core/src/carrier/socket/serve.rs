@@ -25,7 +25,7 @@ use crate::protocol::{
     Report, Run, SessionEvent,
 };
 use crate::shell::run::{ReportFault, RunRequest};
-use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled, Surfaced};
+use crate::shell::runtime::{SessionHost, Surfaced};
 use crate::site::{Silent, site};
 use crate::sync::LockExt;
 
@@ -92,23 +92,6 @@ fn engine_send(writer: &Mutex<channel::Channel>, channel_fault: &AtomicBool, fra
     }
 }
 
-/// Workers can settle after their dispatch ends, so send batches as `Frame::Session`.
-struct ChannelDeferredSink {
-    writer: Arc<Mutex<channel::Channel>>,
-    fault: Arc<AtomicBool>,
-}
-
-impl DeferredSink for ChannelDeferredSink {
-    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
-        engine_send(
-            &self.writer,
-            &self.fault,
-            Frame::Session(SessionEvent::DeferredSurface(batch)),
-        );
-        Ok(())
-    }
-}
-
 /// In how many waits the reader counts out a silence. A count excludes the time that the
 /// machine is suspended.
 const TICKS: u32 = 30;
@@ -117,75 +100,78 @@ const TICKS: u32 = 30;
 /// destructors and can leave staged `.ral-write-` files behind.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Enquiry ids are session-wide so late answers cannot reach a later dispatch.
-#[derive(Default)]
-struct PendingEnquiries {
+/// The engine's [`SessionHost`]. Workers can settle and ask after their dispatch ends, so what
+/// they say goes as `Frame::Session`.
+struct ChannelHost {
+    writer: Arc<Mutex<channel::Channel>>,
+    fault: Arc<AtomicBool>,
+    /// Enquiry ids are session-wide so late answers cannot reach a later asker.
     next: AtomicU64,
     senders: Mutex<HashMap<EnquiryId, mpsc::SyncSender<Result<FOValue, Fault>>>>,
 }
 
-impl PendingEnquiries {
+impl ChannelHost {
     fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Fault>) {
         let sender = self.senders.lock_ignore_poison().remove(&eid);
         if let Some(tx) = sender {
             let _ = tx.send(answer);
         }
     }
-}
 
-/// Send a dispatch's enquiries and wait for answers or cancellation.
-struct Enquiries {
-    id: DispatchId,
-    send_event: DispatchEventSender,
-    pending: Arc<PendingEnquiries>,
-}
-
-impl EnquiryHandler for Enquiries {
-    fn enquire(&self, req: FOValue, scope: &crate::process::Scope) -> Settled<FOValue> {
-        let eid = EnquiryId(self.pending.next.fetch_add(1, Ordering::Relaxed));
+    /// Send the question that `frame` makes, and wait for its answer or for `scope` to end.
+    fn ask(&self, frame: impl FnOnce(EnquiryId) -> Frame, scope: &Scope) -> Result<FOValue, Error> {
+        let eid = EnquiryId(self.next.fetch_add(1, Ordering::Relaxed));
         // Register before sending the enquiry so an immediate answer has a receiver.
         let (tx, rx) = mpsc::sync_channel(1);
-        self.pending.senders.lock_ignore_poison().insert(eid, tx);
+        self.senders.lock_ignore_poison().insert(eid, tx);
 
-        if let Err(e) = (self.send_event)(
-            self.id,
-            Event::Enquiry {
-                id: eid,
-                request: req,
-            },
-        ) {
-            self.pending.senders.lock_ignore_poison().remove(&eid);
+        if let Err(e) = engine_write(&self.writer, &self.fault, frame(eid)) {
+            self.senders.lock_ignore_poison().remove(&eid);
             return Err(Error::new(match e {
                 WriteError::Disconnected => ProtocolFailure::ConnectionLostDuringEnquiry,
                 WriteError::Unencodable(cause) => ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Enquiry,
                     cause,
                 },
-            })
-            .into());
+            }));
         }
 
         // The sender is removed only to answer or when this call returns.
         const ORPHANED: &str = "an enquiry lost its sender before receiving an answer";
 
         // A ready answer takes precedence over cancellation; check both before waiting.
-        let raised = |e: Fault| Break::from(e.into_error());
         loop {
             match rx.try_recv() {
-                Ok(answer) => return answer.map_err(raised),
+                Ok(answer) => return answer.map_err(Fault::into_error),
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => unreachable!("{ORPHANED}"),
             }
-            if let Err(stop) = scope.poll() {
-                self.pending.senders.lock_ignore_poison().remove(&eid);
-                return Err(stop.into());
+            if scope.poll().is_err() {
+                self.senders.lock_ignore_poison().remove(&eid);
+                let withdrawn = Frame::Session(SessionEvent::Withdrawn(eid));
+                engine_send(&self.writer, &self.fault, withdrawn);
+                // Any error: the asker is stopped, which outranks it.
+                return Err(Error::new(ProtocolFailure::ConnectionLostDuringEnquiry));
             }
             match rx.recv_timeout(POLL_SLICE) {
-                Ok(answer) => return answer.map_err(raised),
+                Ok(answer) => return answer.map_err(Fault::into_error),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("{ORPHANED}"),
             }
         }
+    }
+}
+
+impl SessionHost for ChannelHost {
+    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
+        let settled = Frame::Session(SessionEvent::DeferredSurface(batch));
+        engine_send(&self.writer, &self.fault, settled);
+        Ok(())
+    }
+
+    fn enquire(&self, request: FOValue, scope: &Scope) -> Result<FOValue, Error> {
+        let frame = |id| Frame::Session(SessionEvent::Enquiry { id, request });
+        self.ask(frame, scope)
     }
 }
 
@@ -376,7 +362,12 @@ fn engine_session(
     let busy = Arc::new(AtomicBool::new(false));
     let workers = engine.shell.session.workers.clone();
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
-    let pending = Arc::new(PendingEnquiries::default());
+    let host = Arc::new(ChannelHost {
+        writer: writer.clone(),
+        fault: channel_fault.clone(),
+        next: AtomicU64::default(),
+        senders: Mutex::default(),
+    });
     let send_event: DispatchEventSender = {
         let (writer, fault) = (writer.clone(), channel_fault.clone());
         Arc::new(move |id, event| engine_write(&writer, &fault, Frame::Event { id, event }))
@@ -384,11 +375,7 @@ fn engine_session(
 
     // ── Worker thread: owns the engine ─────────────────────────────
     let worker = {
-        let (send_event, pending) = (send_event.clone(), pending.clone());
-        let deferred: Arc<dyn DeferredSink> = Arc::new(ChannelDeferredSink {
-            writer: writer.clone(),
-            fault: channel_fault.clone(),
-        });
+        let (send_event, host) = (send_event.clone(), host.clone());
         std::thread::Builder::new().spawn(move || {
             let mut engine = engine;
             while let Ok((claim, item)) = run_rx.recv() {
@@ -398,15 +385,17 @@ fn engine_session(
                 let probing = matches!(item, WorkItem::Probe(_));
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match item {
                     WorkItem::Run(run, scope) => {
-                        let enquiry = Enquiries {
-                            id,
-                            send_event: send_event.clone(),
-                            pending: pending.clone(),
+                        let enquiry = |request, scope: &Scope| {
+                            let frame = |asked| {
+                                let event = Event::Enquiry { id: asked, request };
+                                Frame::Event { id, event }
+                            };
+                            host.ask(frame, scope)
                         };
                         let request = RunRequest {
                             run: *run,
                             surface: Some(surface(id, send_event.clone())),
-                            deferred: Some(deferred.clone()),
+                            session: Some(host.clone()),
                             enquiry: Some(&enquiry),
                         };
                         Event::Report(engine.run(request, &scope))
@@ -482,7 +471,7 @@ fn engine_session(
                     break SessionEnd::Corrupt;
                 }
             }
-            Frame::Answer { id, answer } => pending.answer(id, answer),
+            Frame::Answer { id, answer } => host.answer(id, answer),
             Frame::Strike { dispatch, cause } => scopes.strike(dispatch, cause),
             Frame::Detach => break SessionEnd::Detached,
             Frame::Ping(seq) => engine_send(&writer, &channel_fault, Frame::Pong(seq)),

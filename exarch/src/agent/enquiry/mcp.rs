@@ -8,27 +8,28 @@ use crate::record::escape_line_breaks;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
+use ral_core::process::Scope;
 
 fn told(why: McpFailure, asked: &str) -> Error {
     failure(&ExarchFailure::Mcp(why)).with_context(asked)
 }
 
 impl Dispatch<'_> {
-    pub(super) fn mcp_list(&self, address: &Address) -> Result<FOValue, Error> {
+    pub(super) fn mcp_list(&self, address: &Address, within: &Scope) -> Result<FOValue, Error> {
         let token = &self.fleet.launch.policy.mcp_token;
-        Server::at(address, token, &self.call)
+        Server::at(address, token, within)
             .and_then(|server| server.list())
             .map(Datum::encode)
             .map_err(|why| told(why, &format!("mcp-list {address}")))
     }
 
     /// The act's row is certified before the call is sent, so a crash cannot hide it.
-    pub(super) fn mcp_call(&mut self, call: &McpCall) -> Result<FOValue, Error> {
+    pub(super) fn mcp_call(&mut self, call: &McpCall, within: &Scope) -> Result<FOValue, Error> {
         let act = EnquiryAction::McpCall;
         let subject = format!("'{}' at {}", escape_line_breaks(&call.tool), call.address);
         let asked = format!("mcp-call {subject}");
         let token = &self.fleet.launch.policy.mcp_token;
-        let server = Server::at(&call.address, token, &self.call);
+        let server = Server::at(&call.address, token, within);
         let prepared = server.and_then(|server| {
             let request = server.prepare(&call.tool, &call.arguments)?;
             Ok((server, request))

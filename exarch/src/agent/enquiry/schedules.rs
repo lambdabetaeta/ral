@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
+use ral_core::process::Scope;
 
 use super::{Dispatch, EnquiryAction, refuse, sync_answer};
 
@@ -23,6 +24,7 @@ impl Dispatch<'_> {
             label,
             prompt,
         }: Add,
+        within: &Scope,
     ) -> Result<FOValue, Error> {
         let trigger = Trigger::from(trigger);
         let act = EnquiryAction::Schedule;
@@ -33,7 +35,7 @@ impl Dispatch<'_> {
         }
         let row = Self::row(act, subject, Ok(trigger.describe()));
         let result = self.body.schedules.schedule(
-            (self.owner, &self.call),
+            (self.owner, within),
             trigger,
             prompt,
             label.clone(),

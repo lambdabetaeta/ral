@@ -2,7 +2,7 @@
 use super::super::line::ROOM;
 use super::*;
 use crate::carrier::dispatch_to_report;
-use crate::carrier::testkit::foreign_frame;
+use crate::carrier::testkit::{Answers, foreign_frame};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::PROTOCOL_VERSION;
@@ -442,7 +442,7 @@ fn a_hangup_records_the_disconnect() {
 #[test]
 fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
     struct Forwarding(Mutex<mpsc::Sender<Vec<Surfaced>>>);
-    impl DeferredSink for Forwarding {
+    impl SessionHost for Forwarding {
         fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
             self.0.lock().unwrap().send(batch).unwrap();
             Ok(())
@@ -450,7 +450,7 @@ fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
     }
     let (transport, mut peer) = quiet();
     let (sender, delivered) = mpsc::channel();
-    transport.set_deferred_sink(Arc::new(Forwarding(Mutex::new(sender))));
+    transport.set_session_host(Arc::new(Forwarding(Mutex::new(sender))));
     let batch = vec![Surfaced::Script(FOValue::Int { value: 7 })];
     peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(batch.clone())))
         .unwrap();
@@ -554,16 +554,70 @@ fn a_refused_probe_names_itself() {
     assert_eq!(peer.join().unwrap(), probe);
 }
 
+/// A run's question and a worker's, over an engine that then says it ended, or nothing at all.
+#[test]
+fn the_end_stops_every_wait_and_returns_after_the_workers_threads() {
+    for acknowledge in [false, true] {
+        let (transport, mut peer) = adopt(Liveness {
+            interval: Duration::from_millis(5),
+            deadline: Duration::from_hours(1),
+            patience: Duration::from_millis(100),
+        });
+        let (tell, told) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let gone = Arc::new(Mutex::new(gone));
+        // Outlives its asker, until it is let go.
+        let mut host = Answers(move |request, scope: &Scope| {
+            tell.send(None).unwrap();
+            tell.send(eventually(WAIT, || scope.cause())).unwrap();
+            let _ = gone.lock().unwrap().recv();
+            Ok(request)
+        });
+        transport.set_session_host(Arc::new(host.clone()));
+        attach(&transport);
+        let root = SessionScope::default();
+        std::thread::scope(|threads| {
+            threads.spawn(|| dispatch_to_report(&transport, run(), &mut host, &root));
+            let mut frames = std::iter::repeat_with(|| heard(&mut peer));
+            let dispatch = frames.find_map(|frame| match frame {
+                Frame::Dispatch { id, .. } => Some(id),
+                _ => None,
+            });
+            let (dispatch, request) = (dispatch.unwrap(), FOValue::Unit);
+            let (id, asked) = (EnquiryId(0), request.clone());
+            let event = Event::Enquiry { id, request: asked };
+            (peer.write_frame(Frame::Event {
+                id: dispatch,
+                event,
+            }))
+            .unwrap();
+            let id = EnquiryId(1);
+            (peer.write_frame(Frame::Session(SessionEvent::Enquiry { id, request }))).unwrap();
+            let both = || [(); 2].map(|()| told.recv_timeout(2 * WAIT).unwrap());
+            assert_eq!(both(), [None; 2]);
+            if acknowledge {
+                (peer.write_frame(Frame::Session(SessionEvent::Ended))).unwrap();
+            }
+            let ending = threads.spawn(|| transport.end(None));
+            assert_eq!(both(), [Some(CancelCause::Cancelled); 2]);
+            let early = ending.is_finished();
+            drop(go);
+            assert_eq!(ending.join().unwrap().is_ok(), acknowledge);
+            assert!(!early, "a thread still answers a worker");
+        });
+    }
+}
+
 #[test]
 fn a_reader_panic_is_recorded() {
     struct Panicking;
-    impl DeferredSink for Panicking {
+    impl SessionHost for Panicking {
         fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
             panic!("test sink panicked");
         }
     }
     let (transport, mut peer) = quiet();
-    transport.set_deferred_sink(Arc::new(Panicking));
+    transport.set_session_host(Arc::new(Panicking));
     peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(vec![])))
         .unwrap();
     assert_eq!(

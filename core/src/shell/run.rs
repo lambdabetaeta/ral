@@ -13,8 +13,8 @@ use crate::process::{Scope, ScopeNode};
 use crate::protocol::{Program, Run};
 use crate::shell::concurrency::{WorkerGroupOwner, WorkerParent, gathered};
 use crate::shell::runtime::{
-    DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
-    Provenance, Settled, Shell, SurfaceSink, Surfaced, TrailScope, Value, panic_text,
+    DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation, Provenance,
+    SessionHost, Settled, Shell, SurfaceSink, Surfaced, TrailScope, Value, panic_text,
 };
 use crate::source::{CallSite, Source as SourceText, Span};
 use crate::typecheck::Unit;
@@ -49,11 +49,10 @@ pub struct RunRequest<'a> {
     pub run: Run,
     /// Run-local sink for structured events; `None` is the identity.
     pub surface: Option<SurfaceSink>,
-    /// Session-lived destination a settling worker delivers its surface batch
-    /// to; `None` drops a worker's surface.
-    pub deferred: Option<Arc<dyn DeferredSink>>,
-    /// Enquiries are available only on the run's thread.
-    pub enquiry: Option<&'a dyn EnquiryHandler>,
+    /// What workers deliver to and ask; `None` drops a worker's surface.
+    pub session: Option<Arc<dyn SessionHost>>,
+    /// The handler of the run's own thread.
+    pub enquiry: Option<&'a EnquiryHandler<'a>>,
 }
 
 impl From<Run> for RunRequest<'static> {
@@ -61,7 +60,7 @@ impl From<Run> for RunRequest<'static> {
         Self {
             run,
             surface: None,
-            deferred: None,
+            session: None,
             enquiry: None,
         }
     }
@@ -130,6 +129,8 @@ impl Shell {
         }
         let report = if req.run.aside {
             req.run.worker_cap = Some(0);
+            // Else a pipeline stage could ask.
+            req.session = None;
             self.beside(|aside| {
                 aside.env = Env::new();
                 aside.dynamic_env.handlers.clear();
@@ -327,7 +328,7 @@ impl Shell {
         let RunRequest {
             run,
             surface,
-            deferred,
+            session,
             enquiry,
         } = req;
 
@@ -360,7 +361,7 @@ impl Shell {
 
         let mooring = Mooring {
             surface,
-            deferred,
+            session,
             enquiry,
             home: foreground,
             cleanup_grace: run.cleanup_grace,

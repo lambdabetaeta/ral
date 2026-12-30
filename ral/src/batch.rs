@@ -13,7 +13,7 @@ use ral_core::process::{
     Ambient, IfIgnored, RootCause, Scope, ScopeNode, SessionScope, hear_signals,
 };
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
-use ral_core::shell::runtime::{CapturePolicy, DeferredSink, Surfaced};
+use ral_core::shell::runtime::{CapturePolicy, SessionHost, Surfaced};
 use ral_core::source::{SourceFile, SourceOrigin};
 use serde_json::ser::{CompactFormatter, PrettyFormatter};
 use std::path::Path;
@@ -30,7 +30,7 @@ use crate::site::{Silent, site};
 /// Batch's session sink: a watched worker's lines on stdout.
 struct Stdout;
 
-impl DeferredSink for Stdout {
+impl SessionHost for Stdout {
     fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         // A script's workers are its own: they deliver only a `watch`'s lines.
         (batch.iter().filter_map(crate::surface::watch_line))
@@ -172,7 +172,7 @@ pub(crate) fn run_source(
             return own_failure();
         }
     };
-    transport.set_deferred_sink(Arc::new(Stdout));
+    transport.set_session_host(Arc::new(Stdout));
     let run = |program, trail| Run {
         trail,
         ..Run::foreground(program, origin.clone())

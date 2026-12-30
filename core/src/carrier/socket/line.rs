@@ -1,17 +1,17 @@
 //! The front end's half of a connection. A reader and a writer thread serve the socket, so that
 //! nobody else ever waits on it: every other wait is on the one lock and bell here, and can end.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::carrier::{Disconnect, WaitError};
 use crate::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation};
-use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope};
+use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::{Encoded, encode};
-use crate::protocol::{DispatchId, Event, Frame};
+use crate::protocol::{DispatchId, EnquiryId, Event, Frame};
 use crate::sync::{CondvarExt as _, LockExt as _};
 
 /// How many bytes of events wait for whoever asked: these, or one event of any size.
@@ -49,6 +49,8 @@ pub(super) struct State {
     outbox: VecDeque<Encoded>,
     /// The request whose last event has not been taken: the engine is busy with it.
     asked: Option<OpenRequest>,
+    /// Each stops what answers a worker.
+    asking: HashMap<EnquiryId, ScopeNode>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,9 @@ struct OpenRequest {
     id: DispatchId,
     /// None once it is given up: what still comes of it is dropped.
     events: Option<Events>,
+    /// Above what answers the run, by enquiry.
+    scope: ScopeNode,
+    asking: HashMap<EnquiryId, ScopeNode>,
 }
 
 /// Events, each with its size in bytes, and the sum.
@@ -96,6 +101,12 @@ impl State {
         Some(event)
     }
 
+    /// The scope of the run's or worker's enquiry `id`: no two bear one id.
+    fn asker(&self, id: EnquiryId) -> Option<&ScopeNode> {
+        let run = self.asked.as_ref().and_then(|asked| asked.asking.get(&id));
+        run.or_else(|| self.asking.get(&id))
+    }
+
     /// Drop what has come of request `id`, and what will.
     fn give_up(&mut self, id: DispatchId) {
         let events = self.asked(id).and_then(|asked| asked.events.take());
@@ -116,6 +127,7 @@ impl Line {
                 session: Session::New,
                 outbox: VecDeque::new(),
                 asked: None,
+                asking: HashMap::new(),
             }),
             bell: Condvar::new(),
             socket,
@@ -164,7 +176,10 @@ impl Line {
         let standing = self.disconnected.latch(cause);
         self.socket.shutdown();
         // Whoever looked before the latch is on the bell once the lock is free.
-        drop(self.lock());
+        let state = self.lock();
+        let run = state.asked.iter().map(|asked| &asked.scope);
+        (run.chain(state.asking.values())).for_each(|scope| scope.cancel(CancelCause::Cancelled));
+        drop(state);
         self.bell.notify_all();
         standing
     }
@@ -204,6 +219,9 @@ impl Line {
             state = self.bell.wait_ignore_poison(state);
         }
         if let Some(asked) = state.asked(id) {
+            if let Event::Enquiry { id, .. } = event {
+                asked.asking.insert(id, asked.scope.child());
+            }
             if let Some(events) = &mut asked.events {
                 events.held += size;
                 events.queue.push_back((event, size));
@@ -213,6 +231,42 @@ impl Line {
         }
         drop(state);
         self.bell.notify_all();
+    }
+
+    /// Open a worker's enquiry, unless the connection is over.
+    pub(super) fn open_enquiry(&self, id: EnquiryId) -> Option<ScopeNode> {
+        let mut state = self.lock();
+        let over = self.disconnected.cause().is_some() || state.session == Session::Ended;
+        let scope = (!over).then(|| SessionScope::default().child())?;
+        state.asking.insert(id, scope.clone());
+        drop(state);
+        Some(scope)
+    }
+
+    /// Answer a worker, and take its enquiry out under the same lock.
+    pub(super) fn settle(&self, id: EnquiryId, answer: Encoded) {
+        let mut state = self.lock();
+        state.asking.remove(&id);
+        self.post(&mut state, answer);
+        drop(state);
+    }
+
+    /// Whoever asked `id`, the run or a worker, waits no more.
+    pub(super) fn withdraw(&self, id: EnquiryId) {
+        if let Some(scope) = self.lock().asker(id) {
+            scope.cancel(CancelCause::Cancelled);
+        }
+    }
+
+    /// Disconnect, and return once nothing answers a worker.
+    pub(super) fn close(&self) {
+        let closed = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
+        self.disconnect(Disconnect::Lost(closed));
+        let mut state = self.lock();
+        while !state.asking.is_empty() {
+            state = self.bell.wait_ignore_poison(state);
+        }
+        drop(state);
     }
 
     /// How many bytes of events wait.
@@ -312,6 +366,8 @@ impl Line {
             state.asked = Some(OpenRequest {
                 id,
                 events: Some(Events::default()),
+                scope: within.map_or_else(|| SessionScope::default().child(), Scope::child),
+                asking: HashMap::new(),
             });
             self.post(state, frame.take()?);
             Some(Ok(()))
@@ -423,6 +479,12 @@ impl Request<'_> {
         // The reader may be waiting for its room.
         line.bell.notify_all();
         Ok(event)
+    }
+
+    /// What the host waits under to answer the enquiry `id` that [`Self::next`] gave.
+    pub(super) fn asker(&self, id: EnquiryId) -> ScopeNode {
+        let scope = self.wait.line.lock().asker(id).cloned();
+        scope.expect("an open request keeps its enquiries")
     }
 
     /// Answer one of its enquiries, once what was sent before has been taken: an engine that

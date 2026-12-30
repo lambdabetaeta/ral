@@ -22,11 +22,6 @@ use ral_core::protocol::Marshalled;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A run's time that no test lives to see.
-pub(super) fn later() -> Duration {
-    Duration::from_secs(3600)
-}
-
 fn with_fleet_enquiries<R>(
     fuel: u32,
     configure: impl FnOnce(&mut crate::agent::fleet::Launch),
@@ -43,8 +38,7 @@ fn with_fleet_enquiries<R>(
     let fleet = Arc::clone(&agent.fleet);
     let address = agent.address().clone();
     let owner = address.as_owner();
-    let exchange = ral_core::process::SessionScope::default();
-    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, &exchange, later(), false);
+    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, false);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
     fleet.log.exit_root(address.id(), Cause::Ended);
     let failures = agent.body.nursery.join_all();
@@ -98,10 +92,12 @@ impl Dispatch<'_> {
     /// `request` as a socket peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&mut self, request: Request) -> Result<FOValue, Error> {
-        self.enquire(
-            request.encode(),
-            &ral_core::process::SessionScope::default(),
-        )
+        self.ask_under(request, &ral_core::process::SessionScope::default())
+    }
+
+    /// [`Self::ask`], from an asker that waits under `scope`.
+    pub(super) fn ask_under(&mut self, request: Request, scope: &Scope) -> Result<FOValue, Error> {
+        self.enquire(request.encode(), scope)
     }
 }
 

@@ -15,17 +15,15 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
-use ral_core::process::{Scope, ScopeNode};
+use ral_core::process::Scope;
 use ral_core::shell::runtime::Surfaced;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc};
 
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
     pub(crate) owner: &'a AgentMailbox,
     pub(crate) fleet: &'a Arc<Fleet>,
-    /// The scope of the shell call: the exchange's, timed out with the call.
-    call: ScopeNode,
     /// Whether the provider's search is offered, asked before the run borrows the engine.
     search: bool,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
@@ -37,8 +35,6 @@ impl<'a> Dispatch<'a> {
         body: &'a mut Body,
         owner: &'a AgentMailbox,
         fleet: &'a Arc<Fleet>,
-        exchange: &Scope,
-        limit: Duration,
         search: bool,
     ) -> Self {
         let surface = SurfaceApplier::new(body.log.emitter().clone());
@@ -46,7 +42,6 @@ impl<'a> Dispatch<'a> {
             body,
             owner,
             fleet,
-            call: exchange.child_for(limit),
             search,
             acts: Vec::new(),
             surface,
@@ -131,8 +126,7 @@ impl Host for Dispatch<'_> {
         self.surface.surface(val, scope);
     }
 
-    /// Waits end with `call`, which has the call's deadline over a socket too.
-    fn enquire(&mut self, req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
+    fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         let request = Request::decode(&req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
@@ -160,15 +154,15 @@ impl Host for Dispatch<'_> {
             Request::Agents(AgentsRequest::List) => {
                 Ok(listing(self.owner.address(), self.fleet).encode())
             }
-            Request::Agents(AgentsRequest::Start(start)) => self.launch(start),
-            Request::Agents(AgentsRequest::Listen((on, grants))) => self.listen(on, grants),
+            Request::Agents(AgentsRequest::Start(start)) => self.launch(start, scope),
+            Request::Agents(AgentsRequest::Listen((on, grants))) => self.listen(on, grants, scope),
             Request::Agents(AgentsRequest::Message(message)) => self.message(message),
             Request::Agents(AgentsRequest::Stop(name)) => self.agent_stop(&name),
             Request::Agents(AgentsRequest::Dismiss(name)) => self.agent_dismiss(&name),
             Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),
             Request::Agents(AgentsRequest::Read(name)) => self.agent_read(name),
             Request::Schedules(SchedulesRequest::List) => self.schedule_table(),
-            Request::Schedules(SchedulesRequest::Add(add)) => self.schedule(add),
+            Request::Schedules(SchedulesRequest::Add(add)) => self.schedule(add, scope),
             Request::Schedules(SchedulesRequest::Remove(label)) => self.unschedule(&label),
             Request::Pins(PinsRequest::Set(pin)) => self.apply_pin(&pin.key, Some(pin.body)),
             Request::Pins(PinsRequest::Clear(key)) => self.apply_pin(&key, None),
@@ -181,8 +175,8 @@ impl Host for Dispatch<'_> {
             Request::Context(ContextRequest::Gist(gists)) => self.context_gist(gists.0),
             Request::Look(look) => self.look(look),
             Request::Give(give) => self.give(give),
-            Request::McpList(address) => self.mcp_list(&address),
-            Request::McpCall(call) => self.mcp_call(&call),
+            Request::McpList(address) => self.mcp_list(&address, scope),
+            Request::McpCall(call) => self.mcp_call(&call, scope),
             Request::Config(asked) => self.propose(asked),
         }
     }

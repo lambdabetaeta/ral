@@ -417,7 +417,7 @@ pub(crate) static CORE_SETS: [&[BuiltinEntry]; 3] =
     [CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS];
 
 /// `watch` — spawn a worker and stream `` `watch [label, line] `` events to
-/// the session's deferred sink. Without a sink, output lines are dropped.
+/// the session host. Without one, output lines are dropped.
 /// An unbound `watch` dispatches as an external command and rejects thunks.
 static WATCH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("watch"),

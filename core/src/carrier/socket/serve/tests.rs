@@ -1,11 +1,11 @@
 use super::*;
 use crate::authority::policy::GrantStack;
 use crate::carrier::testkit::{
-    BARE, assert_normalized, definition, enquiring_runtime, foreign_frame, host_error,
+    Answers, BARE, assert_normalized, definition, enquiring_runtime, foreign_frame, host_error,
 };
 use crate::carrier::{Host, IdentityTransport, SocketTransport, Transport, dispatch_to_report};
 use crate::data::datum::tag;
-use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, Reason, WorkerState};
+use crate::fact::{ExitCode as _, OWN_FAILURE, Reason, WorkerState};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
@@ -30,39 +30,39 @@ fn cancelled() -> SessionScope {
 
 // ── Enquiries, with the answers supplied directly ─────────────────────
 
-fn enquiries(
-    send: impl Fn(&PendingEnquiries, EnquiryId) -> Result<(), WriteError> + Send + Sync + 'static,
-) -> Enquiries {
-    let pending = Arc::new(PendingEnquiries::default());
-    let sent = Arc::clone(&pending);
-    Enquiries {
-        id: DispatchId(1),
-        pending,
-        send_event: Arc::new(move |_, event| {
-            let Event::Enquiry { id, .. } = event else {
-                panic!("expected an enquiry, got {event:?}");
-            };
-            send(&sent, id)
-        }),
-    }
+/// The engine's host, and the front end's side of its socket.
+fn channel_host() -> (ChannelHost, channel::Channel) {
+    let (front, back) = crate::process::cloexec_socketpair().unwrap();
+    let writer = Arc::new(Mutex::new(channel::Channel::from_stream(back)));
+    let host = ChannelHost {
+        writer,
+        fault: Arc::default(),
+        next: AtomicU64::default(),
+        senders: Mutex::default(),
+    };
+    (host, channel::Channel::from_stream(front))
+}
+
+fn question(id: EnquiryId) -> Frame {
+    let request = FOValue::Unit;
+    Frame::Session(SessionEvent::Enquiry { id, request })
 }
 
 /// Every way out of an enquiry deregisters it.
-fn assert_drained(enquiries: &Enquiries) {
-    assert!(enquiries.pending.senders.lock_ignore_poison().is_empty());
+fn assert_drained(host: &ChannelHost) {
+    assert!(host.senders.lock_ignore_poison().is_empty());
 }
 
 #[test]
-fn an_enquiry_wakes_when_its_scope_is_cancelled_parked_or_not() {
-    use crate::shell::runtime::{Escape, Stop};
+fn an_enquiry_wakes_and_withdraws_when_its_scope_is_cancelled_parked_or_not() {
     for parked in [true, false] {
         let scope = SessionScope::default().child();
-        let enquiries = enquiries(|_, _| Ok(()));
+        let (host, mut peer) = channel_host();
         let cancel = || scope.cancel(CancelCause::Cancelled);
-        let stop = std::thread::scope(|threads| {
+        let stopped = std::thread::scope(|threads| {
             if parked {
                 threads.spawn(|| {
-                    let sent = || !enquiries.pending.senders.lock_ignore_poison().is_empty();
+                    let sent = || !host.senders.lock_ignore_poison().is_empty();
                     let sent = eventually(WAIT, || sent().then_some(()));
                     cancel();
                     assert!(sent.is_some());
@@ -70,74 +70,43 @@ fn an_enquiry_wakes_when_its_scope_is_cancelled_parked_or_not() {
             } else {
                 cancel();
             }
-            enquiries.enquire(FOValue::Unit, &scope)
+            host.ask(question, &scope)
         });
-        assert!(
-            matches!(
-                stop,
-                Err(Break::Escape(Escape::Stopped(Stop {
-                    cause: CancelCause::Cancelled,
-                    ..
-                })))
-            ),
-            "parked={parked}"
-        );
-        assert_drained(&enquiries);
-        enquiries.pending.answer(EnquiryId(0), Ok(FOValue::Unit));
-        assert_drained(&enquiries);
+        assert!(stopped.is_err(), "parked={parked}");
+        assert_eq!(peer.read_frame().unwrap(), Some(question(EnquiryId(0))));
+        let withdrawn = Frame::Session(SessionEvent::Withdrawn(EnquiryId(0)));
+        assert_eq!(peer.read_frame().unwrap(), Some(withdrawn));
+        host.answer(EnquiryId(0), Ok(FOValue::Unit));
+        assert_drained(&host);
     }
 }
 
 #[test]
 fn an_answer_already_in_hand_outranks_cancellation() {
-    let answered = FOValue::Int { value: 42 };
-    let ready = enquiries(|pending, id| {
-        pending.answer(id, Ok(FOValue::Int { value: 42 }));
-        Ok(())
-    });
-    let answer = ready.enquire(FOValue::Unit, &cancelled().child());
-    assert_eq!(answer.unwrap(), answered);
-    assert_drained(&ready);
-
-    let refusal = || host_error(Reason::raised(std::num::NonZeroU8::MIN, "no"));
-    let ready = enquiries(move |pending, id| {
-        pending.answer(id, Err(refusal().into()));
-        Ok(())
-    });
-    let Err(Break::Error(error)) = ready.enquire(FOValue::Unit, &cancelled().child()) else {
-        panic!("a ready refusal outranks the cancel");
+    let (host, _peer) = channel_host();
+    let ready = |answer: Result<FOValue, Fault>| {
+        let frame = |id| {
+            host.answer(id, answer);
+            question(id)
+        };
+        host.ask(frame, &cancelled().child())
     };
-    assert_normalized(
-        &host_error(Reason::raised(std::num::NonZeroU8::MIN, "no")),
-        &error,
-    );
-    assert_drained(&ready);
+    let answered = FOValue::Int { value: 42 };
+    assert_eq!(ready(Ok(answered.clone())).unwrap(), answered);
+    let refusal = || host_error(Reason::raised(std::num::NonZeroU8::MIN, "no"));
+    let error = ready(Err(refusal().into())).unwrap_err();
+    assert_normalized(&refusal(), &error);
+    assert_drained(&host);
 }
 
 #[test]
 fn an_enquiry_that_cannot_be_sent_says_why() {
-    let too_large = FrameTooLarge {
-        actual: u64::MAX.into(),
-        limit: 256u64.into(),
-    };
-    let unencodable = ProtocolFailure::Unencodable {
-        operation: ProtocolOperation::Enquiry,
-        cause: too_large.clone(),
-    };
-    for (error, failure) in [
-        (None, ProtocolFailure::ConnectionLostDuringEnquiry),
-        (Some(too_large), unencodable),
-    ] {
-        let enquiries = enquiries(move |_, _| {
-            Err((error.clone()).map_or(WriteError::Disconnected, WriteError::Unencodable))
-        });
-        let scope = SessionScope::default().child();
-        let Err(Break::Error(refused)) = enquiries.enquire(FOValue::Unit, &scope) else {
-            panic!("a send failure is an error, not a stop");
-        };
-        assert_eq!(refused.reason, Reason::Protocol(Box::new(failure)));
-        assert_drained(&enquiries);
-    }
+    let (host, peer) = channel_host();
+    drop(peer);
+    let refused = (host.ask(question, &SessionScope::default())).unwrap_err();
+    let lost = ProtocolFailure::ConnectionLostDuringEnquiry;
+    assert_eq!(refused.reason, Reason::Protocol(Box::new(lost)));
+    assert_drained(&host);
 }
 
 // ── The session, against a front end the test plays ───────────────────
@@ -618,6 +587,102 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
     let (front, engine) = session(&DEFINITIONS, PATIENCE);
     let transport = adopt(front, "beside");
     exercise(&transport);
+    transport.end(None).unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
+}
+
+static ASKING: [EngineDefinition; 1] = [definition("asking", enquiring_runtime, |_, _| {
+    Ok(GrantStack::default())
+})];
+
+#[test]
+fn both_carriers_answer_workers_and_stages_from_the_session_host() {
+    let exercise = |transport: &dyn Transport| {
+        // Each gets its own question back, once no writer holds the gate.
+        let gate = Arc::new(std::sync::RwLock::new(()));
+        let held = gate.clone();
+        transport.set_session_host(Arc::new(Answers(move |asked, _: &Scope| {
+            drop(held.read().unwrap());
+            Ok(asked)
+        })));
+        let run = |aside, src: &str| {
+            let run = Run {
+                aside,
+                ..captured(src)
+            };
+            answered(transport, run, true, Ok(FOValue::Int { value: 9 }))
+        };
+        let holds = |src: &str| {
+            let Report::Ran(RunResult { ending, .. }) = run(false, src) else {
+                panic!("{src} runs");
+            };
+            assert!(matches!(ending, Ending::Ok(_)), "{src}: {ending:?}");
+        };
+        // Each has its own answer, during the run and after it.
+        let shut = gate.write().unwrap();
+        holds("let a = spawn { let x = ask-one; ask-one }; let b = spawn { ask-two }");
+        drop(shut);
+        holds(
+            "if $[!{await $a} != 1 || !{await $b} != 2] { fail [status: 1, message: 'crossed'] } else {}",
+        );
+        // A stage of a plain run asks the session host, one of an aside run nobody.
+        let staged = "!{ let x = ask-one; echo $x } | from-string";
+        holds(staged);
+        let Report::Ran(RunResult {
+            ending: Ending::Err(fact),
+            ..
+        }) = run(true, staged)
+        else {
+            panic!("an aside stage has nobody to ask");
+        };
+        let nobody = crate::fact::StateFailure::NoEnquiryHandler;
+        assert_eq!(fact.reason(), &Reason::State(Box::new(nobody)));
+    };
+    exercise(&identity(&ASKING, "asking"));
+    let (front, engine) = session(&ASKING, PATIENCE);
+    let transport = adopt(front, "asking");
+    exercise(&transport);
+    transport.end(None).unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
+}
+
+#[test]
+fn over_the_socket_a_cancel_and_a_time_limit_end_the_hosts_wait() {
+    let (front, engine) = session(&ASKING, PATIENCE);
+    let transport = adopt(front, "asking");
+    let (tx, told) = mpsc::channel();
+    let ended = || told.recv_timeout(WAIT).unwrap();
+    // Waits for its asker to stop, and says how it did.
+    let waits = Answers(move |_, scope: &Scope| {
+        tx.send(None).unwrap();
+        tx.send(eventually(WAIT, || scope.cause())).unwrap();
+        Ok(FOValue::Unit)
+    });
+    transport.set_session_host(Arc::new(waits.clone()));
+    let mut host = waits;
+    let mut run =
+        |run| dispatch_to_report(&transport, run, &mut host, &SessionScope::default()).unwrap();
+
+    run(captured("let w = spawn { ask-one }"));
+    assert_eq!(ended(), None);
+    run(captured("cancel $w"));
+    assert_eq!(ended(), Some(CancelCause::Cancelled));
+
+    let limited = Run {
+        wall: Some(Duration::from_millis(200)),
+        ..captured("try { ask-host } { |_| return $[0] }")
+    };
+    let report = run(limited);
+    let Report::Ran(RunResult {
+        ending: Ending::Stopped(cause),
+        ..
+    }) = report
+    else {
+        panic!("the limit stops the run, past its `try`: {report:?}");
+    };
+    assert_eq!(cause, CancelCause::TimedOut);
+    assert_eq!(ended(), None);
+    assert_eq!(ended(), Some(CancelCause::Cancelled));
     transport.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }

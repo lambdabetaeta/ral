@@ -1,4 +1,5 @@
 use super::*;
+use crate::carrier::testkit::Answers;
 use crate::data::FOValue;
 use crate::data::datum::Datum as _;
 use crate::fact::Reason;
@@ -15,7 +16,7 @@ use crate::shell::concurrency::{
 };
 use crate::shell::run::RunReport;
 use crate::shell::runtime::{
-    Break, DeferredSink, DoneEvent, End, Escape, Owner, Provenance, ReapCause, Stop, Surfaced,
+    Break, DoneEvent, End, Escape, Owner, Provenance, ReapCause, SessionHost, Stop, Surfaced,
     TitlePolicy, WatchEvent, WorkerId,
 };
 use crate::source::{Source, SourceOrigin};
@@ -155,7 +156,7 @@ fn done(surfaced: &Surfaced) -> Option<&DoneEvent> {
     }
 }
 
-/// A deferred sink that records what it is handed, then panics as `panics`
+/// A session host that records what it is handed, then panics as `panics`
 /// says of a watched line.
 #[derive(Default)]
 struct Deferred {
@@ -163,7 +164,7 @@ struct Deferred {
     panics: Option<fn(&WatchEvent) -> Option<&'static str>>,
 }
 
-impl DeferredSink for Deferred {
+impl SessionHost for Deferred {
     fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
         let line = batch.iter().find_map(watch).cloned();
         self.batches.lock().unwrap().push(batch);
@@ -180,7 +181,7 @@ impl Deferred {
     fn mooring(self) -> (Arc<Self>, Mooring<'static>) {
         let sink = Arc::new(self);
         let mooring = Mooring {
-            deferred: Some(sink.clone()),
+            session: Some(sink.clone()),
             ..Mooring::adrift()
         };
         (sink, mooring)
@@ -639,7 +640,7 @@ fn a_session_workers_birth_is_announced_with_its_title() {
         ),
     ] {
         let request = crate::shell::run::RunRequest {
-            deferred: Some(sink.clone()),
+            session: Some(sink.clone()),
             ..captured(src).into()
         };
         let report = shell.run(request).expect_ran().into_settled().expect(src);
@@ -785,26 +786,24 @@ fn a_worker_finds_its_own_row() {
 }
 
 #[test]
-fn a_worker_cannot_use_the_runs_enquiry_handler() {
-    struct Echo;
-    impl crate::shell::runtime::EnquiryHandler for Echo {
-        fn enquire(&self, asked: FOValue, _: &Scope) -> Settled<FOValue> {
-            Ok(asked)
-        }
-    }
+fn a_worker_asks_the_session_host_and_not_the_runs_handler() {
+    let says = |value| move |_, _: &Scope| Ok(FOValue::Int { value });
     let mut shell = core_shell();
+    let run = says(1);
     let m = Mooring {
-        enquiry: Some(&Echo),
+        enquiry: Some(&run),
+        session: Some(Arc::new(Answers(says(2)))),
         ..Mooring::adrift()
     };
     let asking = spawn_with(&m, &mut shell, |m, child| {
         child.enquire(m, FOValue::Unit).map(Value::from)
     });
-    let refused = error(await_handle(&asking, "await", &mut shell).unwrap_err());
+    let answered = await_handle(&asking, "await", &mut shell).unwrap();
     assert_eq!(
-        refused.reason,
-        Reason::State(Box::new(StateFailure::NoEnquiryHandler))
+        shell.enquire(&m, FOValue::Unit).unwrap(),
+        FOValue::Int { value: 1 }
     );
+    assert_eq!(answered, Value::from(FOValue::Int { value: 2 }));
 }
 
 /// A worker's `explain` answers for its creator's session, and its `use` runs
@@ -1079,7 +1078,7 @@ fn retention_spares_a_running_workers_settled_child() {
     assert_eq!(shell.session.workers.count(), 0);
 }
 
-// ── the deferred sink ────────────────────────────────────────────────
+// ── the session host ─────────────────────────────────────────────────
 
 /// Whatever ends it, a session worker flushes one batch: what its body
 /// surfaced, then a `done` naming it.
@@ -1125,7 +1124,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
         entered: Mutex<mpsc::Sender<()>>,
         release: Mutex<Option<mpsc::Receiver<()>>>,
     }
-    impl DeferredSink for Misbehaving {
+    impl SessionHost for Misbehaving {
         fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             let release = self
@@ -1143,7 +1142,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
         let (open, gate) = mpsc::channel();
         let (entered, delivering) = mpsc::channel();
         let m = Mooring {
-            deferred: Some(Arc::new(Misbehaving {
+            session: Some(Arc::new(Misbehaving {
                 entered: Mutex::new(entered),
                 release: Mutex::new(blocks.then_some(gate)),
             })),
@@ -1248,7 +1247,7 @@ fn a_watched_pipelines_stage_flushes_its_own_tail() {
     let source = "await !{watch 'job' { \
                   to-string 'tail' | !{ let text = from-string; to-string $text } }}";
     let request = crate::shell::run::RunRequest {
-        deferred: Some(sink.clone()),
+        session: Some(sink.clone()),
         ..captured(source).into()
     };
     shell

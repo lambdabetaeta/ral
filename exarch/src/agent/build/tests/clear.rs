@@ -8,7 +8,7 @@ use crate::record::{
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::{IdentityTransport, Transport as _};
-use ral_core::shell::runtime::{DeferredSink, Surfaced};
+use ral_core::shell::runtime::{SessionHost, Surfaced};
 use ral_core::test_helper::eventually;
 use std::borrow::Cow;
 #[cfg(unix)]
@@ -223,7 +223,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         other => panic!("one raw mark: {other:?}"),
     };
     let scope = SessionScope::default();
-    crate::agent::engine::deferred_sink(agent.address(), 0)
+    crate::agent::engine::session_host(agent.address(), 0)
         .deliver(
             &scope,
             vec![
@@ -252,7 +252,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
 }
 
 /// One line of a worker's, delivered to `sink`.
-fn say_a_card(sink: &Arc<dyn DeferredSink>) {
+fn say_a_card(sink: &Arc<dyn SessionHost>) {
     let card = Surfaced::Script(card_value(vec![]));
     sink.deliver(&SessionScope::default(), vec![card]).unwrap();
 }
@@ -274,8 +274,8 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         }
         let human = address.say("keep queued").unwrap();
         let queued = address.queued_posts();
-        let old = crate::agent::engine::deferred_sink(&address, agent.generation());
-        let next = crate::agent::engine::deferred_sink(&address, agent.generation() + 1);
+        let old = crate::agent::engine::session_host(&address, agent.generation());
+        let next = crate::agent::engine::session_host(&address, agent.generation() + 1);
         let run = agent.fleet.log.clone();
         let since = here(&run);
         let recorder = agent.emitter();

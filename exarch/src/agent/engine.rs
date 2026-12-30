@@ -14,7 +14,7 @@ use ral_core::fact::{ConnectionClosed, ConnectionFailure, ConnectionFault, Reaso
 use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::protocol::probe::Grants;
-use ral_core::shell::runtime::{DeferredSink, Surfaced};
+use ral_core::shell::runtime::{SessionHost, Surfaced};
 use std::sync::Arc;
 
 struct SurfacePoster {
@@ -22,7 +22,7 @@ struct SurfacePoster {
     generation: u64,
 }
 
-impl DeferredSink for SurfacePoster {
+impl SessionHost for SurfacePoster {
     fn deliver(&self, _scope: &Scope, values: Vec<Surfaced>) -> std::io::Result<()> {
         let (tail, done) = surface::deferred(values);
         self.address.post_surface(self.generation, done, tail);
@@ -31,7 +31,7 @@ impl DeferredSink for SurfacePoster {
 }
 
 /// Workers retain their engine's generation across later dispatches.
-pub(super) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn DeferredSink> {
+pub(super) fn session_host(address: &AgentAddress, generation: u64) -> Arc<dyn SessionHost> {
     Arc::new(SurfacePoster {
         address: address.clone(),
         generation,
@@ -124,7 +124,7 @@ impl Engine {
 
     pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
         self.transport()
-            .set_deferred_sink(deferred_sink(address, generation));
+            .set_session_host(session_host(address, generation));
         if let Link::Socket { transport, .. } = &self.link {
             let (id, run) = (address.id(), Arc::clone(address.run()));
             transport.watch_silence(move |silent| {

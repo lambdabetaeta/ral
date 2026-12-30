@@ -315,10 +315,9 @@ mod typed_boundaries {
     use ral_core::fact::{
         ActualValue, DecodeCause, InvalidCause, Projection, StateFailure, ValueShape,
     };
-    use ral_core::process::CancelCause;
     use ral_core::protocol::Run;
     use ral_core::shell::run::RunRequest;
-    use ral_core::shell::runtime::{Break, EnquiryHandler, Escape, Stop};
+    use ral_core::shell::runtime::Break;
     use ral_core::source::SourceOrigin;
 
     fn shell() -> Shell {
@@ -465,15 +464,8 @@ mod typed_boundaries {
         }
     }
 
-    struct Answers(Settled<FOValue>);
-    impl EnquiryHandler for Answers {
-        fn enquire(&self, _: FOValue, _: &ral_core::process::Scope) -> Settled<FOValue> {
-            self.0.clone()
-        }
-    }
-
-    fn enquire(answer: Settled<FOValue>) -> Settled<Value> {
-        let answers = Answers(answer);
+    fn enquire(answer: Result<FOValue, Error>) -> Settled<Value> {
+        let answers = move |_, _: &ral_core::process::Scope| answer.clone();
         let request = RunRequest {
             enquiry: Some(&answers),
             ..Run::captured("exarch-pins `list", SourceOrigin::named("<typed-enquiry>")).into()
@@ -511,30 +503,14 @@ mod typed_boundaries {
     }
 
     #[test]
-    fn an_enquiry_preserves_existing_errors_exits_and_stops() {
+    fn an_enquiry_preserves_existing_errors() {
         let original = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
             .with_context("host context")
             .with_hint("situational advice");
-        let got = error(enquire(Err(original.clone().into())));
+        let got = error(enquire(Err(original.clone())));
         assert_eq!(got.reason, original.reason);
         assert_eq!(got.context(), original.context());
         assert_eq!(got.hints(), original.hints());
-        assert!(matches!(
-            enquire(Err(Escape::Exit(42).into())),
-            Err(Break::Escape(Escape::Exit(42)))
-        ));
-        let stop = Stop {
-            cause: CancelCause::TimedOut,
-            owner: None,
-            at: None,
-        };
-        assert!(matches!(
-            enquire(Err(Escape::Stopped(stop).into())),
-            Err(Break::Escape(Escape::Stopped(Stop {
-                cause: CancelCause::TimedOut,
-                ..
-            })))
-        ));
     }
 
     #[test]

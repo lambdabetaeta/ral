@@ -14,10 +14,10 @@ anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, gather
 
 1. **Reserve worker capacity** before creating a thread or entry. The cap counts `running` and `stopping` entries and outstanding reservations.
 2. **Create a scope node** below the worker parent's `scope`.
-3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and inherits the parent's surface route. An ungrouped child belongs to the session and buffers surface events for the deferred sink. The thread inherits neither foreground enquiries nor terminal authority.
+3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and inherits the parent's surface route. An ungrouped child belongs to the session and buffers surface events for the session host. The thread asks that host, never the run's own handler, and has no terminal authority.
 4. **Enrol a group child** before starting its thread. A closed group refuses it with `gather-closed` and releases the reservation.
 5. **Register the worker** and release its reservation in one locked step. Its body can look up its own row.
-6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` leaves the buffers empty and hands each stream's lines to the deferred sink; every clone of the sink continues the stream's one partial line, held up to 64 KiB. Delivery can fail, and a broken pipe there is the closed standard output of any run: ral's own write raises an unowned `reader-gone` stop, and a program's drain reports it ([[internals/output-capture-and-detachment|output-capture-and-detachment]]). If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.
+6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` leaves the buffers empty and hands each stream's lines to the session host; every clone of the sink continues the stream's one partial line, held up to 64 KiB. Delivery can fail, and a broken pipe there is the closed standard output of any run: ral's own write raises an unowned `reader-gone` stop, and a program's drain reports it ([[internals/output-capture-and-detachment|output-capture-and-detachment]]). If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.
 7. **Announce session workers** only after the thread starts.
 
 ## Worker parent and group
@@ -63,7 +63,7 @@ When the worker's base ends, its thread runs these steps in order, a gather's ch
 
 1. A watched stream's unfinished line is written, here and nowhere earlier; one that finds no reader turns a value or a failure into an unowned `reader-gone` stop; and `convert_own_stop` turns a `cancelled` or `timed out` stop whose owner is not the session root into the handle's own error. A root cause or an interrupt passes as the stop it is.
 2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`. With it goes the ending as data, minted by the worker, so that a failure which no frame claimed, as of the last write of step 1, stands where the worker was born and not where it is listed.
-3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session's deferred sink ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
+3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session host ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
 
 The thread drops its shell and returns its live-thread ticket last. So `await`, `race` and a gather's drain mean that the worker has ended, not that its thread is gone; only the registry's `cancel_all` waits for that.
 

@@ -1,6 +1,5 @@
 //! The context family.
 
-use super::later;
 use super::*;
 use crate::agent::gauge::judge::{Nudge, Reading};
 use crate::agent::nudge::ask_for_gists;
@@ -154,8 +153,7 @@ fn grep_finds_a_word_in_text_program_result_and_gist_newest_first() {
     exchange(&mut session, "look for zyzzy", &["echo zyzzy"]);
     let owner = session.address().clone().as_owner();
     let fleet = Arc::clone(&session.fleet);
-    let exchange = ral_core::process::SessionScope::default();
-    let mut enquiries = Dispatch::new(&mut session.body, &owner, &fleet, &exchange, later(), false);
+    let mut enquiries = Dispatch::new(&mut session.body, &owner, &fleet, false);
     enquiries
         .ask(gist(&[(1, 3, "zyzzy all"), (1, 2, "zyzzy first")]))
         .expect("a gist");

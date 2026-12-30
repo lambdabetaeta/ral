@@ -1,10 +1,9 @@
 //! Run-invariant host interfaces, scope node and terminal access.
 
-use super::flow::Settled;
 use super::{Error, Value};
 use crate::data::FOValue;
 use crate::fact::{StateFailure, Surfaced};
-use crate::process::{DEFAULT_CLEANUP_GRACE, ScopeNode, SessionScope, TerminalAccess};
+use crate::process::{DEFAULT_CLEANUP_GRACE, Scope, ScopeNode, SessionScope, TerminalAccess};
 use crate::protocol::TitlePolicy;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,34 +30,28 @@ pub fn no_enquiry_handler() -> Error {
     Error::new(StateFailure::NoEnquiryHandler)
 }
 
-/// Answers a run's enquiries synchronously.
-pub trait EnquiryHandler {
-    /// Answer one enquiry synchronously.
-    ///
-    /// A waiting handler polls the enquiring run's current scope.
-    ///
-    /// # Errors
-    /// Returns `Err` when the host cannot answer `req`, or the stop `scope`
-    /// carries.
-    fn enquire(
-        &self,
-        req: crate::data::FOValue,
-        scope: &crate::process::Scope,
-    ) -> Settled<crate::data::FOValue>;
-}
+/// Answers a run on its thread, polling the asker's scope as it waits. Whoever is stopped may
+/// give any error.
+pub type EnquiryHandler<'a> = dyn Fn(FOValue, &Scope) -> Result<FOValue, Error> + 'a;
 
-/// Host-installed destination for deferred workers' surface.
+/// What of the host outlives a run. It must not reach the transport that it serves.
 ///
-/// Session-lived, unlike [`SurfaceSink`], and cloned into spawned workers. It
-/// receives a settled worker's batch once and a `watch` worker's lines one at
-/// a time; where absent, a worker's surface is dropped.
-pub trait DeferredSink: Send + Sync {
+/// Where absent, a worker's surface is dropped.
+pub trait SessionHost: Send + Sync {
     /// Deliver surfaced values: a settled worker's whole batch, or one watched
     /// line. A wait here ends with `scope`, the worker's.
     ///
     /// # Errors
     /// A line's write failed; a broken pipe says its reader has gone.
-    fn deliver(&self, scope: &crate::process::Scope, batch: Vec<Surfaced>) -> std::io::Result<()>;
+    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()>;
+
+    /// As [`EnquiryHandler`], for a worker or a stage, on its thread.
+    ///
+    /// # Errors
+    /// The host cannot answer.
+    fn enquire(&self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
+        Err(no_enquiry_handler())
+    }
 }
 
 /// Fixed run interfaces, owner scope and terminal authority. A call borrows
@@ -68,9 +61,9 @@ pub trait DeferredSink: Send + Sync {
 pub struct Mooring<'a> {
     /// `None` outside a host, which makes [`Self::surface`] the identity.
     pub(crate) surface: Option<SurfaceSink>,
-    pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
+    pub(crate) session: Option<Arc<dyn SessionHost>>,
     /// A child thread cannot send enquiries on the foreground run's channel.
-    pub(crate) enquiry: Option<&'a dyn EnquiryHandler>,
+    pub(crate) enquiry: Option<&'a EnquiryHandler<'a>>,
     /// The run, worker or stage's owner scope. Terminal cancellation targets
     /// this node. Frame-local polls use `Shell::scope`, which starts here.
     pub home: ScopeNode,
@@ -89,7 +82,7 @@ pub struct Mooring<'a> {
 /// The part of a mooring that can cross to a worker or stage thread.
 pub(crate) struct ThreadMooring {
     pub(crate) surface: Option<SurfaceSink>,
-    pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
+    pub(crate) session: Option<Arc<dyn SessionHost>>,
     pub(crate) home: ScopeNode,
     pub(crate) cleanup_grace: Duration,
     pub(crate) worker_cap: Option<usize>,
@@ -100,7 +93,7 @@ impl ThreadMooring {
     pub(crate) fn into_mooring(self) -> Mooring<'static> {
         Mooring {
             surface: self.surface,
-            deferred: self.deferred,
+            session: self.session,
             enquiry: None,
             home: self.home,
             cleanup_grace: self.cleanup_grace,
@@ -112,8 +105,8 @@ impl ThreadMooring {
 }
 
 impl Mooring<'_> {
-    /// Child threads inherit the deferred sink and worker policy, but cannot
-    /// enquire or borrow the terminal.
+    /// Child threads inherit the session host and worker policy, but cannot
+    /// use the run's enquiry handler or borrow the terminal.
     pub(crate) fn for_thread(
         &self,
         node: ScopeNode,
@@ -121,7 +114,7 @@ impl Mooring<'_> {
     ) -> ThreadMooring {
         ThreadMooring {
             surface,
-            deferred: self.deferred.clone(),
+            session: self.session.clone(),
             home: node,
             cleanup_grace: self.cleanup_grace,
             worker_cap: self.worker_cap,
@@ -134,7 +127,7 @@ impl Mooring<'_> {
     pub fn adrift() -> Mooring<'static> {
         Mooring {
             surface: None,
-            deferred: None,
+            session: None,
             enquiry: None,
             home: SessionScope::default().child(),
             cleanup_grace: DEFAULT_CLEANUP_GRACE,
@@ -146,7 +139,7 @@ impl Mooring<'_> {
 
     /// Whether this run can ask the host.
     pub fn has_enquiry(&self) -> bool {
-        self.enquiry.is_some()
+        self.enquiry.is_some() || self.session.is_some()
     }
 
     /// Whether anything is on the other end — what lets a caller skip building

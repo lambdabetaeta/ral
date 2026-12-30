@@ -20,8 +20,8 @@ use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, exit_case};
 /// `watch <label> <thunk>` -- spawn a concurrent block whose output lines
 /// surface live to the host, each labelled.
 ///
-/// Lines go to the session's deferred sink, outliving the spawning run. Stderr
-/// uses `label:err`. Without a sink, lines are dropped. `await` has no buffered
+/// Lines go to the session host, outliving the spawning run. Stderr
+/// uses `label:err`. Without one, lines are dropped. `await` has no buffered
 /// bytes to replay.
 pub(super) fn builtin_watch(
     args: &[Value],

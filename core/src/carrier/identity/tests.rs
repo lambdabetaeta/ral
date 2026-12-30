@@ -78,7 +78,6 @@ fn an_enquiry_handler_cannot_reenter_its_transport() {
             events: mpsc::channel().1,
         };
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            use crate::shell::runtime::EnquiryHandler as _;
             enquiries.enquire(
                 FOValue::Unit,
                 &crate::process::SessionScope::default().child(),

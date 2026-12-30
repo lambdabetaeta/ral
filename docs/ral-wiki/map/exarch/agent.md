@@ -49,7 +49,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 ## Engines, fleet, host
 
-- `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope, and `sever`; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address. `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
+- `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope, and `sever`; `session_host` makes a generation-bound `SurfacePoster` that posts worker surface to the address. `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
 - `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `ShellLocation` a resume needs it; `LocalFactory`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a socket factory. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `AGENT_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists; `Host::end` ends the fleet ([[map/exarch|exarch]]).

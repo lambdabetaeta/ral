@@ -103,15 +103,7 @@ fn a_helper_may_not_give_a_file() {
     with_spawnable_enquiries(3, |_, fleet, root| {
         let helper = helper_of(&fleet, root, "mid");
         let mut body = actor_body(&fleet, &helper);
-        let exchange = ral_core::process::SessionScope::default();
-        let mut enquiries = Dispatch::new(
-            &mut body,
-            &helper.mailbox,
-            &fleet,
-            &exchange,
-            later(),
-            false,
-        );
+        let mut enquiries = Dispatch::new(&mut body, &helper.mailbox, &fleet, false);
         refused(&mut enquiries, give("a.txt", vec![1]), Some("a.txt"));
         assert!(!fleet.launch.run_dir().path().join(FILES).exists());
     });

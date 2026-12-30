@@ -1,13 +1,12 @@
 //! The agents family: spawn, status reads, Stop and Dismiss.
 
-use super::later;
 use super::*;
 use crate::agent::gauge::Gauges;
 use crate::agent::nursery::{ChildThread, Nursery};
 use crate::agent::testkit::{helper_of, replying, seen, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
-use ral_core::process::{CancelCause, SessionScope};
+use ral_core::process::{CancelCause, Scope, SessionScope};
 use std::collections::BTreeMap;
 
 pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
@@ -39,8 +38,12 @@ fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>)
 }
 
 fn start_named(enquiries: &mut Dispatch<'_>, name: &str) -> Result<FOValue, Error> {
+    start_under(enquiries, name, &SessionScope::default())
+}
+
+fn start_under(enquiries: &mut Dispatch<'_>, name: &str, scope: &Scope) -> Result<FOValue, Error> {
     with_parent(enquiries, |enquiries, parent| {
-        enquiries.ask(start_req(parent, "go", name))
+        enquiries.ask_under(start_req(parent, "go", name), scope)
     })
 }
 
@@ -416,9 +419,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         let sibling = helper_of(&fleet, root, "sibling");
         let great_grandchild = helper_of(&fleet, &grandchild.mailbox, "great-grandchild");
         let mut body = actor_body(&fleet, &mid);
-        let exchange = ral_core::process::SessionScope::default();
-        let mut enquiries =
-            Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange, later(), false);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, false);
         for outside in ["main", "sibling", "mid"] {
             let error = enquiries.ask(stop(outside)).unwrap_err();
             assert_eq!(
@@ -543,9 +544,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
         let mid = helper_of(&fleet, root, "mid");
         let mut sibling = helper_of(&fleet, root, "sibling");
         let mut body = actor_body(&fleet, &mid);
-        let exchange = ral_core::process::SessionScope::default();
-        let mut enquiries =
-            Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange, later(), false);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, false);
         let (_, syncs) = cursor(&enquiries);
         enquiries.ask(message_req("main", "hi")).unwrap();
         assert_eq!(cursor(&enquiries).1, syncs + 1);
@@ -660,19 +659,21 @@ fn a_call_that_is_over_starts_and_books_nothing_and_may_still_dismiss() {
     with_spawnable_enquiries(3, |enquiries, fleet, _| {
         set_enquiries_provider(enquiries, replying(&["'done'"]));
         start_named(enquiries, "early").unwrap();
-        enquiries.call.cancel(CancelCause::Interrupted);
-        assert!(start_named(enquiries, "late").is_err());
+        let interrupted = SessionScope::default().child();
+        interrupted.cancel(CancelCause::Interrupted);
+        assert!(start_under(enquiries, "late", &interrupted).is_err());
         let add = Add {
             trigger: RequestedTrigger::After(Duration::from_secs(60)),
             label: "later".into(),
             prompt: "go on".into(),
         };
-        let booked = enquiries.ask(Request::Schedules(SchedulesRequest::Add(add)));
+        let add = Request::Schedules(SchedulesRequest::Add(add));
+        let booked = enquiries.ask_under(add, &interrupted);
         assert!(booked.is_err());
-        enquiries.call = SessionScope::default().child_for(Duration::ZERO);
-        let over = || enquiries.call.cause();
+        let spent = SessionScope::default().child_for(Duration::ZERO);
+        let over = || spent.cause();
         let _ = ral_core::test_helper::eventually(Duration::from_secs(5), over).unwrap();
-        let timed_out = start_named(enquiries, "slow").unwrap_err();
+        let timed_out = start_under(enquiries, "slow", &spent).unwrap_err();
         assert_eq!(
             timed_out.reason,
             refusal(AgentFailure::NotStarted(CancelCause::TimedOut))

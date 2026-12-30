@@ -85,6 +85,8 @@ pub enum ProtocolFailure {
     },
     #[error("connection lost during enquiry")]
     ConnectionLostDuringEnquiry,
+    #[error("the host panicked while answering")]
+    HostPanicked,
     #[error("busy: dispatch")]
     Busy,
 }

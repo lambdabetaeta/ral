@@ -12,25 +12,31 @@ use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
+use ral_core::process::Scope;
 use ral_core::protocol::RecordedGrants;
 
 use super::{Dispatch, EnquiryAction, recording, refuse};
 
 impl Dispatch<'_> {
-    pub(super) fn launch(&mut self, start: Start) -> Result<FOValue, Error> {
+    pub(super) fn launch(&mut self, start: Start, within: &Scope) -> Result<FOValue, Error> {
         let name = start.spec.name.0.clone();
         let row = Self::row(
             EnquiryAction::Spawn,
             Some(&name),
             Ok(start.spec.prompt.clone()),
         );
-        let born = spawn::helper(self.fleet, self.owner, self.body, start, &self.call, row);
+        let born = spawn::helper(self.fleet, self.owner, self.body, start, within, row);
         self.born(born, &name, "exarch-agents `start")
     }
 
     /// Start the agent that listens. The server gives the cursor, so what it refuses is told at
     /// once.
-    pub(super) fn listen(&mut self, on: Watch, grants: RecordedGrants) -> Result<FOValue, Error> {
+    pub(super) fn listen(
+        &mut self,
+        on: Watch,
+        grants: RecordedGrants,
+        within: &Scope,
+    ) -> Result<FOValue, Error> {
         let Watch {
             server,
             event,
@@ -42,7 +48,7 @@ impl Dispatch<'_> {
         let born = spawn::admitted(self.fleet, self.owner, self.body, &name.0, &model)
             .and_then(|admitted| {
                 let token = &self.fleet.launch.policy.mcp_token;
-                let polled = Server::at(&server, token, &self.call)
+                let polled = Server::at(&server, token, within)
                     .and_then(|server| server.poll(&event, &arguments, None))
                     .map_err(|why| super::failure(&ExarchFailure::Mcp(why)))?;
                 Ok((admitted, polled.cursor))
@@ -60,9 +66,7 @@ impl Dispatch<'_> {
                 let shell = self.fleet.launch.recipe().fresh(grants, false);
                 let born = (reserved, provider, shell);
                 let kind = BirthKind::Listener(Box::new(on));
-                spawn::child(
-                    self.fleet, self.owner, self.body, born, &self.call, kind, row,
-                )
+                spawn::child(self.fleet, self.owner, self.body, born, within, kind, row)
             });
         self.born(born, &name.0, "exarch-agents `listen")
     }

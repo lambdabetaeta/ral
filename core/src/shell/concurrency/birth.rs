@@ -46,14 +46,14 @@ where
 
     let WorkerParent { scope, group } = &shell.local.worker_parent;
     let node = scope.child();
-    // Session workers buffer events for the deferred sink, which outlives the run.
+    // Session workers buffer events for the session host, which outlives the run.
     let group = group.clone();
     // A session worker keeps no trail: it may outlive every `audit`.
     let (owner, surface, flushed, policy) = if let Some(group) = &group {
         let policy = shell.local.audit.active_policy();
         (group.owner.into(), mooring.surface.clone(), None, policy)
     } else {
-        let deferred = (mooring.deferred.clone()).map(|d| Arc::new(DeferredSurface::new(d)));
+        let deferred = (mooring.session.clone()).map(|d| Arc::new(DeferredSurface::new(d)));
         (
             Owner::Session,
             deferred.clone().map(|s| s as SurfaceSink),
@@ -69,7 +69,7 @@ where
         ),
         Birth::Watch { label } => (label.to_owned(), Some(label)),
     };
-    let unheard = watched.is_some() && mooring.deferred.is_none();
+    let unheard = watched.is_some() && mooring.session.is_none();
     let (mut sinks, buffers) = Streams::both(new_buffer).unzip();
     let id = WorkerId::mint();
     let (handle, permit) = HandleInner::new(id, title, node, buffers);
@@ -136,7 +136,7 @@ where
         let title = handle.title();
         let _ = shell.write_stderr(
             format!(
-                "note: watch '{title}': this host installs no deferred sink, \
+                "note: watch '{title}': this host installs no session host, \
                  so the worker's lines are dropped\n"
             )
             .as_bytes(),
@@ -154,15 +154,15 @@ where
     Ok(handle)
 }
 
-/// A watched worker's stream: its lines go to the deferred sink, until a `race`
+/// A watched worker's stream: its lines go to the session host, until a `race`
 /// that the worker lost mutes them.
 fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
-    let (handle, deferred) = (handle.clone(), mooring.deferred.clone());
+    let (handle, session) = (handle.clone(), mooring.session.clone());
     Sink::Watch {
-        line: Arc::new(move |scope, line| match &deferred {
-            Some(deferred) if !handle.is_muted() => {
+        line: Arc::new(move |scope, line| match &session {
+            Some(session) if !handle.is_muted() => {
                 let (label, line) = (label.clone(), String::from_utf8_lossy(line).into_owned());
-                deferred.deliver(scope, vec![Surfaced::Watch(WatchEvent { label, line })])
+                session.deliver(scope, vec![Surfaced::Watch(WatchEvent { label, line })])
             }
             _ => Ok(()),
         }),

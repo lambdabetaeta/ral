@@ -14,7 +14,7 @@ use crate::process::domain::RetainedCgroupRow;
 use crate::process::{FirstFailure, Scope};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{DispatchId, Fault, RecordedGrants, Report, Run};
-use crate::shell::runtime::{DeferredSink, Surfaced, no_enquiry_handler};
+use crate::shell::runtime::{SessionHost, Surfaced, no_enquiry_handler};
 use crate::sync::LockExt as _;
 
 mod identity;
@@ -154,12 +154,12 @@ impl Host for () {
 
 // ── The front-end's state ─────────────────────────────────────────────
 
-/// A connection's disconnect cause and session sink.
+/// A connection's disconnect cause and session host.
 #[derive(Default)]
 pub struct ClientEndpoint {
     disconnected: Arc<FirstFailure<Disconnect>>,
-    /// Settled workers' batches are dropped until a sink is installed.
-    deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
+    /// Settled workers' batches are dropped until a host is installed.
+    session_host: Arc<Mutex<Option<Arc<dyn SessionHost>>>>,
 }
 
 // ── Transport trait ───────────────────────────────────────────────────
@@ -205,9 +205,9 @@ pub trait Transport: Send + Sync {
         self.endpoint().disconnected.latch(cause)
     }
 
-    /// Install the session sink a `Frame::Session` batch is delivered to.
-    fn set_deferred_sink(&self, sink: Arc<dyn DeferredSink>) {
-        *self.endpoint().deferred_sink.lock_ignore_poison() = Some(sink);
+    /// Install the host that workers deliver to and ask.
+    fn set_session_host(&self, host: Arc<dyn SessionHost>) {
+        *self.endpoint().session_host.lock_ignore_poison() = Some(host);
     }
 
     /// The engine's logical cwd, or `None` when it cannot travel as text: the

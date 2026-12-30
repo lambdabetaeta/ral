@@ -2,6 +2,7 @@
 //! sent on a [`channel::Channel`] as length-prefixed JSON.
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use super::line::{Line, Session, small};
@@ -13,8 +14,8 @@ use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, FrameFailure,
-    FrameKind, Probe, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
-    ProtocolPhase, Reason,
+    FrameKind, IoOperation, IoSubject, Probe, ProbeFailure, ProtocolFailure, ProtocolOperation,
+    ProtocolPeer, ProtocolPhase, Reason,
 };
 use crate::process::{Scope, SessionScope};
 use crate::protocol::channel::{self, Liveness};
@@ -22,7 +23,7 @@ use crate::protocol::frame::encode;
 use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Fault, Frame, PROTOCOL_VERSION, Report, Run, SessionEvent,
 };
-use crate::shell::runtime::DeferredSink;
+use crate::shell::runtime::{SessionHost, no_enquiry_handler};
 use crate::sync::LockExt;
 
 /// Length-prefixed JSON transport over a duplex stream, including VM sockets and links to other
@@ -32,13 +33,13 @@ pub struct SocketTransport {
     line: Arc<Line>,
 }
 
-type Deferred = Arc<Mutex<Option<Arc<dyn DeferredSink>>>>;
+type Installed = Arc<Mutex<Option<Arc<dyn SessionHost>>>>;
 
 /// Read until the connection ends, and say why; an end that was asked for has no cause.
 fn read_from(
-    line: &Line,
+    line: &Arc<Line>,
     mut channel: channel::Channel,
-    deferred: &Deferred,
+    installed: &Installed,
 ) -> Option<Disconnect> {
     let closed = |cause| Some(Disconnect::Lost(ConnectionFailure::Closed(cause)));
     loop {
@@ -55,11 +56,15 @@ fn read_from(
         match frame {
             Frame::Event { id, event } => line.deliver(id, event, size),
             Frame::Session(SessionEvent::DeferredSurface(batch)) => {
-                let sink = deferred.lock_ignore_poison().clone();
-                if let Some(sink) = sink {
-                    let _ = sink.deliver(&SessionScope::of_process(), batch);
+                let host = installed.lock_ignore_poison().clone();
+                if let Some(host) = host {
+                    let _ = host.deliver(&SessionScope::of_process(), batch);
                 }
             }
+            Frame::Session(SessionEvent::Enquiry { id, request }) => {
+                answer_worker(line, installed.lock_ignore_poison().clone(), id, request);
+            }
+            Frame::Session(SessionEvent::Withdrawn(id)) => line.withdraw(id),
             Frame::Session(SessionEvent::Attached) => line.enter(Session::Attached),
             Frame::Session(SessionEvent::Ended) => {
                 line.enter(Session::Ended);
@@ -84,6 +89,35 @@ fn unexpected(line: &Line, actual: FrameKind) -> Disconnect {
             actual,
         },
     ))
+}
+
+/// Answer a worker on a thread of its own, so that the reader goes on.
+fn answer_worker(
+    line: &Arc<Line>,
+    host: Option<Arc<dyn SessionHost>>,
+    id: EnquiryId,
+    request: FOValue,
+) {
+    let Some(scope) = line.open_enquiry(id) else {
+        return;
+    };
+    let weak = Arc::downgrade(line);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        // A panic is an answer too. `host` is dropped before the enquiry is taken out.
+        let answer = catch_unwind(AssertUnwindSafe(move || match host {
+            Some(host) => host.enquire(request, &scope),
+            None => Err(no_enquiry_handler()),
+        }))
+        .unwrap_or_else(|_| Err(Error::new(ProtocolFailure::HostPanicked)));
+        if let Some(line) = weak.upgrade() {
+            line.settle(id, answering(id, answer));
+        }
+    });
+    if let Err(e) = spawned {
+        let thread = IoSubject::Thread("enquiry".into());
+        let refused = Error::io(IoOperation::StartThread, thread, &e);
+        line.settle(id, answering(id, Err(refused)));
+    }
 }
 
 /// On every exit, a panic's too, a cause is recorded.
@@ -146,10 +180,10 @@ impl SocketTransport {
         if let Err(e) = deadline {
             line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(no_deadline(&e))));
         }
-        let (reading, deferred) = (Arc::clone(&line), Arc::clone(&endpoint.deferred_sink));
+        let (reading, installed) = (Arc::clone(&line), Arc::clone(&endpoint.session_host));
         std::thread::Builder::new().spawn(move || {
             let _end = RecordEnd(&reading);
-            if let Some(cause) = read_from(&reading, reader, &deferred) {
+            if let Some(cause) = read_from(&reading, reader, &installed) {
                 reading.disconnect(cause);
             }
         })?;
@@ -196,7 +230,8 @@ impl SocketTransport {
         })
     }
 
-    /// End the remote session and await proof that its workers have torn down.
+    /// End the remote session, await proof that its workers have torn down, and disconnect: no
+    /// thread answers a worker once this returns.
     ///
     /// # Errors
     /// As [`Self::await_attached`].
@@ -206,19 +241,18 @@ impl SocketTransport {
             self.line.send(small(Frame::Detach));
         }
         // Which outlives the connection.
-        (self.line).wait(within, |state| {
+        let ended = (self.line).wait(within, |state| {
             (state.session == Session::Ended).then_some(())
-        })
+        });
+        self.line.close();
+        ended
     }
 }
 
 impl Drop for SocketTransport {
     /// The session's end: the engine reads EOF.
     fn drop(&mut self) {
-        self.line
-            .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
-                ConnectionClosed::TransportDropped,
-            )));
+        self.line.close();
     }
 }
 
@@ -257,7 +291,7 @@ impl Transport for SocketTransport {
             match request.next().map_err(DispatchLoss::InFlight)? {
                 Event::Surface(value) => host.surface(value, within),
                 Event::Enquiry { id, request: asked } => {
-                    let answer = answering(id, host.enquire(asked, within));
+                    let answer = answering(id, host.enquire(asked, &request.asker(id)));
                     request.answer(answer).map_err(DispatchLoss::InFlight)?;
                 }
                 Event::Reading(_) => {

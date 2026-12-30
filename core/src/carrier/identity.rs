@@ -17,7 +17,7 @@ use crate::fact::Probe;
 use crate::process::{RootCause, Scope, SessionScope};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, DispatchId, Ending, Event, Fault, Origin, RecordedGrants, Report, Run, RunResult,
+    Attach, DispatchId, Ending, Event, Origin, RecordedGrants, Report, Run, RunResult,
 };
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
@@ -113,13 +113,11 @@ impl IdentityHost<'_> {
             }
         }
     }
-}
 
-impl crate::shell::runtime::EnquiryHandler for IdentityHost<'_> {
-    /// The host answers on this thread, and hears `scope` for its own waits.
-    fn enquire(&self, req: FOValue, scope: &Scope) -> crate::shell::runtime::Settled<FOValue> {
+    /// On this thread, after all that was surfaced before.
+    fn enquire(&self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         self.surface(scope);
-        (self.host.borrow_mut().enquire(req, scope)).map_err(|e| Fault::from(e).into_error().into())
+        self.host.borrow_mut().enquire(req, scope)
     }
 }
 
@@ -143,6 +141,7 @@ impl Transport for IdentityTransport {
             host: RefCell::new(host),
             events,
         };
+        let enquiry = |req, scope: &Scope| host.enquire(req, scope);
         let request = RunRequest {
             run,
             surface: Some(surface(
@@ -151,8 +150,8 @@ impl Transport for IdentityTransport {
                     (sender.send(event)).map_err(|_| WriteError::Disconnected)
                 }),
             )),
-            deferred: self.endpoint.deferred_sink.lock_ignore_poison().clone(),
-            enquiry: Some(&host),
+            session: self.endpoint.session_host.lock_ignore_poison().clone(),
+            enquiry: Some(&enquiry),
         };
         // Opened under the lock, so that the current scope is the one that runs.
         let mut engine = self.engine.lock_ignore_poison();

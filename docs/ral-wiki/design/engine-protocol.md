@@ -11,14 +11,14 @@ The identity carrier is the socket carrier without the codec. A host facility th
 - Both carriers start a session with an `Attach` that names the engine definition and either fresh-session parameters or a marshalled parent. The fresh parameters carry the cwd, environment overlay, ceiling, recorded narrowings, host configuration and console ownership. The engine's process may stand under a ceiling of its own machine's, which `run_engine` takes and no attach can lift, a child's image included. No attach names a home: an engine's home is its own process's `HOME`, which whoever starts that process gives it (the launching user's in process, `guest_abi::layout::HOME` in a guest), so nothing can disagree with it. The environment is laid before the host's boot function, which returns the host's ceiling resolved in it; the engine lays the recorded narrowings on the ceiling, as one chain.
 - A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. An engine refusal carries its diagnostic to the host. A socket front-end that cannot encode the attach refuses it locally.
 - A run may be made *aside* (`Run::aside`): it computes and enquires without the session's names, any authority or a worker, and only its report comes back, with the sources that the report cites.
-- A run's host side is one object, `Host`, handed to each dispatch, so its surface and its enquiry handler cannot be bound to two hosts. The mute host `()` renders nothing and refuses every enquiry.
+- A run's host side is one object, `Host`, handed to each dispatch, so its surface and its enquiry handler cannot be bound to two hosts. The mute host `()` renders nothing and refuses every enquiry. What of the host outlives a run is another, `SessionHost`, installed once: workers deliver to it and ask it.
 
 ## Channels
 
 |                   | answered                                  | one-way                                          |
 | ----------------- | ----------------------------------------- | ------------------------------------------------ |
 | **host → engine** | `Dispatch → Report`: one whole run        | `Strike`: stop one dispatch                      |
-| **engine → host** | `Enquiry → Answer`, nested inside a run   | `Surface`: a run's live values, ordered before its `Report` |
+| **engine → host** | `Enquiry → Answer`, from a run or a worker | `Surface`: a run's live values, ordered before its `Report` |
 
 - A channel is fixed by direction, by whether it is answered and by the scope of its handler; a new purpose is a class inside an existing channel, never a new channel.
 - `Surface` is sequenced within its dispatch, strictly before that dispatch's `Report`. `Strike` is unsequenced: it must overtake an in-flight dispatch, and naming its dispatch makes a late one harmless, since a stale id strikes nothing.
@@ -47,11 +47,13 @@ The identity carrier is the socket carrier without the codec. A host facility th
 
 ## Enquiries
 
-- An enquiry lives inside its run: same wall, same foreground cancel scope, no clock of its own. A worker has no enquiry handler: it may outlive the dispatch that started it.
-- An enquiry is correlated by its own id, and the dispatch is implicit in which enquiry is outstanding. Dispatches and probes share one id mint, so a probe's reading is never mistaken for a dispatch's `Report`.
+- An enquiry lives inside its asker, and has no clock of its own. The run's own thread asks the dispatch's `Host`, as `Event::Enquiry`. A worker, a gather's child or a stage may outlive that dispatch, so it asks the `SessionHost`, as `SessionEvent::Enquiry`, and is answered on a thread of its own. Where no session host answers, as in the REPL or for a stage of a run aside, it is refused.
+- An asker that is stopped, by its time limit too, sends `Withdrawn`; the front-end then ends the scope that the answer waits under, as it does for all when the connection ends. A stop outranks whatever error it made of the answer.
+- `SocketTransport::end` returns only when no thread answers a worker any more, over an engine that is given up on too.
+- An enquiry is correlated by its own id, which no other bears in the session. Dispatches and probes share one id mint, so a probe's reading is never mistaken for a dispatch's `Report`.
 - At most once: a dispatch, an enquiry and an answer each cross once, with no protocol-level retry. A broken transport fails the run as `Disconnect` and is never replayed.
 - The identity carrier drains queued surface values before calling the handler. Over a socket, the engine waits on the enquiry's id and the front-end's drain loop answers.
-- A handler runs on the dispatching thread inside its dispatch, so it must not dispatch, probe or reach the session of the transport it is answering ([[invariants/an-enquiry-handler-never-reenters-its-transport|an enquiry handler never re-enters its transport]]).
+- A dispatch's handler runs on the dispatching thread inside its dispatch, so it must not dispatch, probe or reach the session of the transport it is answering; nor may a session host, whose thread the transport's end waits for ([[invariants/an-enquiry-handler-never-reenters-its-transport|an enquiry handler never re-enters its transport]]).
 - Promote a verb to an enquiry only when the caller can observe and act on the host's answer, value or refusal, within the run. A result that arrives later belongs to the inbox ([[design/agents|agents]]).
 - An enquiry may carry a whole file, a picture or one given to the user. It is read once, where the engine is and under the run's grant, and kept by the host; the transfer counts against the run's wall.
 - The host handler validates the request and enforces its authority even if the builtin checked the request on the engine.

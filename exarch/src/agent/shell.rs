@@ -9,7 +9,6 @@ use ral_core::carrier::{DispatchLoss, WaitError};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
-use std::time::Duration;
 
 pub(crate) struct Evaluated {
     pub text: String,
@@ -48,13 +47,10 @@ impl Agent {
         self.emitter()
             .transient(Transient::State(AgentState::Evaluating));
         let aside = self.body.nudges.asking();
-        let limit = Duration::from_secs(timeout_secs);
         let mut dispatch = Dispatch::new(
             &mut self.body,
             &self.mailbox,
             &self.fleet,
-            exchange,
-            limit,
             self.fleet.may_search(Some(engine)),
         );
         let report = shell_eval::run_shell(

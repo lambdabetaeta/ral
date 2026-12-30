@@ -78,7 +78,7 @@ impl Session {
             })?,
         );
         let host = ReplHost::new();
-        transport.set_deferred_sink(host.clone());
+        transport.set_session_host(host.clone());
 
         let boot = Boot {
             args: Vec::new(),

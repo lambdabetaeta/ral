@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 110;
+pub const PROTOCOL_VERSION: u32 = 111;
 
 // ── Session policies & identity ──────────────────────────────────────────
 
@@ -137,7 +137,8 @@ pub enum Frame {
         dispatch: DispatchId,
         cause: CancelCause,
     },
-    /// Front-end → engine: the answer to `Event::Enquiry`, keyed by its session-wide id.
+    /// Front-end → engine: the answer to an `Event::Enquiry` or a `SessionEvent::Enquiry`,
+    /// keyed by its session-wide id.
     Answer {
         id: EnquiryId,
         answer: Result<FOValue, Fault>,
@@ -381,6 +382,10 @@ pub enum SessionEvent {
     /// A deferred worker's surface batch, delivered when it settles and
     /// rendered by the host at the next run boundary.
     DeferredSurface(Vec<Surfaced>),
+    /// A worker's question, answered by `Frame::Answer`.
+    Enquiry { id: EnquiryId, request: FOValue },
+    /// Whoever asked, a run or a worker, waits no more.
+    Withdrawn(EnquiryId),
 }
 
 /// A refusal's portable reason and ordered report facts. An enquiring

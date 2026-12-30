@@ -1,7 +1,7 @@
 //! Deferred delivery of a worker's structured events.
 
 use crate::process::Scope;
-use crate::shell::runtime::{DeferredSink, DoneEvent, EventSink, Surfaced};
+use crate::shell::runtime::{DoneEvent, EventSink, SessionHost, Surfaced};
 use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex};
 
@@ -10,17 +10,17 @@ use std::sync::{Arc, Mutex};
 const DEFERRED_SURFACE_CAP: usize = 4096;
 
 /// A bounded buffer for workers that can outlive the run. Flush to the session's
-/// [`DeferredSink`] after publishing the worker's terminal state.
+/// [`SessionHost`] after publishing the worker's terminal state.
 pub(crate) struct DeferredSurface {
     buf: Mutex<Vec<Surfaced>>,
-    deferred: Arc<dyn DeferredSink>,
+    session: Arc<dyn SessionHost>,
 }
 
 impl DeferredSurface {
-    pub(crate) fn new(deferred: Arc<dyn DeferredSink>) -> Self {
+    pub(crate) fn new(session: Arc<dyn SessionHost>) -> Self {
         Self {
             buf: Mutex::default(),
-            deferred,
+            session,
         }
     }
 
@@ -28,7 +28,7 @@ impl DeferredSurface {
     pub(crate) fn flush(&self, scope: &Scope, done: DoneEvent) {
         let mut batch = std::mem::take(&mut *self.buf.lock_ignore_poison());
         batch.push(Surfaced::Done(done));
-        let _ = self.deferred.deliver(scope, batch);
+        let _ = self.session.deliver(scope, batch);
     }
 }
 

@@ -16,7 +16,7 @@ use ral_core::io::{Sink, say, write_stdout};
 use ral_core::process::{CancelCause, Scope, until_a_signal};
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
-use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload, Surfaced};
+use ral_core::shell::runtime::{DoneEvent, HookName, HookPayload, SessionHost, Surfaced};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
@@ -259,7 +259,7 @@ impl Host for ReplCall<'_> {
     }
 }
 
-impl DeferredSink for ReplHost {
+impl SessionHost for ReplHost {
     fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> io::Result<()> {
         batch.into_iter().try_for_each(|v| match v {
             Surfaced::Done(done) => {
