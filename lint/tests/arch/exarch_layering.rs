@@ -3,11 +3,13 @@
 
 use ral_lint::{Graph, assert_layered, crate_graph, workspace_root};
 
-const LAYERED: [(&str, &str); 26] = [
+const LAYERED: [(&str, &str); 28] = [
     ("provider", "mcp"),
     ("mcp", "agent"),
     ("provider", "record"),
     ("record", "bus"),
+    ("record", "board"),
+    ("board", "bus"),
     ("record", "schedule"),
     ("bus", "agent"),
     ("bus", "schedule"),

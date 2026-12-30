@@ -1,6 +1,7 @@
 //! Exarch failure facts and presentation.
 
 mod agent;
+mod board;
 mod context;
 mod credential;
 mod edit;
@@ -16,6 +17,7 @@ mod schedule;
 mod skill;
 
 pub use agent::{Cause, Status};
+pub(crate) use board::BoardFailure;
 pub use context::{ContextFailure, GistFault, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, PlaceFailure, ReapRefusal};
@@ -102,6 +104,9 @@ pub(crate) enum ExarchFailure {
     Give(GiveFailure),
     #[error("mcp: {0}")]
     Mcp(McpFailure),
+    #[expect(dead_code, reason = "no call reaches the board yet")]
+    #[error("board: {0}")]
+    Board(BoardFailure),
     /// A search's hits passed what ral holds of a text.
     #[error("search: the matches come to more than 64 MiB")]
     TooManyMatches,
@@ -139,6 +144,7 @@ impl HostCause for ExarchFailure {
             Self::Recording(cause) => cause.advice(),
             Self::Context(cause) => cause.advice(),
             Self::Schedule(cause) => cause.advice(),
+            Self::Board(cause) => cause.advice(),
             Self::TooManyMatches => vec!["Narrow the pattern, or search a smaller folder.".into()],
             Self::Policy(_) | Self::Engine(_) | Self::Mcp(_) => Vec::new(),
         }
@@ -291,7 +297,7 @@ mod tests {
             ),
             (
                 DecodeRefusal::AgentName("bad!".into()),
-                "invalid agent name \"bad!\": use 1–24 ASCII letters, digits, '-' or '_'",
+                "invalid agent name \"bad!\": use 1–24 ASCII letters, digits, '-' or '_', the last a letter or a digit",
             ),
         ] {
             let failure = DecodeFailure::new(DecodeCause::host(&refusal));

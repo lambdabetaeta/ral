@@ -24,6 +24,8 @@ mod mail;
 mod message;
 mod model;
 mod non_empty;
+#[expect(dead_code, reason = "no agent posts yet")]
+pub(crate) mod posting;
 pub(crate) mod recover;
 mod remote;
 mod schedules;
@@ -111,6 +113,28 @@ impl fmt::Display for AgentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
+}
+
+/// The number of a post on the board; 0 names none.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PostingId(pub u64);
+
+impl fmt::Display for PostingId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Who may read a post on the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum Audience {
+    Public,
+    Private,
 }
 
 /// The commit number of the record that opened a job.

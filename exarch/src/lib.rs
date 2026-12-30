@@ -16,6 +16,8 @@ pub mod account_store;
 pub(crate) mod agent;
 pub(crate) mod agent_directory;
 pub mod app;
+#[cfg_attr(not(test), expect(dead_code, reason = "only tests call it yet"))]
+pub(crate) mod board;
 pub(crate) mod boot;
 pub(crate) mod bus;
 pub mod card;

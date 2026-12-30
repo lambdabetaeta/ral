@@ -174,12 +174,12 @@ pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> St
 }
 
 /// Check that a name fits in a single tab-bar token: 1–24 ASCII letters,
-/// digits, hyphens or underscores.
+/// digits, hyphens or underscores, the last a letter or a digit, as a tag ends.
 ///
 /// # Errors
 /// The name that violates the tab-bar contract.
 pub(crate) fn check_name(name: &str) -> Result<(), String> {
-    if !name.is_empty()
+    if name.ends_with(|c: char| c.is_ascii_alphanumeric())
         && name.len() <= 24
         && name
             .chars()
@@ -191,7 +191,9 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
 }
 
 pub(crate) fn describe_invalid_agent_name(name: &str) -> String {
-    format!("invalid agent name {name:?}: use 1–24 ASCII letters, digits, '-' or '_'")
+    format!(
+        "invalid agent name {name:?}: use 1–24 ASCII letters, digits, '-' or '_', the last a letter or a digit"
+    )
 }
 
 fn no_role(name: &str, offered: &[String]) -> String {

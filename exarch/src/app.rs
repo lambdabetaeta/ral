@@ -27,6 +27,9 @@ pub(crate) const MACHINES: &str = "machines";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
+
+/// The board's file, beside [`RECORD`].
+pub(crate) const BOARD: &str = "board.sqlite";
 /// Log of engine links and consoles in the run directory.
 pub(crate) const ENGINE_LOG: &str = "engine.log";
 /// The folder, in the run directory, of the files given to the user.
