@@ -16,7 +16,7 @@
       if !{is-file $file} { [!{from-string < $file}] } else { [] }
     } { |why| warn "skipped $file: $why[message]"; [] }
   }
-  let kernel = /bin/sh -c 'uname -srm'
+  let kernel = /usr/bin/env uname -srm
   [
     os: $kernel,
     user: !{try { user } { |_| '' }},

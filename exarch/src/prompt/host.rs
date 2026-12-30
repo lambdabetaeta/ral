@@ -7,7 +7,7 @@
 use crate::site::{Silent, site};
 use std::path::Path;
 
-/// Markdown list: `os`, `cwd`, `user`, `home`, `exarch logs`.
+/// Markdown list: `os`, `started in`, `user`, `home`, `exarch logs`.
 ///
 /// An empty probe drops its line rather than erroring, so bare and exotic
 /// hosts still yield a well-formed prompt.  A host with no state directory
@@ -16,7 +16,7 @@ pub fn snapshot(cwd: &Path, exarch_state: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "- os: {}", os_line());
-    let _ = writeln!(out, "- cwd: {}", ral_core::path::shown(cwd));
+    let _ = writeln!(out, "- started in: {}", ral_core::path::shown(cwd));
     if let Some(user) = site!(Silent::HostSection, ral_core::host::user()) {
         let _ = writeln!(out, "- user: {user}");
     }
@@ -29,21 +29,13 @@ pub fn snapshot(cwd: &Path, exarch_state: Option<&Path>) -> String {
     out
 }
 
-/// `Ubuntu 24.04 [64-bit] (jammy, x86_64)` — `os_info`'s `Display`, which
-/// knows a version std's target constants cannot, plus the fields it omits.
+/// `Ubuntu 24.04 (noble) [64-bit] (x86_64)`: `os_info`'s `Display`, which
+/// knows a version std's target constants cannot, and the architecture.
 fn os_line() -> String {
     let info = os_info::get();
-    let mut extras = Vec::new();
-    if let Some(c) = info.codename() {
-        extras.push(c.to_string());
-    }
-    if let Some(a) = info.architecture() {
-        extras.push(a.to_string());
-    }
-    if extras.is_empty() {
-        info.to_string()
-    } else {
-        format!("{info} ({})", extras.join(", "))
+    match info.architecture() {
+        Some(architecture) => format!("{info} ({architecture})"),
+        None => info.to_string(),
     }
 }
 

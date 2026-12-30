@@ -8,6 +8,7 @@
 //! asked for.  Both scan [`roots`] from the engine's own cwd, so the
 //! section lists nothing the builtins cannot load.
 
+use crate::failure::one_line;
 use crate::failure::{
     ExarchFailure, FrontmatterFailure, PodKind, SkillFailure, SkillField, SkillPlace,
 };
@@ -146,7 +147,10 @@ impl<'a> Boot<'a> {
         let file = if trace.passed().is_empty() || links(trace) {
             held.read_regular()
         } else {
-            let why = format!("a link leads to {}, which is not shared", trace.real());
+            let why = format!(
+                "a link leads to {}, which the agent may not read",
+                trace.real()
+            );
             Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
         };
         file.and_then(ral_core::io::read_text)
@@ -248,15 +252,20 @@ pub(crate) fn discover_all(roots: &[PathBuf], judge: &mut impl Judge) -> Vec<Ski
         .collect()
 }
 
-/// Frontmatter for every readable skill, for the prompt's Skills section.
+/// Frontmatter for every readable skill, for the prompt's Skills section; one with a fault is told
+/// to the person.
 ///
 /// Runs once at boot, before a `Shell` exists, so it judges by the session's
 /// whole grant stack ([`Boot`]), the one this agent will run under, as
 /// `skill-list` and `skill` judge by the shell.
 pub(crate) fn discover_metadata(roots: &[PathBuf], boot: &mut Boot<'_>) -> Vec<Skill> {
+    let parsed = |found: &SkillLocation| {
+        let parsed = parse_skill(found);
+        parsed.inspect_err(|why| ral_core::errln!("exarch: {}", one_line(&why.plain())))
+    };
     discover_all(roots, boot)
         .iter()
-        .filter_map(|found| parse_skill(found).ok())
+        .filter_map(|found| parsed(found).ok())
         .collect()
 }
 

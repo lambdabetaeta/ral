@@ -40,6 +40,7 @@ fn assembled(
         &GrantStack::root(),
         &Baseline::default(),
         &CwdPath::new(cwd.to_path_buf()).unwrap(),
+        &[cwd],
         interactive,
         edit,
     )
@@ -99,7 +100,7 @@ fn system_files_replace_only_the_persona() {
     assert!(custom.contains(RAL_REFERENCE.trim_end()));
 }
 
-/// `read` by a reader whom no grant holds back.
+/// As for a machine, `read` by a reader whom no grant holds back.
 fn boot<T>(read: impl FnOnce(&Boot<'_>) -> T) -> T {
     let (stack, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
     let cwd = CwdPath::new(std::env::temp_dir()).unwrap();
@@ -126,7 +127,7 @@ fn agents_files_read_the_config_dir_first_then_the_repo_chain_outermost_first() 
     link(&step, config.join("AGENTS.md")).unwrap();
     let dots = ral_core::test_helper::real(root.join("dots"));
     let read = |shared: &dyn Fn(&RealPath) -> bool| {
-        boot(|reader| read_agents_in(&[&sub], Some(&config), reader, shared))
+        boot(|reader| read_agents_in(&[&sub], Some(&config), &from_shared(reader, shared)))
     };
     assert_eq!(read(&|_| false), "own\n\nrepo\n\nsub");
     assert_eq!(read(&|at| dots.contains(at)), "own\n\nrepo\n\nsub");
@@ -157,7 +158,7 @@ fn an_agents_file_that_cannot_be_read_is_skipped() {
         lay(&root, &[(".git", ""), ("sub/AGENTS.md", "sub")]);
         let (sub, above) = (root.join("sub"), root.join("AGENTS.md"));
         make(&above).unwrap();
-        let read = boot(|reader| read_agents_in(&[&sub], None, reader, &|_| true));
+        let read = boot(|reader| read_agents_in(&[&sub], None, &from_shared(reader, &|_| true)));
         assert_eq!(read, "sub", "{what}");
         let failure = boot(|reader| reader.read_guidance(&above, |_| true)).unwrap_err();
         let silent = matches!(failure, LocateError::Io(e) if e.kind() == ErrorKind::NotFound);
@@ -182,7 +183,8 @@ fn a_link_gives_a_machine_no_file_from_outside_the_shared_folders() {
     let folder = ral_core::test_helper::real(&part);
     let told = || {
         let profile = crate::policy::Profile::Reasonable;
-        let prompt = assemble_guest(&[], &[&folder], false, EditScheme::Replace, profile).unwrap();
+        let prompt =
+            assemble_guest(&[], &[&folder], false, EditScheme::Replace, profile, false).unwrap();
         let texts = prompt.lines().filter(|line| line.starts_with("text-"));
         texts.collect::<Vec<_>>().join(" ")
     };

@@ -565,6 +565,7 @@ fn run_local(
             &stack,
             boot_floor.baseline(),
             cwd,
+            &[cwd.as_path()],
             !mode.is_headless(),
             c.edit,
         )?
@@ -1229,7 +1230,7 @@ fn run_vm(
     let host_folders: Vec<_> = folders.iter().map(|had| had.folder.root()).collect();
     let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
-        prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
+        prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile, offline)
     })?;
     let launching = PendingLaunch {
         info: session_info(product, c, sandbox, &files, &folder, &system),

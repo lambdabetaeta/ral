@@ -199,8 +199,9 @@ impl HostShells {
             .collect();
         let (stack, cwd) = (self.workspace)(profile, &folders, &self.scratch, config)?;
         let own = || {
+            let roots: Vec<_> = folders.iter().map(|(path, _)| path.as_path()).collect();
             let edit = EditScheme::Hash;
-            prompt::assemble_workspace(&[], &stack, &self.baseline, &cwd, &folders, true, edit)
+            prompt::assemble(&[], &stack, &self.baseline, &cwd, &roots, true, edit)
         };
         let system = (product.prompt)(&own)?;
         Ok((stack, cwd, system))
