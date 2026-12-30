@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::iter::once;
 use std::sync::LazyLock;
+use std::thread;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Color as SynColor, FontStyle, Style as SynStyle, Theme};
 use syntect::parsing::SyntaxSet;
@@ -697,12 +698,25 @@ fn is_ral_block(lang: Option<&str>) -> bool {
     lang.is_none_or(|l| matches!(l.to_ascii_lowercase().as_str(), "ral" | "ral-sh"))
 }
 
+/// The typesetter recurses for each byte at worst, which this stack holds in any build.
+const MAX_LATEX: usize = 1000;
+const LATEX_STACK: usize = 16 << 20;
+
 /// Lay `latex` out on a character grid, rows in reading order: fractions stacked
 /// over a vinculum, roots under one, big operators carrying their limits.
-/// `None` when the parser refuses the source or the grid overruns `budget` —
-/// the LaTeX the model wrote is the honest rendering then, and it wraps.
+/// `None` when the typesetter refuses the source, panics on it, or overruns
+/// `budget` — the LaTeX the model wrote is the honest rendering then, and it wraps.
 fn math_rows(latex: &str, budget: usize) -> Option<Vec<String>> {
-    let grid = MathRenderer::new().render_to_box(latex).ok()?;
+    if latex.len() > MAX_LATEX {
+        return None;
+    }
+    let grid = thread::scope(|scope| {
+        (thread::Builder::new().stack_size(LATEX_STACK))
+            .spawn_scoped(scope, || MathRenderer::new().render_to_box(latex).ok())
+            .ok()?
+            .join()
+            .ok()?
+    })?;
     (1..=budget).contains(&grid.width).then(|| {
         grid.to_string()
             .lines()

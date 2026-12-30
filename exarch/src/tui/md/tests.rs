@@ -18,3 +18,22 @@ fn over_wide_span_keeps_its_tail() {
     let kept: usize = rows.iter().map(|r| r.matches('a').count()).sum();
     assert_eq!(kept, 200, "every character survives: {rows:?}");
 }
+
+#[test]
+fn a_formula_that_cannot_be_set_is_shown_as_its_source() {
+    let [deep, deeper] = [250, 100_000].map(|n| r"\hat".repeat(n));
+    for latex in [
+        r"\middle x",
+        r"\left(a\middle b\right)",
+        r"\frac",
+        &deep,
+        &deeper,
+    ] {
+        let shown = [format!("${latex}$"), format!("$${latex}$$")].map(|src| {
+            let lines = render_md(&src, 80, MD_INDENT);
+            let text: String = lines.iter().map(crate::tui::text::text).collect();
+            text.replace(' ', "")
+        });
+        assert_eq!(shown, [(); 2].map(|()| latex.replace(' ', "")));
+    }
+}
