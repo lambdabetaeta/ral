@@ -5,7 +5,7 @@ mod spawn;
 
 pub(crate) use decode::decode_capability_map;
 pub use decode::{read_grant, read_profile};
-pub use spawn::{ProfileResolver, SpawnGrant};
+pub use spawn::{NamedProfile, SpawnGrant};
 
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
@@ -23,6 +23,14 @@ impl Shell {
             .reading(self.dynamic_env.grants.read_region(self.baseline()))
             .within(&self.dynamic_env.grants, self.session.ceiling_len)
             .with_rewritable(self.session.written_before.clone())
+    }
+
+    /// The resolver for what the host states, such as a named profile.
+    ///
+    /// # Errors
+    /// A working folder whose walk fails.
+    pub fn host_resolver(&self) -> Result<GrantResolver, Error> {
+        self.grant_resolver().for_host()
     }
 
     /// Resolve a grant against this shell's environment.
@@ -43,10 +51,19 @@ mod tests {
     #[cfg(unix)]
     use crate::authority::grant::value::{Grant, Side, listed};
     #[cfg(unix)]
+    use crate::authority::policy::{FsAllow, FsOp};
+    #[cfg(unix)]
+    use crate::environ::EnvVars;
+    #[cfg(unix)]
     use crate::path::Excluded;
+    #[cfg(unix)]
+    use crate::path::XdgKind;
     use crate::path::{CwdPath, fold_dots};
     #[cfg(unix)]
-    use crate::shell::{grant::SpawnGrant, runtime::Shell};
+    use crate::shell::{
+        grant::{NamedProfile, SpawnGrant},
+        runtime::Shell,
+    };
     #[cfg(unix)]
     use crate::test_helper::{Tree, absolute, layer, real};
 
@@ -133,6 +150,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/work/sub/", "/work/aside/", "/other/"]);
         std::os::unix::fs::symlink("../aside", tree.path("/work/sub/notes")).unwrap();
+        std::os::unix::fs::symlink("aside", tree.path("/work/link")).unwrap();
         let mut shell = crate::test_helper::core_shell();
         shell.seed_cwd(CwdPath::new(tree.path("/work/sub")).unwrap());
         (tmp, tree, shell)
@@ -154,10 +172,7 @@ mod tests {
     /// `grant` is refused in `shell`, written there or as what a child is born under.
     #[cfg(unix)]
     fn refused(shell: &mut Shell, grant: &Grant) -> bool {
-        let unscoped = |_: &str, at: &GrantResolver| {
-            let notes = PathBase::Cwd.path("notes");
-            files(&[notes], &[]).resolve("profile", &at.unscoped())
-        };
+        let named: NamedProfile = |name| Ok(files(&[PathBase::Cwd.path(name)], &[]));
         let restrict = SpawnGrant::Restrict(Box::new(grant.clone()));
         let refused = shell.resolve_grant(grant, "grant").err();
         if let Some(why) = &refused {
@@ -165,13 +180,17 @@ mod tests {
             assert!(why.contains("a confined program could change"), "{why}");
         }
         assert_eq!(
-            shell.grants_under(&restrict, unscoped).is_err(),
+            shell.grants_under(&restrict, named).is_err(),
             refused.is_some()
         );
-        let profile = SpawnGrant::Profile("notes".into());
+        // The folder is never trusted by a profile; elsewhere it is led as a grant is.
+        let notes = SpawnGrant::Profile("notes".into());
+        assert!(shell.grants_under(&notes, named).is_err());
+        let beside = files(&[PathBase::Cwd.path("../link")], &[]);
+        let profile = SpawnGrant::Profile("../link".into());
         assert_eq!(
-            shell.grants_under(&profile, unscoped).is_err(),
-            refused.is_some()
+            shell.grants_under(&profile, named).is_err(),
+            shell.resolve_grant(&beside, "grant").is_err()
         );
         refused.is_some()
     }
@@ -212,7 +231,6 @@ mod tests {
     #[test]
     fn no_link_is_followed_where_an_earlier_run_may_have_written() {
         let (_tmp, tree, mut shell) = linked();
-        std::os::unix::fs::symlink("aside", tree.path("/work/link")).unwrap();
         shell.set_written_before().unwrap();
         let inner = files(&[PathBase::Cwd.path("notes")], &[]);
         assert!(refused(&mut shell, &inner));
@@ -243,6 +261,31 @@ mod tests {
                 .grants
                 .remove(shell.dynamic_env.grants.len() - 1);
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_reads_the_machine_and_a_restriction_the_shell() {
+        let named: NamedProfile = |_| Ok(files(&[PathBase::Xdg(XdgKind::Cache).path(".")], &[]));
+        let mut shell = crate::test_helper::core_shell();
+        let machine = GrantResolver::at(EnvVars::new(), shell.grant_resolver().cwd().clone())
+            .resolve_path(&PathBase::Xdg(XdgKind::Cache).path("."))
+            .unwrap()
+            .unwrap();
+        let moved = format!("{}/a-shells-cache", std::env::var("HOME").unwrap());
+        shell.set_env_var("XDG_CACHE_HOME", &moved).unwrap();
+        let reads = |grant: SpawnGrant| {
+            let layer = grant.resolve(named, &shell.grant_resolver()).unwrap();
+            let read = layer.files.allows(FsOp::Read).filter_map(FsAllow::stated);
+            read.map(|at| at.written.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reads(SpawnGrant::Profile("cache".into())),
+            [machine.as_str()]
+        );
+        let here = named("cache").unwrap();
+        assert_eq!(reads(SpawnGrant::Restrict(Box::new(here))), [moved]);
     }
 
     #[test]

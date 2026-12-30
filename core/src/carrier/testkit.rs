@@ -1,6 +1,7 @@
 //! Engine fixtures for core tests.
 
 use super::IdentityTransport;
+use crate::authority::policy::GrantStack;
 use crate::engine::EngineDefinition;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
@@ -21,7 +22,7 @@ pub(crate) const fn definition(
         tag,
         runtime,
         boot,
-        resolve_profile: |_, _| Err(Error::new(crate::fact::StateFailure::NoChildEngines)),
+        named_profile: |_| Err(Error::new(crate::fact::StateFailure::NoChildEngines)),
     }
 }
 
@@ -29,7 +30,7 @@ pub(crate) const fn definition(
 pub(crate) static BARE: [EngineDefinition; 1] = [definition(
     "bare",
     |_| crate::Builtins::default().runtime(TerminalState::default()),
-    |_, _| Ok(Vec::new()),
+    |_, _| Ok(GrantStack::default()),
 )];
 
 /// Attach the first definition, in the temporary directory.

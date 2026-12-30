@@ -7,6 +7,7 @@ use crate::failure::{EngineFailure, ExarchFailure};
 use crate::policy::{Ceiling, peers};
 use crate::shell_eval;
 use crate::shell_eval::builtins;
+use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
@@ -95,10 +96,7 @@ pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 ///
 /// # Panics
 /// Panics if the embedded agent library fails to load.
-pub fn boot_engine(
-    session: &FreshSession,
-    shell: &mut Shell,
-) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
+pub fn boot_engine(session: &FreshSession, shell: &mut Shell) -> Result<GrantStack, Error> {
     let Some(scratch) = session.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
@@ -114,7 +112,9 @@ pub fn boot_engine(
     seed_no_color(shell);
     shell.set_exit_hints(ral_core::shell::runtime::ExitHints::bundled());
     shell_eval::arm_session_ledgers(shell);
-    Ok(ceiling)
+    let mut stack = GrantStack::default();
+    stack.push_peers(ceiling);
+    Ok(stack)
 }
 
 /// The ceiling that the host states for the session.
@@ -137,19 +137,13 @@ fn stated(session: &FreshSession) -> Result<Ceiling, Error> {
 pub(crate) fn boot_at_place(
     session: &FreshSession,
     shell: &mut Shell,
-) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
-    let mut stack = ral_core::authority::policy::GrantStack::default();
-    stack.push_peers(boot_engine(session, shell)?);
-    let resolver = shell.grant_resolver().unscoped().under(&stack);
+) -> Result<GrantStack, Error> {
+    let mut stack = boot_engine(session, shell)?;
+    let resolver = shell.host_resolver()?.under(&stack);
     let denials = crate::policy::denied(&stated(session)?, &resolver)
         .map_err(|e| e.with_context("exarch engine"))?;
     stack.push(denials);
-    shell.push_session_stack(crate::policy::secure_host_stack(
-        stack,
-        &[],
-        &shell.grant_resolver(),
-    )?);
-    Ok(Vec::new())
+    crate::policy::secure_host_stack(stack, &[], &shell.grant_resolver())
 }
 
 /// Suppress ANSI colour at the source.  A tool call's stdout is a pipe, never a
@@ -201,9 +195,7 @@ mod testkit {
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
         shell.overlay_env(&session.env);
-        let mut ceiling = ral_core::authority::policy::GrantStack::default();
-        ceiling
-            .push_peers(boot_engine(&session, &mut shell).expect("test_session names the scratch"));
+        let ceiling = boot_engine(&session, &mut shell).expect("test_session names the scratch");
         shell.push_session_stack(ceiling);
         shell
     }
@@ -239,7 +231,7 @@ mod tests {
     use ral_core::Shell;
     use ral_core::authority::grant::freeze::PathBase;
     use ral_core::authority::grant::value::{Grant, Side, Target, listed};
-    use ral_core::authority::policy::FsOp;
+    use ral_core::authority::policy::{FsOp, GrantStack};
     use ral_core::data::datum::Datum;
     use ral_core::environ::EnvVars;
     use ral_core::path::{EnginePath, XdgKind};
@@ -341,9 +333,8 @@ mod tests {
             ..Grant::default()
         };
         let (mut shell, session) = rooted(&cwd, here);
-        for layer in boot_engine(&session, &mut shell).expect("the ceiling resolves") {
-            shell.push_session_capabilities(layer);
-        }
+        let stack = boot_engine(&session, &mut shell).expect("the ceiling resolves");
+        shell.push_session_stack(stack);
         let reads = |path: &std::path::Path| {
             shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(path))
         };
@@ -369,7 +360,7 @@ mod tests {
             ..Grant::default()
         };
         let resolver = shell.grant_resolver();
-        for resolver in [resolver.unscoped(), resolver] {
+        for resolver in [shell.host_resolver().unwrap(), resolver] {
             let refusal = notes.resolve("test", &resolver).unwrap_err().plain();
             assert!(
                 refusal.contains("a confined program could change"),
@@ -402,10 +393,7 @@ mod tests {
         use ral_core::test_helper::Tree;
         use std::os::unix::fs::PermissionsExt;
 
-        fn boot_checked(
-            session: &FreshSession,
-            shell: &mut Shell,
-        ) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
+        fn boot_checked(session: &FreshSession, shell: &mut Shell) -> Result<GrantStack, Error> {
             let ral_core::path::EnginePath::Host(cwd) = &session.cwd else {
                 panic!("the fixture attaches on the host");
             };
@@ -415,7 +403,8 @@ mod tests {
             // the resolved exec allowance without launching a command. The
             // outward grant value deliberately preserves a `name` spelling.
             let layer = ceiling
-                .first()
+                .layers()
+                .next()
                 .expect("the fixture carries a ceiling")
                 .clone();
             shell.with_layer(layer, |shell| {
@@ -431,7 +420,7 @@ mod tests {
             tag: crate::shell_eval::builtins::ENGINE_TAG,
             runtime: engine_runtime,
             boot: boot_checked,
-            resolve_profile: crate::policy::resolve_profile,
+            named_profile: crate::policy::named_profile,
         }];
 
         let tmp = tempfile::tempdir().expect("a temp dir");
@@ -536,8 +525,10 @@ mod tests {
         };
         let crossed = boot_engine(&session, &mut shell).expect("the ceiling resolves");
         let resolver = shell.grant_resolver().with_cwd_rewritable().unwrap();
-        assert_eq!(crossed, crate::policy::peers(&ceiling, &resolver).unwrap());
-        assert_eq!(crossed.len(), 2);
+        let mut peers = GrantStack::default();
+        peers.push_peers(crate::policy::peers(&ceiling, &resolver).unwrap());
+        assert_eq!(crossed, peers);
+        assert_eq!(crossed.layers().count(), 2);
     }
 
     #[test]
@@ -592,7 +583,8 @@ mod tests {
             host_config,
             ..session
         };
-        super::boot_at_place(&session, &mut shell).expect("a place boots");
+        let stack = super::boot_at_place(&session, &mut shell).expect("a place boots");
+        shell.push_session_stack(stack);
         (tree, shell)
     }
 

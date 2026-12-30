@@ -2,9 +2,9 @@ use super::{
     image, parent, parent_over, refusal, refused, refused_bytes, synthetic, target,
     unexpected_profile,
 };
-use crate::authority::grant::freeze::{GrantResolver, PathBase};
+use crate::authority::grant::freeze::PathBase;
 use crate::authority::grant::value::{Grant, Item, Side, listed};
-use crate::authority::policy::{Baseline, FsOp, Layer};
+use crate::authority::policy::{Baseline, FsAllow, FsOp};
 use crate::fact::{ActualValue, DecodeCause, Expected, ValueShape};
 use crate::marshal;
 use crate::shell::grant::SpawnGrant;
@@ -89,7 +89,7 @@ fn full() -> Shell {
 fn child_under(
     parent: &Shell,
     grant: &SpawnGrant,
-    resolve: crate::shell::grant::ProfileResolver,
+    resolve: crate::shell::grant::NamedProfile,
 ) -> Shell {
     let child = Shell::child_of(runtime().into(), &parent.marshal(grant), resolve).unwrap();
     let layers = parent.dynamic_env.grants.len();
@@ -185,23 +185,28 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
 
 #[test]
 fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
-    #[allow(clippy::unnecessary_wraps, reason = "ProfileResolver signature")]
-    fn resolve(name: &str, resolver: &GrantResolver) -> Result<Layer, crate::Error> {
+    #[allow(clippy::unnecessary_wraps, reason = "NamedProfile signature")]
+    fn confined(name: &str) -> Result<Grant, crate::Error> {
         assert_eq!(name, "confined");
-        assert_eq!(resolver.cwd(), &process_cwd());
-        assert_eq!(resolver.scratch(), Some(SCRATCH));
-        let offline = Grant {
+        Ok(Grant {
+            allow: Side {
+                read: listed([PathBase::Cwd.path("."), PathBase::Scratch.path(".")]),
+                ..Side::default()
+            },
             deny: Side {
                 net: Some(vec![Item::Any]),
                 ..Side::default()
             },
-            ..Grant::default()
-        };
-        offline.resolve("confined", resolver)
+        })
     }
-    let child = child_under(&full(), &SpawnGrant::Profile("confined".into()), resolve);
+    let child = child_under(&full(), &SpawnGrant::Profile("confined".into()), confined);
     let layer = child.dynamic_env.grants.layers().last().unwrap();
     assert!(layer.written().deny.net.is_some());
+    let read = layer.files.allows(FsOp::Read).filter_map(FsAllow::stated);
+    assert_eq!(
+        read.map(|at| at.written.as_str()).collect::<Vec<_>>(),
+        [process_cwd().as_path().to_str().unwrap(), SCRATCH]
+    );
 }
 
 fn reads(grants: &crate::authority::policy::GrantStack, path: &Path) -> bool {

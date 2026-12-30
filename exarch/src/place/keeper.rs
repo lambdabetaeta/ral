@@ -120,7 +120,7 @@ static ENGINE: [EngineDefinition; 1] = [EngineDefinition {
     tag: ENGINE_TAG,
     runtime: crate::boot::place_runtime,
     boot: crate::boot::boot_at_place,
-    resolve_profile: crate::policy::resolve_profile,
+    named_profile: crate::policy::named_profile,
 }];
 
 fn house(restrict: &[PathBuf], scratch: &str) -> Result<GrantStack, String> {

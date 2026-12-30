@@ -72,7 +72,7 @@ fn dressed_runtime(
 fn boot_dressed(
     session: &ral_core::protocol::FreshSession,
     shell: &mut Shell,
-) -> Result<Vec<ral_core::authority::policy::Layer>, ral_core::error::Error> {
+) -> Result<GrantStack, ral_core::error::Error> {
     let ceiling = crate::boot::boot_engine(session, shell)?;
     if let Some(dress) = DRESS.take() {
         dress(shell);
@@ -84,7 +84,7 @@ static DRESSED: EngineDefinition = EngineDefinition {
     tag: crate::shell_eval::builtins::ENGINE_TAG,
     runtime: dressed_runtime,
     boot: boot_dressed,
-    resolve_profile: crate::policy::resolve_profile,
+    named_profile: crate::policy::named_profile,
 };
 
 /// The engine definition for the next boot on this thread, with a customized runtime.

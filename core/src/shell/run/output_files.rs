@@ -181,7 +181,7 @@ mod tests {
             let image = shell.marshal(&SpawnGrant::Restrict(Box::new(grant.clone())));
             let runtime = Arc::clone(&shell.session.runtime);
             let mut child =
-                Shell::child_of(runtime, &image, |_, _| unreachable!("no profile")).unwrap();
+                Shell::child_of(runtime, &image, |_| unreachable!("no profile")).unwrap();
             assert_eq!(looks(&mut child), (reaches, reaches), "a spawn");
             let layer = shell.resolve_grant(&grant, "test").unwrap();
             let at = shell.dynamic_env.grants.len();

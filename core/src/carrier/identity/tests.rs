@@ -1,5 +1,6 @@
 //! The in-process carrier: cancellation, enquiries, recovery and probes.
 use super::*;
+use crate::authority::policy::GrantStack;
 use crate::carrier::testkit::{BARE, attach, boot, boot_at, definition, eval};
 use crate::carrier::{Dispatching, Stoppable, dispatch_to_report};
 use crate::fact::{ConnectionFailure, ConnectionFault};
@@ -104,7 +105,7 @@ fn a_panicking_dispatch_reports_and_the_session_survives() {
             runtime.install_builtins(&crate::test_helper::BOOM);
             Ok(runtime)
         },
-        |_, _| Ok(Vec::new()),
+        |_, _| Ok(GrantStack::default()),
     )];
     let transport = boot(&PANICKY);
     let report = eval(&transport, "echo before; boom");
@@ -186,7 +187,7 @@ fn granted() -> crate::authority::policy::Layer {
 #[test]
 fn grants_answers_the_sessions_written_layers() {
     static GRANTED: [EngineDefinition; 1] = [definition("granted", BARE[0].runtime, |_, _| {
-        Ok(vec![granted()])
+        Ok(GrantStack::of_chain(vec![vec![granted()]]))
     })];
     let shown = boot(&GRANTED).grants().unwrap();
     assert_eq!(shown.layers, [granted().written()]);

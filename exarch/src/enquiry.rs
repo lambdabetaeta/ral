@@ -901,10 +901,11 @@ mod tests {
         let resolver = ral_core::authority::grant::freeze::GrantResolver::at(EnvVars::new(), cwd)
             .with_scratch(Some(std::env::temp_dir().to_string_lossy()));
         for label in crate::policy::spawn_profiles() {
-            crate::policy::resolve_profile(label, &resolver)
+            SpawnGrant::Profile(label.to_owned())
+                .resolve(crate::policy::named_profile, &resolver)
                 .unwrap_or_else(|e| panic!("grant `{label}: {e}"));
         }
-        let error = crate::policy::resolve_profile("bogus", &resolver).unwrap_err();
+        let error = crate::policy::named_profile("bogus").unwrap_err();
         let offered = crate::policy::Profile::VARIANTS.iter();
         let unknown = crate::failure::PolicyFailure::UnknownProfile {
             name: "bogus".into(),

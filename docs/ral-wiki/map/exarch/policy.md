@@ -36,8 +36,8 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Spawned children
 
-- `resolve_profile(profile_name, resolver)` is exarch's `ProfileResolver`, installed as the `EngineDefinition`'s `resolve_profile`; it resolves a profile, silent on `env`, against the child's cwd and scratch.
-- A spawn's grant is one layer: `SpawnGrant::resolve` (`core/src/shell/grant/spawn.rs`) maps `Inherit` to the neutral layer, `Profile(name)` to the profile resolver and `Restrict(grant)` to `Grant::resolve`.
+- `named_profile(name)` is the grant of a built-in profile, silent on `env`; the `EngineDefinition` has it, and core resolves it ([[design/capability-freeze|capability-freeze]]).
+- A spawn's grant is one layer: `SpawnGrant::resolve` (`core/src/shell/grant/spawn.rs`) maps `Inherit` to the neutral layer, `Profile(name)` to its grant resolved over the machine's variables, and `Restrict(grant)` to `Grant::resolve`.
 - `enquiry.rs::Grant::decode` admits `` `inherit ``, the names `spawn_profiles` yields (`Profile::spawnable` excludes `dangerous` and `minimal`) and `` `restrict R `` with `R` a map.
 - `agent/enquiry/agents.rs` makes the child engine at the parent's location with `Origin::Child`; core's `Shell::child_of` pushes the layer with `SpawnGrant::push_onto` ([[map/core/transport|transport]]).
 - A spawn only narrows ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]). A spawn's `R` gets no self layer, since it names no file.

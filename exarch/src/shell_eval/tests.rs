@@ -1117,7 +1117,7 @@ mod self_layer {
             ral_core::SpawnGrant::Restrict(Box::new(restriction)),
         ] {
             let layer = grant
-                .resolve(crate::policy::resolve_profile, &resolver)
+                .resolve(crate::policy::named_profile, &resolver)
                 .expect("the grant resolves");
             let mut child = parent.clone();
             child.push(layer);

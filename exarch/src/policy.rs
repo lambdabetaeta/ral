@@ -412,19 +412,16 @@ pub fn for_workspace(
     Ok((stack, cwd))
 }
 
-/// Resolve a built-in profile where the child stands, but for the overlay, so that no scoped
-/// `HOME`, `XDG_*` or tool variable moves a name's meaning.
+/// The grant of the built-in profile `name`.
 ///
 /// It is silent on `env`, so a helper keeps its parent's variables.
 ///
 /// # Errors
-/// The profile is unknown or its grant cannot be resolved.
-pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Layer, Error> {
-    let resolver = at.unscoped().with_cwd_rewritable()?;
-    let mut grant = profile_grant(parse_profile(profile_name)?)?;
+/// The profile is unknown.
+pub fn named_profile(name: &str) -> Result<Grant, Error> {
+    let mut grant = profile_grant(parse_profile(name)?)?;
     grant.allow.env = None;
-    let prefix = format!("capability file <built-in:{profile_name}>");
-    grant.resolve(&prefix, &resolver)
+    Ok(grant)
 }
 
 /// Deny `hidden` outright and `kept` for writing; fail the layer if any path cannot be resolved,
@@ -574,9 +571,9 @@ mod tests {
     #[test]
     fn a_spawns_profile_is_refused_as_the_profile_is() {
         let resolver = resolver_at(&std::env::temp_dir());
-        let direct = resolve_profile("unknown-profile", &resolver).unwrap_err();
+        let direct = named_profile("unknown-profile").unwrap_err();
         let narrowed = ral_core::SpawnGrant::Profile("unknown-profile".into())
-            .resolve(resolve_profile, &resolver)
+            .resolve(named_profile, &resolver)
             .unwrap_err();
         assert_eq!(narrowed.reason, direct.reason);
         assert_eq!(narrowed.context(), direct.context());
@@ -608,7 +605,8 @@ mod tests {
         let resolver = resolver_at(&std::env::temp_dir());
         let mut stack = GrantStack::root();
         for profile in ["confined", "minimal"] {
-            stack.push(resolve_profile(profile, &resolver).unwrap());
+            let child = ral_core::SpawnGrant::Profile(profile.into());
+            stack.push(child.resolve(named_profile, &resolver).unwrap());
         }
         assert!(stack.offline());
         assert!(stack.gpu_withheld());
@@ -962,9 +960,12 @@ mod tests {
         };
         for &outer in Profile::VARIANTS {
             for &inner in Profile::VARIANTS {
-                let above = resolve_profile(&outer.to_string(), &shell.grant_resolver()).unwrap();
+                let profile = |name: Profile| ral_core::SpawnGrant::Profile(name.to_string());
+                let above = profile(outer)
+                    .resolve(named_profile, &shell.grant_resolver())
+                    .unwrap();
                 let read = shell.with_layer(above, |shell| {
-                    let below = resolve_profile(&inner.to_string(), &shell.grant_resolver());
+                    let below = profile(inner).resolve(named_profile, &shell.grant_resolver());
                     shell.with_layer(below.unwrap(), |shell| shell.admits_fs(FsOp::Read, &head))
                 });
                 assert_eq!(read, reads(outer) && reads(inner), "{outer} > {inner}");

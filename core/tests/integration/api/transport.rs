@@ -80,8 +80,8 @@ fn a_stalled_write_disconnects_the_transport() {
 static BARE: [EngineDefinition; 1] = [EngineDefinition {
     tag: "bare",
     runtime: |_| Builtins::default().runtime(TerminalState::default()),
-    boot: |_, _| Ok(Vec::new()),
-    resolve_profile: |_, _| {
+    boot: |_, _| Ok(ral_core::authority::policy::GrantStack::default()),
+    named_profile: |_| {
         Err(ral_core::error::Error::new(
             ral_core::fact::StateFailure::NoChildEngines,
         ))

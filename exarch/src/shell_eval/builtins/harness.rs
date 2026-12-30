@@ -183,7 +183,7 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value
             let server = Server::Mcp(watch.server.to_string());
             shell.check(Flag::Server(server.clone()), "exarch-agents `listen")?;
             written_out(&grant.0, shell)?;
-            let grants = shell.grants_under(&grant.0, crate::policy::resolve_profile)?;
+            let grants = shell.grants_under(&grant.0, crate::policy::named_profile)?;
             if !Grants::of(&grants.open()?, &EnvVars::default()).reaches(server) {
                 let address = &watch.server;
                 let fault = format!("`net` withholds the server; list [`mcp '{address}']");

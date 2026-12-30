@@ -8,8 +8,8 @@ use crate::error::Error;
 use crate::protocol::RecordedGrants;
 use crate::shell::runtime::Shell;
 
-/// Resolve a named host profile in the receiving shell's environment.
-pub type ProfileResolver = fn(&str, &GrantResolver) -> Result<Layer, Error>;
+/// The grant that a host means by the name of a profile.
+pub type NamedProfile = fn(&str) -> Result<Grant, Error>;
 
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -25,15 +25,17 @@ impl SpawnGrant {
     /// Resolve the layer the child will push.
     ///
     /// # Errors
-    /// A refusal from `resolve_profile` or [`Grant::resolve`].
+    /// A refusal from `named_profile` or [`Grant::resolve`].
     pub fn resolve(
         &self,
-        resolve_profile: ProfileResolver,
+        named_profile: NamedProfile,
         resolver: &GrantResolver,
     ) -> Result<Layer, Error> {
         match self {
             Self::Inherit => Ok(Layer::root()),
-            Self::Profile(name) => resolve_profile(name, resolver),
+            Self::Profile(name) => {
+                named_profile(name)?.resolve(&format!("profile {name}"), &resolver.for_host()?)
+            }
             Self::Restrict(grant) => grant.resolve("grant", resolver),
         }
     }
@@ -45,9 +47,9 @@ impl SpawnGrant {
     pub(crate) fn push_onto(
         &self,
         shell: &mut Shell,
-        resolve_profile: ProfileResolver,
+        named_profile: NamedProfile,
     ) -> Result<(), Error> {
-        let layer = self.resolve(resolve_profile, &shell.grant_resolver())?;
+        let layer = self.resolve(named_profile, &shell.grant_resolver())?;
         shell.narrow(layer)
     }
 }
@@ -60,9 +62,9 @@ impl Shell {
     pub fn grants_under(
         &mut self,
         grant: &SpawnGrant,
-        resolve_profile: ProfileResolver,
+        named_profile: NamedProfile,
     ) -> Result<RecordedGrants, Error> {
-        let layer = grant.resolve(resolve_profile, &self.grant_resolver())?;
+        let layer = grant.resolve(named_profile, &self.grant_resolver())?;
         Ok(self.with_layer(layer, |shell| RecordedGrants::seal(shell.recorded_grants())))
     }
 }
@@ -76,7 +78,7 @@ mod tests {
     use crate::authority::grant::value::{Item, Side, listed};
     use crate::authority::policy::{FsAllow, FsOp};
 
-    fn tight_only(profile: &str, _: &GrantResolver) -> Result<Layer, Error> {
+    fn tight_only(profile: &str) -> Result<Grant, Error> {
         if profile == "tight" {
             Ok(offline())
         } else {
@@ -87,15 +89,15 @@ mod tests {
         }
     }
 
-    fn offline() -> Layer {
+    fn offline() -> Grant {
         let deny = Side {
             net: Some(vec![Item::Any]),
             ..Side::default()
         };
-        crate::test_helper::layer(Grant {
+        Grant {
             deny,
             ..Grant::default()
-        })
+        }
     }
 
     /// A restriction is resolved where it arrives; a profile by the host.
@@ -121,7 +123,7 @@ mod tests {
         );
         assert_eq!(
             resolve(SpawnGrant::Profile("tight".into())).unwrap(),
-            offline()
+            crate::test_helper::layer(offline())
         );
         assert!(resolve(SpawnGrant::Profile("loose".into())).is_err());
         assert_eq!(resolve(SpawnGrant::Inherit).unwrap(), Layer::root());

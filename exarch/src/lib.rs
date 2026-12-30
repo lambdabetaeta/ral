@@ -76,7 +76,7 @@ pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
         tag: shell_eval::builtins::ENGINE_TAG,
         runtime: boot::engine_runtime,
         boot: boot::boot_engine,
-        resolve_profile: policy::resolve_profile,
+        named_profile: policy::named_profile,
     }];
 
 /// The full pre-`main` dispatch for a `main`: core's

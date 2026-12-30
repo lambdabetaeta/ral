@@ -385,13 +385,14 @@ impl GrantResolver {
         resolver
     }
 
-    /// This resolver over the host's environment alone, whatever is scoped here.
-    #[must_use]
-    pub fn unscoped(&self) -> Self {
+    /// This resolver for the host's own words: over the machine's environment alone, whatever a
+    /// session or a `within` lays over it, and led by no link in the folder where it stands.
+    pub(crate) fn for_host(&self) -> Result<Self, Error> {
         Self {
             env: EnvVars::new(),
             ..self.clone()
         }
+        .with_cwd_rewritable()
     }
 
     /// Resolve `grants`, each after its prefix in errors, that will hold together. One that writes

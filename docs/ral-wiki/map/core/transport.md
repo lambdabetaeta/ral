@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 5417f81330bac042e11de2211acb7b8bdd063c65
-generated_at_date: 2026-12-24
+generated_at_commit: aa65c3b6c
+generated_at_date: 2026-12-30
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -32,7 +32,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 ## Spawn grant
 
-- `shell/grant/spawn.rs` — `SpawnGrant` is `Inherit`, `Profile(name)` or `Restrict(record)`; `resolve` uses the child's environment, `push_onto` pushes the resulting layer, and `Shell::grants_under` says what a child under it would be given ([[design/capability-freeze|capability-freeze]]). `EngineDefinition::resolve_profile` supplies the `ProfileResolver` for named profiles.
+- `shell/grant/spawn.rs` — `SpawnGrant` is `Inherit`, `Profile(name)` or `Restrict(record)`; `resolve` uses the child's environment, and for a profile the machine's, `push_onto` pushes the resulting layer, and `Shell::grants_under` says what a child under it would be given ([[design/capability-freeze|capability-freeze]]). `EngineDefinition::named_profile` says what grant a profile's name means.
 
 ## Frames
 

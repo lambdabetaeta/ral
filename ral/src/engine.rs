@@ -16,6 +16,8 @@ pub(crate) use {ed_builtins::ED_BUILTINS, plugins::source_plugins, rc::source::s
 
 use crate::protocol::boot::{BATCH, REPL};
 use ral_core::Runtime;
+use ral_core::authority::grant::value::Grant;
+use ral_core::authority::policy::GrantStack;
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::protocol::{EngineSpec, FreshSession};
@@ -26,13 +28,13 @@ pub(crate) static ENGINE_DEFINITIONS: [EngineDefinition; 2] = [
         tag: REPL,
         runtime: repl_runtime,
         boot: boot_repl,
-        resolve_profile: no_child_engines,
+        named_profile: no_child_engines,
     },
     EngineDefinition {
         tag: BATCH,
         runtime: batch_runtime,
         boot: boot_batch,
-        resolve_profile: no_child_engines,
+        named_profile: no_child_engines,
     },
 ];
 
@@ -62,10 +64,7 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything an interactive session is before rc.
-fn boot_repl(
-    _: &FreshSession,
-    shell: &mut ral_core::Shell,
-) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
+fn boot_repl(_: &FreshSession, shell: &mut ral_core::Shell) -> Result<GrantStack, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     shell.set_interactive(true);
     let terminal = ral_core::Value::from(shell.terminal().record());
@@ -76,7 +75,7 @@ fn boot_repl(
     );
     external_editor::register(shell)?;
     boot::register(shell)?;
-    Ok(Vec::new())
+    Ok(GrantStack::default())
 }
 
 /// The batch session's process half.
@@ -85,13 +84,10 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything a script's session is before its boot dispatch.
-fn boot_batch(
-    _: &FreshSession,
-    shell: &mut ral_core::Shell,
-) -> Result<Vec<ral_core::authority::policy::Layer>, Error> {
+fn boot_batch(_: &FreshSession, shell: &mut ral_core::Shell) -> Result<GrantStack, Error> {
     shell.set_exit_hints(crate::platform::load_exit_hints());
     boot::register(shell)?;
-    Ok(Vec::new())
+    Ok(GrantStack::default())
 }
 
 /// The REPL makes no child engines — only exarch spawns agents, and only
@@ -100,10 +96,7 @@ fn boot_batch(
 /// `EngineDefinition`'s field: an engine with no policy is
 /// unrepresentable, and a child reaching this policy is told why
 /// rather than silently admitted.
-fn no_child_engines(
-    _grant: &str,
-    _resolver: &ral_core::authority::grant::freeze::GrantResolver,
-) -> Result<ral_core::authority::policy::Layer, Error> {
+fn no_child_engines(_profile: &str) -> Result<Grant, Error> {
     Err(Error::new(ral_core::fact::StateFailure::NoChildEngines))
 }
 

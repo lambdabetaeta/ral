@@ -68,17 +68,17 @@ pub(crate) fn engine_at(
     fn boot_dressed(
         _: &ral_core::protocol::FreshSession,
         shell: &mut ral_core::Shell,
-    ) -> Result<Vec<ral_core::authority::policy::Layer>, ral_core::error::Error> {
+    ) -> Result<ral_core::authority::policy::GrantStack, ral_core::error::Error> {
         if let Some(dress) = DRESS.take() {
             dress(shell);
         }
-        Ok(Vec::new())
+        Ok(ral_core::authority::policy::GrantStack::default())
     }
     static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
         tag: TEST_TAG,
         runtime: test_runtime,
         boot: boot_dressed,
-        resolve_profile: |_, _| {
+        named_profile: |_| {
             Err(ral_core::error::Error::new(
                 ral_core::fact::StateFailure::NoChildEngines,
             ))

@@ -36,7 +36,7 @@ static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
         }
         crate::boot::boot_engine(session, shell)
     },
-    resolve_profile: crate::policy::resolve_profile,
+    named_profile: crate::policy::named_profile,
 }];
 
 /// Nothing is left but when the agent began, said once.

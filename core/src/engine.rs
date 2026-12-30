@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::authority::policy::{GrantStack, Layer};
+use crate::authority::policy::GrantStack;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure};
 use crate::path::CwdPath;
@@ -11,7 +11,7 @@ use crate::protocol::channel::WriteError;
 use crate::protocol::{
     Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, RecordedGrants, Report,
 };
-use crate::shell::grant::ProfileResolver;
+use crate::shell::grant::NamedProfile;
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::{Runtime, Shell, SurfaceSink, Surfaced};
 use crate::sync::LockExt as _;
@@ -19,8 +19,8 @@ use crate::sync::LockExt as _;
 pub(crate) mod probe;
 
 /// Boot a fresh session, whose environment `shell` already has, and return the
-/// layers of the host's ceiling, side by side; none for no ceiling.
-pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Vec<Layer>, Error>;
+/// host's ceiling; empty for no ceiling.
+pub type Boot = fn(&FreshSession, &mut Shell) -> Result<GrantStack, Error>;
 
 /// An engine definition compiled into its host binary and selected by tag.
 pub struct EngineDefinition {
@@ -30,8 +30,8 @@ pub struct EngineDefinition {
     pub runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
     /// Initialize a fresh session and return the ceiling that `host_config` states.
     pub boot: Boot,
-    /// Resolve a profile named by a child's spawn grant.
-    pub resolve_profile: ProfileResolver,
+    /// The profiles that a child's spawn grant may name.
+    pub named_profile: NamedProfile,
 }
 
 /// A session's shell and cancellation scopes.
@@ -115,7 +115,7 @@ impl Engine {
         match origin {
             Origin::Fresh(session) => Self::from_fresh(runtime, definition, house, session),
             Origin::Child(parent) => {
-                let mut shell = Shell::child_of(runtime, &parent, definition.resolve_profile)?;
+                let mut shell = Shell::child_of(runtime, &parent, definition.named_profile)?;
                 // Again, though an honest image already has it: the front-end wrote the image.
                 shell.hold_beneath(house);
                 Ok(Self::new(shell))
@@ -140,7 +140,7 @@ impl Engine {
         crate::shell::boot::seed_host_env(&mut shell);
         shell.dynamic_env.overlay_env(&session.env);
         let host_ceiling = (definition.boot)(&session, &mut shell)?;
-        shell.push_session_stack(GrantStack::of_chain(vec![host_ceiling]));
+        shell.push_session_stack(host_ceiling);
         shell.lay(session.ceiling, &session.recorded)?;
         Ok(Self::new(shell))
     }

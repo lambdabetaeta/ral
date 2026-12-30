@@ -11,7 +11,7 @@ use crate::io::{Io, Source, SourceReader};
 use crate::path::{CwdPath, RealPath};
 use crate::process::{Scope, SessionScope, TerminalLease};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
-use crate::shell::grant::{ProfileResolver, SpawnGrant};
+use crate::shell::grant::{NamedProfile, SpawnGrant};
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
@@ -313,11 +313,11 @@ impl Shell {
     pub(crate) fn child_of(
         runtime: Arc<Runtime>,
         parent: &crate::protocol::Marshalled,
-        resolve_profile: ProfileResolver,
+        named_profile: NamedProfile,
     ) -> Result<Self, Error> {
         let (image, grant) = crate::marshal::read(&runtime, parent)?;
         let mut child = Self::construct(runtime, image, false);
-        grant.push_onto(&mut child, resolve_profile)?;
+        grant.push_onto(&mut child, named_profile)?;
         Ok(child)
     }
 
