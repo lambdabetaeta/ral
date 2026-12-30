@@ -561,17 +561,17 @@ function answered(outcome) {
   }
 }
 
-/** The shell's message names the survivors and says that every one of them will be stopped.
+/** Asked in the transcript, for a job's end brings it, and what is typed then is not its answer. The
+ * shell's message names the survivors and says that every one of them will be stopped.
  * @param {SharedFolderDto} folder @param {string} message */
-async function confirmStopping(folder, message) {
+function confirmStopping(folder, message) {
   const attempt = assistant.attempt;
-  const stop = await confirmDialog(message, {
-    title: `Stop sharing “${folder.name}”?`,
-    kind: "warning",
-    okLabel: "Stop every command",
-    cancelLabel: "Keep sharing",
+  addNotice(message, {
+    label: "Stop every command",
+    run: () => {
+      if (assistant.attempt === attempt && canCompose()) withdrawFolder(folder, "stop");
+    },
   });
-  if (stop && assistant.attempt === attempt && canCompose()) withdrawFolder(folder, "stop");
 }
 
 /** @param {SharedFolderDto} folder @param {import("./bindings/Survivors.ts").Survivors} survivors */

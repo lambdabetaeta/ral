@@ -1,5 +1,6 @@
 import { growProse } from "./prose.js";
 import {
+  bump,
   blocks,
   onChange,
   streamingProse,
@@ -131,6 +132,14 @@ function renderBlock(block) {
     case "notice": {
       const { msg, bubble } = messageShell("msg notice");
       bubble.textContent = block.text;
+      if (block.act) {
+        const { label, run } = block.act;
+        msg.append(actionButton(label, "btn-mini", () => {
+          block.act = null;
+          bump(block);
+          run();
+        }));
+      }
       return msg;
     }
     case "card": {

@@ -151,3 +151,17 @@ Deno.test("the Enter that ends a composition sends nothing", () => {
   field().heard.keydown({ ...enter, keyCode: 229 });
   equal([field().value, asked.length], ["half", sent]);
 });
+
+Deno.test("whether to stop the commands is asked in the transcript, and only its button answers", async () => {
+  openRow({ run: "shared", options, open: true });
+  const here = await attempt("open_conversation");
+  say({ attempt: here, update: { type: "opening", opening, run: "shared" } });
+  const folder = { id: 0, name: "docs", label: "/docs", path: "/docs", read_only: false, withdrawn: null };
+  say({ attempt: here, update: { type: "folders", folders: [folder] } });
+  const outcome = { outcome: "busy", folder: 0, message: "in use" };
+  say({ attempt: here, update: { type: "folder_changed", request: 1, outcome } });
+  const { text, act } = blocks.at(-1)!;
+  equal([text, act.label, asked.at(-1)![0]], ["in use", "Stop every command", "list_conversations"]);
+  act.run();
+  equal(asked.at(-1)![1].change, { change: "withdraw", folder: 0, survivors: "stop" });
+});

@@ -124,9 +124,11 @@ export function addSystemMessage(text) {
   pushBlock({ kind: "system", text });
 }
 
-/** Something the user did, recorded where it fell in the conversation; not an error. */
-export function addNotice(text) {
-  pushBlock({ kind: "notice", text });
+/** Something the user did, recorded where it fell in the conversation; not an error.
+ * One that asks has an `act`, whose button goes once it is clicked.
+ * @param {string} text @param {{ label: string, run: () => void } | null} [act] */
+export function addNotice(text, act = null) {
+  pushBlock({ kind: "notice", text, act });
 }
 
 // Surfaced cards close both streams, preserving temporal order.
