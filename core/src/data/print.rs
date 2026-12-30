@@ -6,7 +6,8 @@
 //! budget reports how many children were omitted.
 //!
 //! Two or more records with identical key order and single-line cells can
-//! render as aligned rows that still parse as the same list.
+//! render as aligned rows that still parse as the same list; a cell wider than
+//! the line aligns nothing.
 
 use super::FOValue;
 use crate::syntax::quote::{quote_label, quoted};
@@ -226,7 +227,10 @@ fn rows<V: Printable + ?Sized>(
         return None;
     }
     let widths: Vec<usize> = (0..rows[0].len())
-        .map(|j| rows.iter().map(|r| r[j].chars().count()).max().unwrap_or(0))
+        .map(|j| {
+            let cells = rows.iter().map(|r| r[j].chars().count());
+            cells.filter(|w| *w <= params.max_width).max().unwrap_or(0)
+        })
         .collect();
     let mut lines: Vec<String> = rows
         .iter()
@@ -235,8 +239,7 @@ fn rows<V: Printable + ?Sized>(
             let padded: Vec<String> = init
                 .iter()
                 .zip(&widths)
-                // By hand: a formatter width past `u16::MAX` panics.
-                .map(|(cell, &w)| format!("{cell},{}", " ".repeat(w - cell.chars().count())))
+                .map(|(cell, &w)| format!("{:<1$}", format!("{cell},"), w + 1))
                 .chain([last.clone()])
                 .collect();
             format!("[{}]", padded.join(" "))
@@ -425,13 +428,17 @@ mod tests {
     }
 
     #[test]
-    fn a_column_wider_than_a_formatter_takes_is_padded() {
-        let key = "k".repeat(1 << 16);
-        let row = FOValue::Map {
-            entries: vec![(key.clone(), int(1)), ("z".into(), int(2))].into(),
+    fn a_cell_wider_than_the_line_aligns_nothing() {
+        let row = |a: &str| map(vec![("a", string(a)), ("b", int(1))]);
+        let long = "x".repeat(1000);
+        let whole = PrintParams {
+            max_string: 0,
+            ..params()
         };
-        let table = pretty_print(&list(vec![row.clone(), row]), &params());
-        assert!(table.contains(&format!("{key}: $[1], z: $[2]")));
+        let table = pretty_print(&list(vec![row(&long), row("y"), row("yyyy")]), &whole);
+        let lines: Vec<_> = table.lines().collect();
+        assert_eq!(lines[2].find("b:"), lines[3].find("b:"), "{table}");
+        assert!(lines[2..].iter().all(|line| line.len() <= 80), "{table}");
     }
 
     #[test]
