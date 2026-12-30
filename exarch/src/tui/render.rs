@@ -32,7 +32,7 @@ use super::scrollback::{RowPos, Scrollback};
 use super::select::highlight_range;
 use super::status::{StateSpan, rule_line};
 use super::terminal::Term;
-use super::text::{cells, clip, whole};
+use super::text::{cells, clip, cut_rows, whole};
 
 const PROMPT_PAD_H: u16 = 1;
 
@@ -147,12 +147,15 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let pins: Vec<_> = (app.window.log().pins(focused))
         .filter(|_| app.window.lives(focused))
         .map_or_default(|pins| pins.values().cloned().collect());
-    let heights = [queued_lines.len(), tab_h, prompt_h.into()]
-        .map(|h| u16::try_from(h).unwrap_or(u16::MAX));
+    let heights =
+        [queued_lines.len(), tab_h, prompt_h.into()].map(|h| u16::try_from(h).unwrap_or(u16::MAX));
     let s = strips(area, heights, !pins.is_empty());
     // Built before the `scrollback_mut` borrow that `render_window` needs.
     let register_lines: Vec<Line<'static>> = match (app.tabs.scrollback(focused), s.register) {
-        (Some(sb), Some(reg)) => line::render_register(&pins, reg.width, sb.agent().hue()),
+        (Some(sb), Some(reg)) => cut_rows(
+            line::render_register(&pins, reg.width, sb.agent().hue()),
+            reg.height.into(),
+        ),
         _ => Vec::new(),
     };
     let cut = match &app.overlay {
@@ -194,7 +197,10 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let total_usage = app.window.log().usage();
     let (account, model) = status_model(app);
     let status = match app.window.lost_link() {
-        Some(lost) => Line::styled(lost.to_owned(), Style::default().fg(RED_HOT)),
+        Some(lost) => Line::styled(
+            clip(lost, s.status.width.into()),
+            Style::default().fg(RED_HOT),
+        ),
         None => rule_line(
             s.status.width.into(),
             state,
@@ -357,10 +363,9 @@ pub(super) fn queued_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     if app.overlay.is_none()
         && let Some((_, asked)) = app.window.proposal(focused)
     {
-        lines.push(Line::styled(
-            format!("{} · Ctrl-O", proposal::asks(asked)),
-            HOT,
-        ));
+        // The key leads, which a long name must not push off.
+        let said = format!("Ctrl-O · {}", proposal::asks(asked));
+        lines.push(Line::styled(clip(&said, w.into()), HOT));
     }
     lines
 }

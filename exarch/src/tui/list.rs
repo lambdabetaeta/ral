@@ -9,6 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
+use std::cell::Cell;
 use std::ops::Range;
 
 const BODY_W: u16 = 96;
@@ -18,15 +19,23 @@ pub(super) struct List<T> {
     rows: Vec<T>,
     /// Below their number.
     at: usize,
-    /// How many of them there is room for.
-    page: usize,
+    /// The most of them shown at once.
+    most: usize,
+    /// How many were last drawn, which a page steps over.
+    page: Cell<usize>,
 }
 
 impl<T> List<T> {
     /// Over `rows` with `at`, or the last, highlighted; `None` of no rows.
-    pub(super) fn new(rows: Vec<T>, at: usize, page: usize) -> Option<Self> {
+    pub(super) fn new(rows: Vec<T>, at: usize, most: usize) -> Option<Self> {
         let at = at.min(rows.len().checked_sub(1)?);
-        Some(Self { rows, at, page })
+        let page = Cell::new(most);
+        Some(Self {
+            rows,
+            at,
+            most,
+            page,
+        })
     }
 
     pub(super) fn rows(&self) -> &[T] {
@@ -43,8 +52,8 @@ impl<T> List<T> {
         let at = match code {
             KeyCode::Up => self.at.saturating_sub(1),
             KeyCode::Down => last.min(self.at + 1),
-            KeyCode::PageUp => self.at.saturating_sub(self.page),
-            KeyCode::PageDown => last.min(self.at.saturating_add(self.page)),
+            KeyCode::PageUp => self.at.saturating_sub(self.page.get()),
+            KeyCode::PageDown => last.min(self.at.saturating_add(self.page.get())),
             KeyCode::Home => 0,
             KeyCode::End => last,
             _ => self.at,
@@ -76,7 +85,8 @@ impl<T> List<T> {
             .collect();
         // Two rows at the least, so that the menu does not jump.
         let under = 1 + note.len().max(2);
-        let shown = overlay::scrolling(frame, self.rows.len().min(self.page), under);
+        let shown = overlay::scrolling(frame, self.rows.len().min(self.most), under);
+        self.page.set(shown);
         let body = overlay::draw(
             f,
             frame,

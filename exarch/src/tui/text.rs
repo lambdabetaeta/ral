@@ -1,5 +1,6 @@
 //! Span-level text primitives: width, wrapping, truncation, washing.
 
+use super::palette::SLATE;
 use ral_core::syntax::printable;
 use ratatui::{
     buffer::CellWidth as _,
@@ -51,6 +52,17 @@ pub(super) fn cells(text: &str) -> usize {
 /// As [`cells`], of a run of spans: what measures a line.
 pub(super) fn span_run_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| cells(&s.content)).sum()
+}
+
+/// `rows` in `room`: where not all have it, the last says how many more there are.
+pub(super) fn cut_rows(mut rows: Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
+    if rows.len() > room {
+        let kept = room.saturating_sub(1);
+        let note = format!("… {} more", rows.len() - kept);
+        rows.truncate(kept);
+        rows.extend((room > 0).then(|| Line::styled(note, Style::default().fg(SLATE))));
+    }
+    rows
 }
 
 /// As many of `fields` as stand whole in `width`, the first worth the most.

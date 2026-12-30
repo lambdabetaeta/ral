@@ -18,6 +18,7 @@ use ratatui::{
 };
 
 use super::palette::SLATE;
+use super::text::{cells, span_run_width};
 
 const LARGE_PASTE_BYTES: usize = 4096;
 const LARGE_PASTE_LINES: usize = 20;
@@ -423,19 +424,22 @@ impl PromptState {
 
     pub(super) fn height_hint(&self, text_width: u16, area_height: u16) -> u16 {
         let draft = self.editor.height_hint(text_width, area_height);
-        let above = u16::try_from(self.picture_lines().len()).unwrap_or(u16::MAX);
+        let above = self.picture_lines(text_width.into()).len();
+        let above = u16::try_from(above).unwrap_or(u16::MAX);
         draft.saturating_add(above).min(area_height)
     }
 
-    /// A line for each picture.
-    fn picture_lines(&self) -> Vec<Line<'static>> {
+    /// A line for each picture, in `width` columns.
+    fn picture_lines(&self, width: usize) -> Vec<Line<'static>> {
         let ink = Style::default().fg(SLATE);
         let mut lines: Vec<_> = (self.pictures.iter().zip(1..))
             .map(|(picture, n)| Line::styled(format!("[picture {n}: {}]", picture.shape()), ink))
             .collect();
         if let Some(last) = lines.last_mut() {
             let hint = "   ⌫ at the start of the draft removes the last";
-            last.push_span(Span::styled(hint, ink.add_modifier(Modifier::DIM)));
+            if span_run_width(&last.spans) + cells(hint) <= width {
+                last.push_span(Span::styled(hint, ink.add_modifier(Modifier::DIM)));
+            }
         }
         if self.preparing {
             lines.push(Line::styled("[preparing a picture…]", ink));
@@ -445,7 +449,7 @@ impl PromptState {
 
     /// The pictures, then the draft, which keeps at least one row.
     pub(super) fn render(&mut self, f: &mut ratatui::Frame<'_>, inner: Rect) {
-        let lines = self.picture_lines();
+        let lines = self.picture_lines(inner.width.into());
         let above = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         let [pictures, draft] =
             Layout::vertical([Constraint::Length(above), Constraint::Min(1)]).areas(inner);

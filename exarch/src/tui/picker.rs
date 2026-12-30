@@ -464,6 +464,8 @@ impl Picker {
         // The list gives way to the notes; its border takes two rows.
         let list = overlay::scrolling(frame, VISIBLE_ROWS, 8 + notes.len()) + 2;
         // The via row stands even for a model that does not route, so the height never jumps.
+        // Six rows of one line stand with the list.
+        let notes = text::cut_rows(notes, overlay::body_height(frame).saturating_sub(6 + list));
         let heights = [1, 1, list, 1, 1, 1, 1, notes.len()];
         let body = overlay::draw(
             f,
@@ -488,7 +490,7 @@ impl Picker {
         .areas(body);
         self.render_list(f, list);
         for (line, at) in [
-            (self.search_line(), search),
+            (self.search_line(search.width.into()), search),
             (self.status_line(), status),
             (self.via_line(via.width), via),
             (self.effort_line(self.has(Focus::Effort)), effort),
@@ -505,7 +507,7 @@ impl Picker {
         Span::styled(FIELD_LABEL.left(field.label()), style)
     }
 
-    fn search_line(&self) -> Line<'static> {
+    fn search_line(&self, width: usize) -> Line<'static> {
         let focused = self.focus == Focus::Search;
         let query_style = if focused {
             Style::default().fg(CYAN)
@@ -513,9 +515,12 @@ impl Picker {
             Style::default().fg(SLATE)
         };
         let caret = if focused { "▏" } else { " " };
+        let label = self.field_label(Focus::Search);
+        // The caret takes a column.
+        let room = width.saturating_sub(text::cells(&label.content) + 1);
         Line::from(vec![
-            self.field_label(Focus::Search),
-            Span::styled(self.query.clone(), query_style),
+            label,
+            Span::styled(text::elide_middle(&self.query, room), query_style),
             Span::styled(caret, Style::default().fg(CYAN)),
         ])
     }
@@ -635,6 +640,8 @@ impl Picker {
                 return Line::from(vec![label, Span::styled("loading…", DIM)]);
             }
             Some(EndpointsState::Failed(reason)) => {
+                let room = usize::from(width).saturating_sub(text::cells(&label.content) + 8);
+                let reason = text::clip(reason, room);
                 return Line::from(vec![
                     label,
                     Span::styled(" auto ", auto_style(true)),

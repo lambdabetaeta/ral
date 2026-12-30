@@ -78,7 +78,9 @@ fn exec_row(command: &Command) -> Listing {
         listing.head[0].role = Role::Bad;
     }
     if outcome.role != Role::Ok {
-        listing.items.push(vec![card::Span::plain("→ "), outcome]);
+        // Part of the last word, so that no count of arguments takes it for one.
+        let last = listing.items.last_mut().unwrap_or(&mut listing.head);
+        last.extend([card::Span::plain(" → "), outcome]);
     }
     listing
 }

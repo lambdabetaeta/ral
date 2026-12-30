@@ -135,12 +135,9 @@ impl Usage {
             // No known rate is not evidence that a metered turn was free.
             (false, false) => "—".into(),
         };
-        let rest = match (self.unreported > 0, self.unpriced > 0) {
-            (true, _) if self.unmetered => " (usage unknown)",
-            (true, _) => " + ?",
-            (false, true) if self.dollars > 0.0 || self.unmetered => " + ?",
-            (false, _) => "",
-        };
+        let priced = self.dollars > 0.0 || self.unmetered;
+        let unknown = self.unreported > 0 || (self.unpriced > 0 && priced);
+        let rest = if unknown { " + ?" } else { "" };
         UsageParts {
             input: humanize_tokens(self.input),
             output: humanize_tokens(self.output),
@@ -253,7 +250,7 @@ mod tests {
             assert_eq!(total.parts().cost, "$0.0364 + subscription");
             assert_eq!(total.measured_input(), Some(150));
             total += Usage::unreported(false);
-            assert_eq!(total.parts().cost, "$0.0364 + subscription (usage unknown)");
+            assert_eq!(total.parts().cost, "$0.0364 + subscription + ?");
             assert_eq!((total.unreported, total.input), (1, 150));
             assert_eq!(total.measured_input(), None);
         }

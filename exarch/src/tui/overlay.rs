@@ -3,7 +3,7 @@
 //! An overlay states only its body's size; placing and framing are done here.
 
 use super::palette::{CYAN, OVERLAY_BG, OVERLAY_TITLE, SLATE};
-use super::text::whole;
+use super::text::{clip, whole};
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -88,6 +88,7 @@ pub(super) fn draw(
     let framed = area.inner(MARGIN);
     // Within the two corners, a blank at each end.
     let hint = whole(hints, " · ", usize::from(framed.width.saturating_sub(4)));
+    let title = clip(title, usize::from(framed.width.saturating_sub(2)));
     shadow(f, area);
     f.render_widget(Clear, area);
     f.render_widget(Block::default().style(plane), area);
@@ -98,7 +99,7 @@ pub(super) fn draw(
         .style(plane)
         .title(
             Line::from(Span::styled(
-                title.to_string(),
+                title,
                 plane.fg(OVERLAY_TITLE).add_modifier(Modifier::BOLD),
             ))
             .centered(),

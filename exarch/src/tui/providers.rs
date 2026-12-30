@@ -425,7 +425,7 @@ impl ProvidersOverlay {
             frame,
             Anchor::Centre,
             (width, lines.len()),
-            " PROVIDERS ",
+            &format!(" PROVIDERS {}/{rows} ", self.cursor + 1),
             hints,
         );
         f.render_widget(Paragraph::new(lines), body);

@@ -291,7 +291,13 @@ impl LoginOverlay {
         if header_rows > 1 {
             lines.push(self.phase_line());
         }
-        lines.extend(details.into_iter().take(height.saturating_sub(lines.len())));
+        let room = height.saturating_sub(lines.len());
+        // The mark never takes the place of a row that must stand.
+        if room > required {
+            lines.extend(text::cut_rows(details, room));
+        } else {
+            lines.extend(details.into_iter().take(room));
+        }
         lines
     }
 

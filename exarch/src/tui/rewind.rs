@@ -18,7 +18,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-const VISIBLE_ROWS: usize = 8;
+const VISIBLE_ROWS: usize = 5;
 
 pub(super) struct RewindOverlay {
     /// Turn-opening prompts on screen, oldest first.
@@ -47,13 +47,13 @@ impl RewindOverlay {
             .collect();
         let figures = Col::of(turns.iter().map(String::as_str));
         let row = |(turn, prompt): &(u64, String), width| {
-            let opening = prompt.lines().next().unwrap_or_default();
+            let words = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
             let spans = [
                 Span::styled(
                     format!("turn {}  ", figures.right(&turn.to_string())),
                     Style::default().fg(CYAN),
                 ),
-                Span::styled(opening.to_owned(), Style::default().fg(SLATE)),
+                Span::styled(words, Style::default().fg(SLATE)),
             ];
             Line::from(truncate_spans(&spans, width))
         };
@@ -62,7 +62,8 @@ impl RewindOverlay {
             self.anchor()
         );
         let whose = ("REWIND", "rewind");
-        (self.list).draw(f, (frame, Anchor::Corner), whose, row, &note);
+        self.list
+            .draw(f, (frame, Anchor::Corner), whose, row, &note);
     }
 }
 

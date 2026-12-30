@@ -75,7 +75,7 @@ fn screen(app: &mut App) -> String {
 fn announced(app: &App) -> bool {
     let lines = queued_lines(app, Rect::new(0, 0, 100, 24));
     let last = lines.last().map_or_default(ToString::to_string);
-    last.ends_with("wants to change this project's config.ral · Ctrl-O")
+    last.starts_with("Ctrl-O · ") && last.ends_with("wants to change this project's config.ral")
 }
 
 #[test]

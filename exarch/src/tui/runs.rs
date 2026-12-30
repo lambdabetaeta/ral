@@ -58,7 +58,7 @@ impl RunsOverlay {
         } else {
             "open"
         };
-        (self.list).draw(
+        self.list.draw(
             f,
             (frame, Anchor::Centre),
             ("RESUME", enter),
