@@ -15,6 +15,7 @@ mod load;
 mod machine;
 mod profile;
 
+use crate::app::{BINDING, EXARCH};
 use crate::failure::{ExarchFailure, PolicyFailure};
 use crate::provider::credentials_dir;
 pub use load::{CapabilityFile, Sandbox};
@@ -28,7 +29,7 @@ use ral_core::authority::policy::{GrantStack, Layer, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
-use ral_core::path::{CwdPath, XdgKind};
+use ral_core::path::{CwdPath, XdgKind, utf8};
 #[cfg(target_os = "linux")]
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,14 @@ pub(crate) fn offline(ceiling: &Ceiling) -> bool {
     (ceiling.iter()).any(|((_, base), rest)| base.offline_extended(rest.iter().map(|(_, g)| g)))
 }
 
+/// What a config file's words mean in `folder`, asked outside a session: `scratch` is then a
+/// folder beside those of all runs.
+pub(crate) fn without_session(folder: &CwdPath) -> GrantResolver {
+    let scratch = (EXARCH.xdg_dir(XdgKind::Cache))
+        .and_then(|cache| Some(utf8(&cache.join(BINDING).join("run")).ok()?.to_owned()));
+    GrantResolver::at(EnvVars::new(), folder.clone()).with_scratch(scratch)
+}
+
 /// What a session's grants resolve against. An agent of an earlier launch may have written `cwd`,
 /// and where the `config` files let one write before, where this one only reads it.
 fn resolver(
@@ -136,7 +145,7 @@ fn resolver(
     scratch: &str,
     config: &[CapabilityFile],
 ) -> Result<GrantResolver, Error> {
-    let mut resolver = GrantResolver::at(EnvVars::new(), cwd.clone())
+    let mut resolver = without_session(cwd)
         .with_scratch(Some(scratch))
         .with_cwd_rewritable()?;
     for place in config.iter().flat_map(|read| &read.before) {
@@ -466,10 +475,7 @@ fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Layer, Err
         },
         ..Grant::default()
     }
-    .resolve(
-        "exarch",
-        &GrantResolver::at(EnvVars::new(), resolver.cwd().clone()),
-    )
+    .resolve("exarch", &without_session(resolver.cwd()))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6c80b6314
-generated_at_date: 2026-12-29
+generated_at_commit: aa65c3b6c
+generated_at_date: 2026-12-30
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -25,6 +25,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 - Without a restrict or extension, `dangerous` pushes a neutral ceiling and imposes no confinement.
 - `deny_layer` and `self_layer` build a typed `Grant` that only denies, and resolve it ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
 - What these layers guarantee is [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]].
+- **One maker of a resolver**, `without_session(folder)`: what a config file's words mean outside a session, its `scratch` a folder beside those of all runs. `resolver` lays the session's scratch and the folders that an agent may have written over it.
 
 ## Loading and profiles: `policy/`
 

@@ -122,8 +122,7 @@ impl Configs {
         let done = yes.then(|| self.change(&proposal, fleet)).transpose();
         let told = match &done {
             Ok(Some(_)) => format!(
-                "The person said yes to your change of {of}, and it holds from your next command: \
-                 go on. What it does: {}",
+                "The person said yes to your change of {of}: go on. What it does: {}",
                 proposal.does.join(" ")
             ),
             Ok(None) => format!("The person said no to your change of {of}."),

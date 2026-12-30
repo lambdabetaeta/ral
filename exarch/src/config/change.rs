@@ -2,20 +2,20 @@
 //! project's folder of exarch's state, where no agent writes.
 
 use super::{Config, Run, Settings, Stated};
-use crate::app::{App, BINDING, CONFIG_FILE, EXARCH};
+use crate::app::{App, CONFIG_FILE};
 use crate::bus::IdleLimit;
 use crate::card::{Diff, Tag};
+use crate::policy::without_session;
 use crate::provider::ServiceName;
 use crate::provider::identity::key_var;
 use crate::provider::keychain::Keychain;
 use crate::record::ConfigFile;
-use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath};
+use ral_core::authority::grant::freeze::{PathBase, WrittenPath};
 use ral_core::authority::grant::value::{AnyWord, Grant, Item, Server, Side, Target};
 use ral_core::data::datum::Datum;
 use ral_core::data::json::{from_datum_slice, to_datum_vec};
-use ral_core::environ::EnvVars;
 use ral_core::own::{OwnDir, UserFile, read_laid};
-use ral_core::path::{CwdPath, Visibility, XdgKind, shown, utf8, whereabouts};
+use ral_core::path::{CwdPath, Visibility, XdgKind, shown, whereabouts};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::syntax::{in_sentence, printable};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,7 +41,7 @@ pub(crate) struct Answer {
 
 /// `before`, and where `then` let an agent write in the project of `folder` and beyond.
 fn once_written(before: &[PathBuf], then: &Config, folder: &CwdPath) -> Vec<PathBuf> {
-    let there = GrantResolver::at(EnvVars::new(), folder.clone());
+    let there = without_session(folder);
     let mut once = before.to_vec();
     // `any` tells of no place that is worse than another, and what cannot be found was not written.
     for item in then.grant.allow.write.iter().flatten() {
@@ -406,11 +406,16 @@ fn effect(
                         or `deny` holds: they count from another start."
                 .into()
         }
-        _ => {
+        "reasonable" => {
             "It holds from each agent's next command; what runs now goes on as it began. `/clear` \
               ends what an agent and its helpers left running, but no program that is detached."
                 .into()
         }
+        _ => format!(
+            "Under `--base {base}`, what it allows counts here only where that base allows it \
+             too, but for variables; the rest holds from each agent's next command. What runs now \
+             goes on as it began."
+        ),
     });
     let idle = |of: &Config| (of.settings.agent_idle, of.settings.exarchate_idle);
     if idle(had) != idle(now) {
@@ -438,14 +443,8 @@ fn path(written: &WrittenPath, (of, folder): At<'_>) -> String {
         (PathBase::Cwd, "" | ".") => start.into(),
         (PathBase::Cwd, _) if of == ConfigFile::Global && up => format!("{payload} from {start}"),
         (PathBase::Gitdir, _) if of == ConfigFile::Global => tagged(),
-        _ if up => {
-            // Every run's scratch lies there.
-            let scratch = (EXARCH.xdg_dir(XdgKind::Cache))
-                .and_then(|cache| Some(utf8(&cache.join(BINDING).join("run")).ok()?.to_owned()));
-            let at = GrantResolver::at(EnvVars::new(), folder.clone()).with_scratch(scratch);
-            (at.resolve_path(written).ok().flatten())
-                .map_or_else(tagged, |at| in_sentence(&shown(at.as_str())))
-        }
+        _ if up => (without_session(folder).resolve_path(written).ok().flatten())
+            .map_or_else(tagged, |at| in_sentence(&shown(at.as_str()))),
         (PathBase::Cwd, _) => format!("{payload} in {start}"),
         (PathBase::Home, "" | ".") => "~".into(),
         (PathBase::Home, _) => format!("~/{payload}"),
@@ -663,6 +662,7 @@ fn changed<'a, T: PartialEq>(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::app::EXARCH;
     use std::io::Cursor;
 
     fn value(source: &str) -> Config {
@@ -770,6 +770,21 @@ mod tests {
                 assert_eq!(holds(), value(ASKS));
             },
         );
+    }
+
+    #[test]
+    fn a_yes_under_a_narrower_base_promises_no_more_than_that_base() {
+        let (had, now) = (value("return [:]"), value(ASKS));
+        let folder = crate::config::here(LABEL).unwrap();
+        let under = |base| effect(ConfigFile::Project, (&had, &now, &had), &folder, base).join(" ");
+        let always = "It holds from each agent's next command";
+        assert!(under("reasonable").contains(always));
+        let narrower = under("confined");
+        assert!(
+            narrower.contains("only where that base allows it too"),
+            "{narrower}"
+        );
+        assert!(!narrower.contains(always), "{narrower}");
     }
 
     #[test]

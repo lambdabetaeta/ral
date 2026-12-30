@@ -113,6 +113,15 @@ pub(crate) fn holds_in_a_machine<'a>(
     config: &[CapabilityFile],
     shared: impl IntoIterator<Item = &'a SharedFolder>,
 ) -> Result<(), String> {
+    for read in config {
+        if let Some(denial) = read.denied_in_scratch().map_err(|why| why.plain())? {
+            return Err(format!(
+                "{} denies {denial}, and no machine can hold that: its programs reach every file \
+                 of its scratch. Run the shells on this computer, or take the denial out.",
+                shown(&read.path)
+            ));
+        }
+    }
     for of in shared {
         let root = of.folder.root();
         for read in config {
@@ -480,7 +489,7 @@ mod tests {
     use crate::policy::for_workspace;
     use crate::product::EXARCH_PRODUCT;
     use ral_core::authority::grant::freeze::PathBase;
-    use ral_core::authority::grant::value::{Grant, Item, listed};
+    use ral_core::authority::grant::value::{Grant, Item, Target, listed};
 
     #[test]
     fn a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again() {
@@ -612,6 +621,18 @@ mod tests {
         shares.change(change, &mut |_, _, _, _| panic!("a machine's shells stay"))
     }
 
+    fn denies(deny: Side) -> CapabilityFile {
+        CapabilityFile {
+            path: "config.ral".into(),
+            uses: vec![],
+            grant: Grant {
+                deny,
+                ..Grant::default()
+            },
+            before: Vec::new(),
+        }
+    }
+
     fn proofs(shares: &Shares) -> Vec<Option<Proof>> {
         let brief = shares.brief(None);
         brief
@@ -625,18 +646,6 @@ mod tests {
     fn a_denial_that_no_machine_holds_keeps_the_folder_out_of_it() {
         let refuses = |_: &FolderName, _| panic!("nothing is taken back");
         let (_dir, [one, two], mut shares) = in_a_machine("folders-denied", |_| Ok(()), refuses);
-        let denies = |side| {
-            let deny = side;
-            CapabilityFile {
-                path: "config.ral".into(),
-                uses: vec![],
-                grant: Grant {
-                    deny,
-                    ..Grant::default()
-                },
-                before: Vec::new(),
-            }
-        };
         let place = |folder: &Path, name| {
             let place = PathBase::Cwd.path(name);
             let at = CwdPath::new(folder.into()).unwrap();
@@ -667,6 +676,35 @@ mod tests {
             holds_in_a_machine(&[denies(side)], [&shared])
         };
         assert!(writes(true).is_ok() && writes(false).is_err());
+    }
+
+    #[test]
+    fn a_denial_of_the_scratch_keeps_every_machine_away() {
+        let dir = workshop("scratch-denied");
+        let folder = Folder::admit(dir.path()).unwrap();
+        let read_only = SharedFolder::new(folder.mint(&[]), folder, true);
+        let place = || PathBase::Scratch.path("x");
+        let sides = [
+            Side {
+                read: listed([place()]),
+                ..Side::default()
+            },
+            Side {
+                write: listed([place()]),
+                ..Side::default()
+            },
+            Side {
+                run: listed([Target::Dir(place())]),
+                ..Side::default()
+            },
+        ];
+        for side in sides {
+            let config = [denies(side)];
+            for shared in [vec![&read_only], vec![]] {
+                let why = holds_in_a_machine(&config, shared).expect_err("it would not hold");
+                assert!(why.contains("`scratch 'x'"), "{why}");
+            }
+        }
     }
 
     #[test]
