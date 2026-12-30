@@ -652,7 +652,8 @@ thread_local! {
 /// or overruns `budget` — the LaTeX the model wrote is the honest rendering
 /// then, and it wraps.
 fn math_rows(latex: &str, budget: usize) -> Option<Vec<String>> {
-    if latex.len() > MAX_LATEX {
+    // The typesetter draws the bar that a binomial has not, which makes a fraction of it.
+    if latex.len() > MAX_LATEX || latex.contains("binom") || latex.contains("\\choose") {
         return None;
     }
     let (width, rows) = LATEX.with_borrow_mut(|kept| {

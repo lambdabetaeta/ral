@@ -15,7 +15,7 @@ A row whose end is gone reads as a whole one. The end that is cut is often what 
 - `overlay::scrolling` gives a dialog's list what is left beside the lines that must stand, one row at the least.
 - `text::cut_rows` ends what has too few rows with `… n more`: the notes of `/model`, a long sign-in address, the register.
 - `status::rule_line` tries its layouts, the fullest first; state, context and price stay.
-- In a formula `MathBox::blit`, in our fork of `tui-math`, asserts that a part fits. `md::typeset` runs it on a thread of its own, and shows the source of what cannot be set.
+- In a formula `MathBox::blit`, in our fork of `tui-math`, asserts that a part fits. `md::typeset` runs it on a thread of its own, and shows the source of what cannot be set, a binomial among them.
 - Tests: `a_text_measures_what_is_painted` (`tui/text/tests.rs`), `a_narrow_line_gives_up_what_is_worth_least` (`tui/status.rs`), and one over every dialog at 80×24 (`tui/overlay/tests.rs`).
 
 ## See also
