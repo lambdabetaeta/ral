@@ -646,32 +646,6 @@ mod tests {
         }
     }
 
-    /// A session resumed without the restriction that named a folder still
-    /// has it searched.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_sliced_ceiling_keeps_a_library_searched() {
-        use crate::authority::grant::freeze::Selector;
-        use crate::authority::grant::toolchains::Toolchain;
-        use crate::authority::policy::{Meet, unsearched};
-        use crate::test_helper::real;
-        let system = running(&[Target::Select(Selector::Toolchain(Toolchain::System))]);
-        let named = running(&[Target::Dir(absolute("/usr"))]);
-        let narrowing = layer(Grant {
-            deny: Side {
-                net: Some(vec![Item::Any]),
-                ..Side::default()
-            },
-            ..Grant::default()
-        });
-        for [first, second] in [[named.clone(), system.clone()], [system.clone(), named]] {
-            let whole = stack([first, second, narrowing.clone()]);
-            let recorded = whole.slice_from(whole.len() - 1);
-            let resumed = stack([system.clone()]).meet(recorded);
-            assert!(!unsearched(&resumed).contains(&real("/usr/lib")));
-        }
-    }
-
     /// The run place joins the read region, and nothing becomes writable.
     #[test]
     fn a_run_place_is_read_and_never_written() {

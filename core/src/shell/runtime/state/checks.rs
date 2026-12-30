@@ -221,16 +221,9 @@ impl Shell {
         self.audit_deputy_prefixes();
     }
 
-    /// Meet `grants` with the session's as independent chains: like
-    /// [`Shell::push_session_capabilities`], they survive to process exit.
-    pub(crate) fn meet_session_capabilities(&mut self, grants: GrantStack) {
-        self.dynamic_env.grants = std::mem::take(&mut self.dynamic_env.grants).meet(grants);
-        self.audit_deputy_prefixes();
-    }
-
     /// The narrowings pushed above this session's launch ceiling.
     pub(crate) fn recorded_grants(&self) -> GrantStack {
-        self.dynamic_env.grants.slice_from(self.session.ceiling_len)
+        self.dynamic_env.grants.above(self.session.ceiling_len)
     }
 
     /// Observe a `deputy` capability check per flagged prefix of the stack

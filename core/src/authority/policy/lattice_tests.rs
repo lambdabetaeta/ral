@@ -453,6 +453,16 @@ impl Universe {
             .map(|file| admits(file).is_ok())
             .collect()
     }
+
+    /// Which files `stack` lets run, be read and be written.
+    fn verdicts(&self, stack: &GrantStack) -> [Vec<bool>; 3] {
+        let runs = |(f, _): &(String, Trace)| stack.admit(&Baseline::default(), file(f)).is_ok();
+        [
+            self.files.iter().map(runs).collect(),
+            self.admitted(stack, FsOp::Read),
+            self.admitted(stack, FsOp::Write),
+        ]
+    }
 }
 
 fn one_in(rng: &mut Rng, n: usize) -> bool {
@@ -646,7 +656,7 @@ fn law_10_restriction_attenuates() {
 
 /// A layer nested, a chain set beside, or a denial added to a layer that stands
 /// opens no socket; peers open what each opens alone, whatever follows; and a
-/// layer replayed over its own ceiling opens no more than it did.
+/// narrowing laid again on its own ceiling opens what it did.
 #[test]
 fn a_nested_layer_or_an_added_denial_opens_no_socket() {
     let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
@@ -689,8 +699,9 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
             .map(|(one, other)| one && other)
             .collect();
         assert_eq!(opened(&peers), both, "{peers:?}");
-        let replayed = stack.clone().meet(peers.slice_from(stack.len()));
-        within(&replayed, &peers);
+        let mut replayed = stack.clone();
+        replayed.push_stack(peers.above(stack.len()));
+        assert_eq!(opened(&replayed), opened(&peers), "{peers:?}");
         let mut denied = layers;
         let more = Grant {
             deny: layer(&mut rng).written().deny,
@@ -708,18 +719,11 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
 
 /// Peers mean the meet of what each means alone, beneath a later layer too: so
 /// their order and a repeated one say nothing, and a further one only narrows.
-/// A later layer replayed over them means what it did.
+/// A later layer laid again on its own ceiling means what it did.
 #[test]
 fn peers_mean_the_meet_of_each_alone() {
     let (u, mut rng) = (Universe::lay(), Rng(0x1234_8765_0fed_cba9));
-    let verdicts = |stack: &GrantStack| -> [Vec<bool>; 3] {
-        let runs = |(f, _): &(String, Trace)| stack.admit(&Baseline::default(), file(f)).is_ok();
-        [
-            u.files.iter().map(runs).collect(),
-            u.admitted(stack, FsOp::Read),
-            u.admitted(stack, FsOp::Write),
-        ]
-    };
+    let verdicts = |stack: &GrantStack| u.verdicts(stack);
     for _ in 0..ROUNDS {
         let beneath = u.stack(&mut rng);
         let [a, b, c] = [(); 3].map(|()| u.layer(&mut rng));
@@ -729,7 +733,8 @@ fn peers_mean_the_meet_of_each_alone() {
             stack.push_peers(peers.iter().copied().cloned().collect());
             let ceiling = stack.clone();
             stack.push_peers(later.iter().cloned().collect());
-            let replayed = ceiling.clone().meet(stack.slice_from(ceiling.len()));
+            let mut replayed = ceiling.clone();
+            replayed.push_stack(stack.above(ceiling.len()));
             assert_eq!(verdicts(&replayed), verdicts(&stack), "{stack:?}");
             stack
         };
@@ -753,6 +758,30 @@ fn peers_mean_the_meet_of_each_alone() {
             let mut both = (fewer.iter().flatten()).zip(all.iter().flatten());
             assert!(both.all(|(&fewer, &all)| fewer || !all), "{}", shown());
         }
+    }
+}
+
+#[test]
+fn a_narrowing_laid_on_another_ceiling_is_as_one_born_there() {
+    let (u, mut rng) = (Universe::lay(), Rng(0x6c8e_9cf5_70a1_b3d2));
+    let chain = |rng: &mut Rng| -> Vec<Vec<Layer>> {
+        let peers = |rng: &mut Rng| (0..=rng.below(2)).map(|_| u.layer(rng)).collect();
+        (0..=rng.below(3)).map(|_| peers(rng)).collect()
+    };
+    let on = |ceiling: &GrantStack, narrowing: GrantStack| {
+        let mut stack = ceiling.clone();
+        stack.push_stack(narrowing);
+        stack
+    };
+    for _ in 0..ROUNDS {
+        let [old, new, narrowing] = [(); 3].map(|()| GrantStack::of_chain(chain(&mut rng)));
+        let recorded = on(&old, narrowing.clone()).above(old.len());
+        let (laid, born) = (on(&new, recorded), on(&new, narrowing));
+        assert_eq!(u.verdicts(&laid), u.verdicts(&born), "{laid:?}\n{born:?}");
+        assert_eq!(laid.shuts_sockets(), born.shuts_sockets(), "{laid:?}");
+        let (ceiling, laid) = (u.verdicts(&new), u.verdicts(&laid));
+        let mut both = (laid.iter().flatten()).zip(ceiling.iter().flatten());
+        assert!(both.all(|(&laid, &ceiling)| ceiling || !laid), "{new:?}");
     }
 }
 

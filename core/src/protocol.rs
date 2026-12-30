@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 109;
+pub const PROTOCOL_VERSION: u32 = 110;
 
 // ── Session policies & identity ──────────────────────────────────────────
 
@@ -58,8 +58,8 @@ pub enum TitlePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Marshalled(pub(crate) Bytes);
 
-/// Narrowings recorded above a session's launch ceiling, opaque until opened on
-/// the enforcing engine.
+/// The narrowings alone, above a session's launch ceiling, to be laid on whatever
+/// ceiling the session then has; opaque until opened on the enforcing engine.
 ///
 /// An empty stack encodes as the default.
 #[derive(Clone, Debug, PartialEq, Datum)]
@@ -196,8 +196,8 @@ pub struct FreshSession {
     /// Launch ceiling layers, resolved on the engine's host, installed oldest
     /// first after host boot.
     pub ceiling: GrantStack,
-    /// Narrowings from a prior engine of this session, met independently after
-    /// the launch ceiling is installed.
+    /// Narrowings from a prior engine of this session, pushed on the launch
+    /// ceiling once that is installed.
     pub recorded: RecordedGrants,
     /// Per-session variables the host seeds into the engine's environment.
     pub env: EnvVars,

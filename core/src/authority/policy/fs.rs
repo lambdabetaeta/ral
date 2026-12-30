@@ -1068,31 +1068,6 @@ mod tests {
         assert!(!reads(&fs.meet(exec), &secret));
     }
 
-    #[test]
-    fn slice_from_preserves_birth_vs_rebirth_equivalence() {
-        let tree = Tree::nowhere();
-        let [work, sub, file] = ["/work", "/work/sub", "/work/sub/f"].map(|p| tree.path(p));
-        let [tool, secret] = ["/opt/tool", "/secret"].map(|p| tree.path(p));
-
-        // An exec seed in the narrowing grants no read across the cut.
-        let empty_exec = || grant(Some(vec![]), None);
-        let birth = stack([empty_exec(), grant(Some(runs(&secret)), Some(no_files()))]);
-        assert!(!reads(&birth, &secret));
-        let reborn = stack([empty_exec()]).meet(birth.slice_from(2));
-        assert!(!reads(&reborn, &secret));
-
-        // A helper keeps its reads under the same ceiling, and loses the
-        // exec-implied one under a ceiling that withdraws the exec.
-        let same = grant(Some(runs(&tool)), Some(reading(&work)));
-        let birth = stack([same.clone(), grant(None, Some(reading(&sub)))]);
-        let seen = |g: &GrantStack| [&tool, &file].map(|path| reads(g, path));
-        assert_eq!(seen(&birth), [true, true]);
-        let recorded = birth.slice_from(2);
-        assert_eq!(seen(&stack([same]).meet(recorded.clone())), [true, true]);
-        let withdrawn = grant(Some(vec![]), Some(reading(&work)));
-        assert_eq!(seen(&stack([withdrawn]).meet(recorded)), [false, true]);
-    }
-
     /// The meet holds a nested allow through the `\\?\`-verbatim spelling
     /// `std::fs::canonicalize` returns.  Gated because the head fold of
     /// `path_within` fires only under a real `cfg!(windows)` build; the

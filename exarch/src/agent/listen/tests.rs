@@ -368,7 +368,7 @@ fn a_server_that_refuses_is_listened_to_no_more_and_no_word_of_it_is_passed_on()
 }
 
 #[test]
-fn a_new_grant_can_end_a_listening_and_never_widens_a_listener() {
+fn a_new_grant_can_end_a_listening_and_opens_a_listener_nothing_unnamed() {
     let outside = OwnDir::for_test("outside-a-listener").unwrap();
     let kept = outside.path().join("kept");
     std::fs::write(&kept, "kept").unwrap();

@@ -50,7 +50,7 @@ impl Shell {
     pub(crate) fn narrow_again(&mut self, recorded: GrantStack) -> Result<(), Error> {
         let (folder, less) = (self.kept(), self.less_kept()?);
         let confines = !recorded.fs_is_top();
-        self.meet_session_capabilities(recorded);
+        self.push_session_stack(recorded);
         if confines && folder.is_none_or(|dir| self.admits_fs(FsOp::Read, dir.trace())) {
             self.push_session_capabilities(Layer::root().extend(less));
         }

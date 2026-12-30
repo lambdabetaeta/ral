@@ -4,7 +4,7 @@ use crate::agent::testkit::{marshalled_child, scripted, set_provider, test_propo
 use crate::bus::commits;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Record, Transcript};
-use ral_core::authority::grant::value::{Grant, Item, Side, listed};
+use ral_core::authority::grant::value::{Grant, Item, Side, Target, listed};
 use ral_core::test_helper::{absolute, layer, stack};
 use std::path::PathBuf;
 
@@ -101,4 +101,39 @@ fn hosted_search_follows_a_renewed_grant() {
         root.take_grant().unwrap();
         assert_eq!(root.may_search(), searches);
     }
+}
+
+#[test]
+fn a_yes_to_a_program_reaches_a_helper_with_a_narrowing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [kept, added] = ["kept", "added"].map(|name| tmp.path().join(name));
+    for program in [&kept, &added] {
+        std::fs::write(program, "text").unwrap();
+    }
+    let running = |programs: &[&PathBuf]| {
+        stack([layer(Grant {
+            allow: Side {
+                read: listed([absolute("/nowhere")]),
+                run: listed(programs.iter().map(|p| Target::File(absolute(p)))),
+                ..Side::default()
+            },
+            ..Grant::default()
+        })])
+    };
+    let mut root = root();
+    root.fleet.renew(running(&[&kept]));
+    // The root takes it, so a helper is born under it.
+    assert!(view_text(&mut root, &kept).is_ok());
+    let helpers = [("helper", ""), ("silent", ", run: []")].map(|(name, run)| {
+        let narrowing = format!("`restrict [allow: [read: [`cwd .]{run}]]");
+        marshalled_child(&root, name, &narrowing)
+    });
+    let [mut helper, mut silent] = helpers;
+    assert!(view_text(&mut helper, &kept).is_ok());
+    assert!(view_text(&mut helper, &added).is_err());
+    assert!(view_text(&mut silent, &added).is_err());
+    root.fleet.renew(running(&[&kept, &added]));
+    let read = view_text(&mut helper, &added);
+    assert!(read.is_ok(), "{read:?}");
+    assert!(view_text(&mut silent, &added).is_err());
 }

@@ -3,7 +3,7 @@
 //! A subject not named denotes `t` in a layer and `⊥` in an extension. The guard and sandbox
 //! fold the layers before turning [`Evidence`] into a decision.
 
-use super::exec::{ExecRules, nest};
+use super::exec::ExecRules;
 use super::fs::FsLayer;
 use super::table::{Allows, Denies, Table, Withheld};
 use crate::authority::grant::value::{AnyWord, Grant, Item, Server, Side, items, said};
@@ -547,39 +547,12 @@ impl GrantStack {
         (self.0.iter().flatten().take(other.len())).eq(other.0.iter().flatten())
     }
 
-    /// The peers from `offset` on, chain by chain, less those that are all the
-    /// ambient [`Layer::root`].
-    #[must_use]
-    pub(crate) fn slice_from(&self, offset: usize) -> Self {
-        let mut start = 0;
-        self.chains()
-            .filter_map(|chain| {
-                let below = offset.saturating_sub(start).min(chain.len());
-                start += chain.len();
-                let (below, above) = chain.split_at(below);
-                let above: Vec<Peers> = above
-                    .iter()
-                    .filter(|peers| peers.iter().any(|l| *l != Layer::root()))
-                    .cloned()
-                    .collect();
-                if above.is_empty() {
-                    return None;
-                }
-                // `fs::region` paired `above` with each exec meet `below`; seeding
-                // them makes a replacement read exactly what its original did.
-                let runs = below.iter().fold(vec![ExecRules::any()], |runs, peers| {
-                    nest(&runs, peers).into_iter().map(|(_, r)| r).collect()
-                });
-                let seed = runs.iter().any(|run| *run != ExecRules::any()).then(|| {
-                    let only = |run| Layer {
-                        run,
-                        ..Layer::root()
-                    };
-                    runs.into_iter().map(only).collect()
-                });
-                Some(Self::of_chain(seed.into_iter().chain(above).collect()))
-            })
-            .fold(Self::default(), Meet::meet)
+    /// What stands above the first `ceiling` depths, less those that are all the ambient
+    /// [`Layer::root`]: one chain, with which [`push_stack`](Self::push_stack) continues a ceiling.
+    pub(crate) fn above(&self, ceiling: usize) -> Self {
+        let says = |peers: &&Peers| peers.iter().any(|layer| *layer != Layer::root());
+        let above = self.0.iter().flatten().skip(ceiling).filter(says);
+        Self::of_chain(above.cloned().collect())
     }
 
     /// Reacquire exclusions' handles on this host; absent objects stay unheld.
