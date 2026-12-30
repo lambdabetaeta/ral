@@ -254,7 +254,7 @@ impl Placement {
                 },
             ),
             #[cfg(windows)]
-            Self::Join(m) => Step::Join(m.group.clone()),
+            Self::Join(m) => Step::Join(m.group().clone()),
         }
     }
 }
@@ -301,6 +301,7 @@ pub(crate) enum StageTerminal {
     Withheld(Arc<crate::io::terminal::ControllingTerminal>),
     /// The last stage's alone, and only where every stage is confined: a program
     /// in the group would lose its keys to it.
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows has no private terminal"))]
     Loan(LoanSource),
 }
 
