@@ -544,7 +544,7 @@ fn a_terminal_that_no_shell_took_is_rals_again() {
                 use rustix::process::{WaitId, WaitIdOptions, waitid};
                 session.signal(libc::SIGSTOP);
                 let ral = WaitId::Pid(rustix::process::Pid::from_raw(session.pid()).unwrap());
-                waitid(ral, WaitIdOptions::STOPPED).unwrap();
+                rustix::io::retry_on_intr(|| waitid(ral, WaitIdOptions::STOPPED)).unwrap();
                 session.signal(libc::SIGCONT);
             }
             std::fs::write(dir.path().join("go"), "").unwrap();
