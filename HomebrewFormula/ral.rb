@@ -1,8 +1,8 @@
 class Ral < Formula
   desc "Shell based on algebraic effects"
   homepage "https://github.com/lambdabetaeta/ral"
-  url "https://github.com/lambdabetaeta/ral/archive/refs/tags/v0.13.1.tar.gz"
-  sha256 "8cc5ec3df059b161826810cca2e4e34e169e6ed4207a4bd31dfcd6a00f446dbb"
+  url "https://github.com/lambdabetaeta/ral/archive/refs/tags/v0.13.2.tar.gz"
+  sha256 "d14ac455c35c21feee975dc5709a8e2b31bdc768d1d1912e253e1309c94e3f20"
   license any_of: ["MIT", "Apache-2.0"]
   head do
     url "https://github.com/lambdabetaeta/ral.git", branch: "main"
