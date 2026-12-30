@@ -40,11 +40,10 @@ fn field(label: impl Into<String>, value: impl Into<String>) -> Field {
 /// What can be done about `e`, derived from it and never stored.
 fn remedy(e: &ProviderError) -> Option<Remedy> {
     match e {
-        ProviderError::Overflow { .. } => Some(Remedy::Reroute),
-        ProviderError::Truncated { stop_reason } if provider::context_is_full(stop_reason) => {
-            Some(Remedy::Reroute)
+        ProviderError::Truncated { stop_reason } if !provider::context_is_full(stop_reason) => {
+            Some(Remedy::RaiseMaxTokens)
         }
-        ProviderError::Truncated { .. } => Some(Remedy::RaiseMaxTokens),
+        ProviderError::Overflow { .. } | ProviderError::Truncated { .. } => Some(Remedy::Reroute),
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
         ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),
         ProviderError::Transient { .. } => Some(Remedy::AskAgain),

@@ -1,14 +1,14 @@
 //! How the log is fitted to who reads it, above all: which of its own thoughts
 //! a Claude takes back.
 //!
-//! It signs each over all that came before, the system prompt and the tools
-//! included, and refuses the request that sends one behind anything else
+//! It signs each over all that came before, system prompt and tools included,
+//! and refuses a request that sends one behind anything else
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
-//! A thought may be left out, but only with all before it or all after it, or
-//! from between two that are sent, if it was not there when the later one was
-//! signed. No other maker documents such a check, and two demand thoughts back: `DeepSeek`
-//! the reasoning of every turn, where a request has tools, and Gemini from 3 on
-//! the signature of each step's first call since the last prompt, for which genai
+//! One may be left out only with all before it or all after it, or from between
+//! two that are sent, if it was not there when the later one was signed. No
+//! other maker documents such a check, and two demand thoughts back: `DeepSeek`
+//! every turn's reasoning, where a request has tools, and Gemini from 3 on the
+//! signature of each step's first call since the last prompt, for which genai
 //! puts Google's placeholder where there is none.
 //!
 //! No service takes a signature it did not make. A Claude's goes to any Claude,
@@ -43,22 +43,15 @@ impl Provider {
         let adapter = service.model_protocol.adapter_for_model(self.model());
         let tools = tool_defs(adapter, service.hosted_search, offered, search);
         let held = self.account.credential();
-        let signer = held.map_or_default(|held| held.signer.clone());
-        self.reader_under(signer, digest(&tools))
-    }
-
-    /// The reader under the credential `signer`, offered the tools of digest `tools`.
-    pub(super) fn reader_under(&self, signer: String, tools: String) -> Reader {
-        let protocol = &self.account.service.model_protocol;
         Reader {
             label: ReplyAuthor {
-                signer,
+                signer: held.map_or_default(|held| held.signer.clone()),
                 model: self.model().to_owned(),
-                tools,
+                tools: digest(&tools),
                 sendable: None,
             },
             sees: self.selected.sees,
-            wants_reasoning: *protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek),
+            wants_reasoning: service.model_protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek),
         }
     }
 }

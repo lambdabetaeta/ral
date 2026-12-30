@@ -2,7 +2,7 @@
 
 use super::allowance;
 use super::credential::Kind;
-use super::genai_request::{digest, manufacture, tool_defs};
+use super::genai_request::{manufacture, tool_defs};
 use super::identity::{Auth, is_claude};
 use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
@@ -33,7 +33,7 @@ const SILENCE: Duration = Duration::from_hours(1);
 pub struct StepOut {
     pub assistant_message: ChatMessage,
     pub stop_reason: StopReason,
-    /// Whose thoughts are in it; `None` where it holds no signed one.
+    /// The reply's label, signed thoughts or none; `None` only from a script.
     pub reply_author: Option<ReplyAuthor>,
 }
 
@@ -184,7 +184,6 @@ impl Provider {
             request.tools,
             request.search,
         );
-        let offered = digest(&tools);
         let mark = self.cache_mark(request.lasting);
         let options = complete_options(
             request.cache_key,
@@ -216,7 +215,9 @@ impl Provider {
                 auth,
                 model: ModelIden::new(adapter, model),
             };
-            let reader = self.reader_under(credential.signer.clone(), offered.clone());
+            let mut reader = self.reader(request.tools, request.search);
+            // The account may hold another credential by now; this one is sent.
+            reader.label.signer.clone_from(&credential.signer);
             let chat_request = manufacture(
                 adapter,
                 request.system,
@@ -299,23 +300,24 @@ impl Provider {
                 let model_iden = ModelIden::new(adapter, model);
                 attempt_result = Err(failed(genai::Error::ChatResponse { model_iden, body }));
             }
-            let billed = attempt_result.is_ok() || seen.spoke.is_some();
-            let mut usage = billed.then(|| Usage::unreported(billing.metered()));
-            match &mut attempt_result {
+            let unreported = Usage::unreported(billing.metered());
+            let used = match &mut attempt_result {
                 Ok((end, _)) => {
-                    if let Some(raw) = &end.captured_usage
-                        && raw.prompt_tokens.is_some()
-                        && raw.completion_tokens.is_some()
-                    {
-                        let (searched, cost) = (seen.searched, seen.cost);
-                        usage = Some(usage_from(model, raw, billing, lasting, searched, cost));
-                    }
                     let id = end.captured_response_id.take();
-                    seen.served.generation = id.or(seen.served.generation);
+                    seen.served.generation = id.or_else(|| seen.served.generation.take());
+                    let counts = (end.captured_usage.as_ref()).filter(|raw| {
+                        raw.prompt_tokens.is_some() && raw.completion_tokens.is_some()
+                    });
+                    Some(counts.map_or(unreported, |raw| {
+                        usage_from(model, raw, billing, lasting, seen.searched, seen.cost)
+                    }))
                 }
-                Err(error) => credential.settle(model, error),
-            }
-            if let Some(usage) = usage {
+                Err(error) => {
+                    credential.settle(model, error);
+                    seen.spoke.map(|_| unreported)
+                }
+            };
+            if let Some(usage) = used {
                 on_delta(Delta::Spent(usage, &seen.served));
             }
             attempt_result.map(|(end, stop_reason)| StepOut {

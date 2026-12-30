@@ -324,14 +324,13 @@ impl ProviderError {
             Self::TooLarge { model, cause } => {
                 format!("request too large for model {model:?}: {}", detail(cause))
             }
-            Self::Truncated { stop_reason } if context_is_full(stop_reason) => {
-                "reply cut off: the context is full".into()
-            }
             Self::Truncated { stop_reason } => {
-                format!(
-                    "reply cut off: output cap ({})",
-                    response::summary(stop_reason)
-                )
+                let why = if context_is_full(stop_reason) {
+                    "the context is full"
+                } else {
+                    "output cap"
+                };
+                format!("reply cut off: {why} ({})", response::summary(stop_reason))
             }
             Self::Terminal(cause) => first_line(&cause.message).to_owned(),
             Self::Credential(cause) => first_line(&cause.to_string()).to_owned(),
