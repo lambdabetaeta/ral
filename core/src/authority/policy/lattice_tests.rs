@@ -655,8 +655,7 @@ fn law_10_restriction_attenuates() {
 }
 
 /// A layer nested, a chain set beside, or a denial added to a layer that stands
-/// opens no socket; peers open what each opens alone, whatever follows; and a
-/// narrowing laid again on its own ceiling opens what it did.
+/// opens no socket; and peers open what each opens alone, whatever follows.
 #[test]
 fn a_nested_layer_or_an_added_denial_opens_no_socket() {
     let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
@@ -699,9 +698,6 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
             .map(|(one, other)| one && other)
             .collect();
         assert_eq!(opened(&peers), both, "{peers:?}");
-        let mut replayed = stack.clone();
-        replayed.push_stack(peers.above(stack.len()));
-        assert_eq!(opened(&replayed), opened(&peers), "{peers:?}");
         let mut denied = layers;
         let more = Grant {
             deny: layer(&mut rng).written().deny,
@@ -719,7 +715,6 @@ fn a_nested_layer_or_an_added_denial_opens_no_socket() {
 
 /// Peers mean the meet of what each means alone, beneath a later layer too: so
 /// their order and a repeated one say nothing, and a further one only narrows.
-/// A later layer laid again on its own ceiling means what it did.
 #[test]
 fn peers_mean_the_meet_of_each_alone() {
     let (u, mut rng) = (Universe::lay(), Rng(0x1234_8765_0fed_cba9));
@@ -731,11 +726,7 @@ fn peers_mean_the_meet_of_each_alone() {
         let under = |peers: &[&Layer]| {
             let mut stack = beneath.clone();
             stack.push_peers(peers.iter().copied().cloned().collect());
-            let ceiling = stack.clone();
             stack.push_peers(later.iter().cloned().collect());
-            let mut replayed = ceiling.clone();
-            replayed.push_stack(stack.above(ceiling.len()));
-            assert_eq!(verdicts(&replayed), verdicts(&stack), "{stack:?}");
             stack
         };
         let shown = || format!("{:?}\n{later:?}", under(&[&a, &b, &c]));

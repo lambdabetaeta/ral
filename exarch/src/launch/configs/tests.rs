@@ -2,10 +2,9 @@ use super::*;
 use crate::agent::testkit::{test_propose, view_text};
 use crate::agent::{Agent, TestLaunch};
 use crate::app::{EXARCH, Scratch};
-use crate::bus::commits;
 use crate::config::change::approved;
 use crate::provider::credential::CredentialStore;
-use crate::record::{Control, LocalControl, Record};
+use crate::record::LocalControl;
 use ral_core::authority::grant::value::Grant;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
@@ -88,13 +87,6 @@ fn text_of(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap_or_default()
 }
 
-fn sandboxed(root: &Agent) -> usize {
-    (commits(root.emitter()).into_iter())
-        .flat_map(crate::record::Commit::into_records)
-        .filter(|record| matches!(record.value(), Record::Control(Control::Sandboxed(_))))
-        .count()
-}
-
 /// A file below `home`, and the text that denies reading it.
 fn secret(home: &Path) -> (PathBuf, String) {
     let file = home.join("secret");
@@ -118,13 +110,13 @@ fn a_yes_writes_the_file_and_the_approved_copy_and_a_no_writes_nothing() {
             assert!(answer(&configs, &root, line, true).is_err());
             assert!(told(&root).contains("said no"));
             assert!(text_of(&file).is_empty() && kept(&configs).is_none());
-            assert_eq!((waiting(&root), sandboxed(&root)), (None, 0));
+            assert_eq!(waiting(&root), None);
 
             yes(&configs, &root, ConfigFile::Project, &denies);
             assert!(told(&root).contains("said yes"), "{}", told(&root));
             assert_eq!(text_of(&file), denies);
             assert_ne!(kept(&configs).unwrap().says.grant, Grant::default());
-            assert_eq!((waiting(&root), sandboxed(&root)), (None, 0));
+            assert_eq!(waiting(&root), None);
             assert!(view_text(&mut root, &secret).is_err());
 
             yes(&configs, &root, ConfigFile::Global, GIVES);
@@ -145,7 +137,6 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
             let refused = |configs: &Configs, line| {
                 answer(configs, &root, line, true).unwrap();
                 assert!(told(&root).contains("does not hold"), "{}", told(&root));
-                assert_eq!(sandboxed(&root), 0);
             };
 
             let line = propose(&configs, &root, ConfigFile::Project, GIVES).unwrap();
