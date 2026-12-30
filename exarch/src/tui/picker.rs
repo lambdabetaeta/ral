@@ -305,12 +305,7 @@ impl Picker {
             KeyCode::Tab => self.focus = self.cycle(true),
             KeyCode::BackTab => self.focus = self.cycle(false),
             // Typing always filters, whatever has focus.
-            KeyCode::Char(c) => {
-                self.focus = Focus::Search;
-                self.query.push(c);
-                self.selected = 0;
-                self.refilter();
-            }
+            KeyCode::Char(c) => self.type_in(c.encode_utf8(&mut [0; 4])),
             KeyCode::Backspace => {
                 self.focus = Focus::Search;
                 self.query.pop();
@@ -322,6 +317,14 @@ impl Picker {
             _ => {}
         }
         None
+    }
+
+    /// Lengthen the filter by `text`.
+    pub fn type_in(&mut self, text: &str) {
+        self.focus = Focus::Search;
+        self.query.extend(text.chars().filter(|c| !c.is_control()));
+        self.selected = 0;
+        self.refilter();
     }
 
     fn apply(&self) -> Option<PickByName> {
@@ -573,15 +576,12 @@ impl Picker {
                     &[Span::styled(row.1.clone(), style(CYAN))],
                     width.saturating_sub(label_width + 2),
                 );
-                let label = text::truncate_spans(
-                    &[Span::styled(self.account(row).label.clone(), style(SLATE))],
-                    label_width,
-                );
-                let padding = width
-                    .saturating_sub(model.iter().chain(&label).map(Span::width).sum::<usize>());
+                let label = text::elide_middle(&self.account(row).label, label_width);
+                let label = Span::styled(label, style(SLATE));
+                let used = text::span_run_width(&model) + label.width();
                 let mut spans = model;
-                spans.push(Span::raw(" ".repeat(padding)));
-                spans.extend(label);
+                spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+                spans.push(label);
                 Line::from(spans).style(if i == self.selected {
                     selected
                 } else {

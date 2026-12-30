@@ -1370,22 +1370,38 @@ fn a_change_of_focus_or_draft_ends_a_prompt_drag() {
 
 #[test]
 fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
-    for finish in [KeyCode::Enter, KeyCode::Esc] {
+    let finishes = [KeyEvent::from(KeyCode::Enter), STOPS[0], STOPS[1]];
+    for (vi, finish) in [true, false]
+        .into_iter()
+        .flat_map(|vi| finishes.map(|f| (vi, f)))
+    {
         let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
-        app.prompt_state = prompt(true);
-        app.prompt_state.set_prompt("searchable draft");
-        // Normal mode, without the application's own Escape.
-        app.prompt_state.edit_input(KeyCode::Esc.into());
-        for ch in "/draft".chars() {
-            press(&mut app, KeyCode::Char(ch));
+        app.prompt_state = prompt(vi);
+        app.prompt_state.set_prompt("searchable Draft");
+        if vi {
+            // Normal mode, without the application's own Escape.
+            app.prompt_state.edit_input(KeyCode::Esc.into());
+            assert!(!app.takes_text());
+            press(&mut app, KeyCode::Char('/'));
+            assert_eq!(ctrl(&mut app, 'g'), None);
+        } else {
+            ctrl(&mut app, 's');
         }
-        assert_eq!(ctrl(&mut app, 'g'), None);
-        assert!(app.prompt_state.editor_is_searching());
-        assert_eq!(press(&mut app, finish), None);
+        assert!(app.takes_text() && app.prompt_state.editor_is_searching());
+        app.key(
+            KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT),
+            &ctx(),
+        );
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(
+            app.prompt_state.search_status().as_deref(),
+            Some("search [Dr]")
+        );
+        assert_eq!(app.key(finish, &ctx()), None);
         assert!(!app.prompt_state.editor_is_searching());
         assert!(!exchange.is_cancelled());
-        assert_eq!(app.prompt_state.prompt_text(), "searchable draft");
+        assert_eq!(app.prompt_state.prompt_text(), "searchable Draft");
     }
 }
 

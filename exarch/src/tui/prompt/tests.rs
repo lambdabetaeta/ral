@@ -111,6 +111,10 @@ fn recall_cannot_overwrite_an_edited_draft() {
     key(&mut prompt, KeyCode::End, KeyModifiers::CONTROL);
     assert!(!prompt.history_next());
     assert_eq!(prompt.prompt_text(), "two!");
+    // Nothing is written in an empty one.
+    prompt.set_prompt("");
+    assert!(prompt.takes_recall() && prompt.history_prev());
+    assert_eq!(prompt.prompt_text(), "one");
     for draft in ["draft", "\n", "\n\n"] {
         prompt.adopt_draft(draft);
         key(&mut prompt, KeyCode::Home, KeyModifiers::CONTROL);

@@ -54,6 +54,10 @@ pub(super) fn input(
             }
             None => true,
         },
-        Input::Save | Input::Paste(_) => true,
+        Input::Paste(text) => {
+            picker.type_in(text.trim());
+            true
+        }
+        Input::Save => true,
     }
 }

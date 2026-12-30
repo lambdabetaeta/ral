@@ -263,7 +263,13 @@ fn change_accounts(
             if let Ok(provider_source) = ctx.provider_source
                 && app.overlay_gen == opened
             {
-                open(app, provider_source, ctx.account_store);
+                // It would take the keys of a prompt that is being typed.
+                if app.prompt_state.prompt_text().is_empty() {
+                    open(app, provider_source, ctx.account_store);
+                } else {
+                    let ready = "the accounts are read: give the command again to change them";
+                    app.push_note(app.tabs.focused(), ready);
+                }
             }
         }));
     });

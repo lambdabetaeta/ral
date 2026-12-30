@@ -95,13 +95,17 @@ impl PromptState {
         (self.history.record(&draft)).map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
     }
 
-    /// Whether Up may take the queued prompts back for revision: not over a draft
-    /// or a history browse, so it never discards typed text.
+    /// Whether typed text lands in a field: the draft or what a search looks for.
+    pub(super) fn takes_text(&self) -> bool {
+        self.is_searching() || self.editor.is_searching() || self.editor.is_insert_mode()
+    }
+
+    /// Whether Up may take the queued prompts back for revision: not over a draft,
+    /// so it never discards typed text.
     pub(super) fn takes_recall(&self) -> bool {
         !(self.is_searching()
             || self.editor.is_searching()
             || !self.editor.is_insert_mode()
-            || self.history.is_browsing()
             || !(self.editor.is_empty() && self.pictures.is_empty())
             || self.preparing)
     }
@@ -234,9 +238,10 @@ impl PromptState {
     }
 
     pub(super) fn search_status(&self) -> Option<String> {
-        self.search
-            .as_ref()
+        let native = |query: String| format!("search [{}]", search::display(&query, 60));
+        (self.search.as_ref())
             .map(|search| search.status(self.history.entries()))
+            .or_else(|| self.editor.search_query().map(native))
     }
 
     /// A presentation-only summary; submission always uses the actual editor text.
@@ -256,11 +261,15 @@ impl PromptState {
     /// the editor's native Vi search or Ctrl-R history search — or let Ctrl-R
     /// open the latter.
     pub(super) fn search_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
         if self.editor.is_searching() {
-            self.edit_input(key);
+            if key.code == KeyCode::Esc || ctrl('c') {
+                self.editor.stop_search();
+            } else {
+                self.edit_input(key);
+            }
             return true;
         }
-        let ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
         let plain = |code| key.code == code && key.modifiers == KeyModifiers::NONE;
         let Some(search) = &mut self.search else {
             if !ctrl('r') || !self.editor.is_insert_mode() {
@@ -354,15 +363,15 @@ impl PromptState {
         self.editor.contains_position(column, row)
     }
 
-    /// Browse is possible only from Insert mode, outside any search, on a
-    /// draft still reading what browsing last showed, without pictures.
+    /// Browse is possible only from Insert mode, outside any search, on an empty
+    /// draft or one still reading what browsing last showed, without pictures.
     fn browsable(&self) -> bool {
         !self.is_searching()
             && !self.editor.is_searching()
             && self.editor.is_insert_mode()
             && self.pictures.is_empty()
             && !self.preparing
-            && self.history.shows(&self.editor.text())
+            && (self.editor.is_empty() || self.history.shows(&self.editor.text()))
     }
 
     /// Recall the previous entry from the very start of the draft; false,

@@ -52,7 +52,7 @@ impl Search {
     }
 }
 
-fn display(text: &str, max: usize) -> String {
+pub(super) fn display(text: &str, max: usize) -> String {
     let normalized: String = text
         .chars()
         .map(|c| match c {

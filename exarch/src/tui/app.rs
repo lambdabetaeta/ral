@@ -208,6 +208,17 @@ pub(super) enum Overlay {
     Proposal(ProposalOverlay),
 }
 
+impl Overlay {
+    /// Whether typed text lands in a field of it; else each key is a command.
+    fn takes_text(&self) -> bool {
+        match self {
+            Self::Picker(..) => true,
+            Self::Providers(p) => p.typing(),
+            Self::Login(_) | Self::Rewind(_) | Self::Runs(_) | Self::Proposal(_) => false,
+        }
+    }
+}
+
 /// Who a left press hands the gesture to, until release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PressTarget {
@@ -887,8 +898,15 @@ impl App {
     /// Whether a key now would reach a text field, so a burst of them may be
     /// a paste: never past a matrix cursor, a watch-only tab or a chord prefix.
     pub(super) fn takes_text(&self) -> bool {
-        self.overlay.is_some()
-            || (self.is_steerable() && !self.matrix_navigating() && self.prefix.is_none())
+        self.overlay.as_ref().map_or_else(
+            || {
+                self.is_steerable()
+                    && !self.matrix_navigating()
+                    && self.prefix.is_none()
+                    && self.prompt_state.takes_text()
+            },
+            Overlay::takes_text,
+        )
     }
 
     fn cancel_mouse(&mut self) {
@@ -925,7 +943,9 @@ impl App {
     /// A left press chooses the owner until release, independent of geometry.
     pub fn mouse(&mut self, me: MouseEvent) {
         self.reconcile_input_focus();
-        self.prefix = None;
+        if me.kind != MouseEventKind::Moved {
+            self.prefix = None;
+        }
         if !self.gesture.drawn_for(self.tabs.focused()) {
             self.cancel_mouse();
             return;

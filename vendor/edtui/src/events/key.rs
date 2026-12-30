@@ -88,7 +88,7 @@ impl KeyEventHandler {
             && (key.modifiers == input::Modifiers::NONE || key.modifiers == input::Modifiers::SHIFT);
         if (mode == EditorMode::Insert
             && (plain_char || (matches!(key.key, input::KeyCode::Tab) && key.modifiers == input::Modifiers::NONE)))
-            || (mode == EditorMode::Search && plain_char && key.modifiers == input::Modifiers::NONE)
+            || (mode == EditorMode::Search && plain_char)
         {
             return None;
         }
@@ -1173,9 +1173,12 @@ impl KeyEventHandler {
         }
 
         // Always add characters to search in search mode
+        // LOCAL PATCH: capitals too.
         if mode == EditorMode::Search {
             if let input::KeyCode::Char(c) = key_input.key {
-                if key_input.modifiers == input::Modifiers::NONE {
+                if key_input.modifiers == input::Modifiers::NONE
+                    || key_input.modifiers == input::Modifiers::SHIFT
+                {
                     AppendCharToSearch(c).execute(state);
                     return;
                 }

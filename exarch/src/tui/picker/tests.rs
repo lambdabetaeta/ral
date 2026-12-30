@@ -173,3 +173,11 @@ fn a_picker_asks_for_the_accounts_and_for_the_endpoints_of_the_highlighted_model
     assert_eq!(p.question(), Some(AccountQuestion::Models));
     assert_eq!(p.question(), None);
 }
+
+#[test]
+fn a_pasted_name_lengthens_the_query() {
+    let mut picker = loaded_picker();
+    let _ = picker.key(KeyCode::Char('m'));
+    picker.type_in("in\ni");
+    assert_eq!(picker.query, "mini");
+}

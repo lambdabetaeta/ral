@@ -37,6 +37,7 @@ the same marker. Upstream README image links refer to omitted resources.
   Pending key resolution stays in the native parser. Hosts can inspect pending
   state or clear it for an external replacement. Undo/redo dispatch is not itself
   captured as an edit.
+- `events/key.rs`: a search takes capitals.
 - `actions/delete.rs`: native `r` consumes a pending character argument, like
   find/change operators; `ru` is a replacement, not an undo command.
 

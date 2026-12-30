@@ -225,6 +225,10 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     // synchronized mode.
     execute!(io::stdout(), BeginSynchronizedUpdate)?;
     let drawn = term.draw(|f| {
+        // Resized since it was laid out: the resize brings the next frame.
+        if f.area() != area {
+            return;
+        }
         f.render_widget(Paragraph::new(lines.as_slice()), s.text);
         if let Some(reg) = s.register {
             f.render_widget(Paragraph::new(register_lines), reg);

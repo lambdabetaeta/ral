@@ -67,10 +67,6 @@ impl History {
         Ok(())
     }
 
-    pub(super) fn is_browsing(&self) -> bool {
-        self.browse.is_some()
-    }
-
     pub(super) fn stop_browsing(&mut self) {
         self.browse = None;
     }
@@ -179,10 +175,10 @@ mod tests {
         assert_eq!(h.older(), None, "the oldest stays put");
         assert_eq!(h.newer().as_deref(), Some("two"));
         assert_eq!(h.newer().as_deref(), Some(""));
-        assert!(!h.is_browsing());
+        assert!(h.browse.is_none());
         h.older();
         h.record("two").unwrap();
-        assert!(!h.is_browsing(), "recording ends the browse");
+        assert!(h.browse.is_none(), "recording ends the browse");
         assert_eq!(History::default().older(), None);
     }
 

@@ -267,6 +267,14 @@ impl ProvidersOverlay {
         }
     }
 
+    pub(super) fn typing(&self) -> bool {
+        match &self.mode {
+            Mode::Key { .. } => true,
+            Mode::Form(form) => form.focus != PROTOCOL,
+            Mode::List | Mode::Confirm { .. } => false,
+        }
+    }
+
     fn paste(&mut self, text: &str) {
         if let Some(field) = self.editing() {
             field.paste(text);
@@ -390,7 +398,14 @@ impl ProvidersOverlay {
 impl ProvidersOverlay {
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
         let width = overlay::body_width(BODY_W, frame);
-        let lines = self.body_lines(usize::from(width));
+        let mut lines = self.body_lines(usize::from(width));
+        // Where not all fits the table scrolls, for what is asked or typed stands under it.
+        let rows = self.entries.len() + 2;
+        let over = lines.len().saturating_sub(overlay::body_height(frame));
+        let shown = rows.saturating_sub(over).max(1);
+        let first = (self.cursor + 1).saturating_sub(shown);
+        lines.drain(1 + first + shown..=rows);
+        lines.drain(1..=first);
         let hint = match &self.mode {
             Mode::List => {
                 " ↑↓ move · k key · x clear · a add endpoint · d remove · l sign in · esc close "
@@ -685,6 +700,8 @@ mod tests {
     use crate::provider::keychain::Keychain;
     use crate::tui::app::tests::{app_for_host, ctx};
     use crate::tui::commands::route_submit;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
     #[test]
@@ -709,9 +726,17 @@ mod tests {
             let Some(Overlay::Providers(o)) = &mut app.overlay else {
                 panic!("it opened")
             };
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            for cursor in 0..o.entries.len() + 2 {
+                (o.cursor, o.mode) = (cursor, Mode::Form(Form::new()));
+                terminal.draw(|f| o.render(f, f.area())).unwrap();
+                let shown = terminal.backend().to_string();
+                assert!(shown.matches('▸').count() == 2 && shown.contains("protocol"));
+            }
             let then = Action::Change(Change::Remove("local".into()));
             let ask = String::new();
             o.mode = Mode::Confirm { ask, then };
+            assert!(!app.takes_text());
             let press = |app: &mut App, code| {
                 app.key(KeyEvent::new(code, KeyModifiers::NONE), &ctx);
             };

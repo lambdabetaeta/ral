@@ -213,6 +213,19 @@ impl PromptEditor {
         self.state.mode == EditorMode::Search
     }
 
+    /// What the live search looks for.
+    pub(super) fn search_query(&self) -> Option<String> {
+        self.is_searching().then(|| self.state.search_pattern())
+    }
+
+    pub(super) fn stop_search(&mut self) {
+        self.state.execute(edtui::actions::StopSearch);
+        self.state.mode = match self.edit_mode {
+            EditMode::Emacs => EditorMode::Insert,
+            EditMode::Vi => EditorMode::Normal,
+        };
+    }
+
     /// A left press inside the box moves the cursor there, which anchors the
     /// selection a drag extends.
     pub(super) fn press(&mut self, event: MouseEvent) -> Option<Anchor> {
