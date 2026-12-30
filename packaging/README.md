@@ -7,8 +7,9 @@
 3. Push the matching `v<VERSION>` tag on that commit. **Build Binaries** runs CI
    on the tag and publishes the release only if CI and packaging both pass.
 4. Update both `HomebrewFormula/` formulae to the new tag and the SHA-256 of
-   GitHub's tag archive. Update the versioned Ral manifests in `packaging/winget/`
-   to the new release and the SHA-256 of the published `ral-windows.msi`.
+   GitHub's tag archive. Rename the versioned folder of the Ral manifests in
+   `packaging/winget/` to the new release, and update the manifests to it and to
+   the SHA-256 of the published `ral-windows.msi`.
 
 ## Release legal files
 
