@@ -4835,6 +4835,7 @@ grant [allow: [run: [`dir `system, `dir `cwd bin]], deny: [run: [`name rm]]] {
 
 - A command confined by a grant is lent another terminal in its place (below).
 - What a worker runs is lent nothing.
+- Where a script or a worker lends nothing, no program it runs has a terminal, alone or in a pipeline: `/dev/tty` does not open.
 - What the rc or an event hook runs shares ral's own hold of the terminal, so the modes that `stty` sets in the rc last.
 
 **Stages written in ral.** A stage written in ral runs on a thread of ral's own process, so it cannot read the terminal while the pipeline's process group owns it: that would raise `SIGTTIN` against the whole shell. When the group holds the terminal, a stage with no upstream pipe gets the terminal as standard input, so that a program started inside the stage reads it as a member of the group; where the group does not hold it, such a stage reads end of file in the terminal's place. An external stage that reads the terminal (`cat | grep x`) is in the group and is unaffected.

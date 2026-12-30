@@ -36,8 +36,9 @@ pub(crate) unsafe fn fork() -> io::Result<Forked> {
 pub(in crate::process) fn resume_stopped(pid: Pid) {
     let raw = pid.as_raw_pid();
     let resume = |target| send(target, Signal::new(libc::SIGCONT));
-    // `pid` is unreaped, so neither it nor its group's number is recycled;
-    // only a positive foreign pgid is negated.
+    // `pid` is unreaped, so neither it nor its group's number is recycled: but
+    // for one nobody watches, which a thread may reap now, and then a stranger
+    // hears a harmless SIGCONT. Only a positive foreign pgid is negated.
     // SAFETY: both only ask.
     let (pgid, own) = unsafe { (libc::getpgid(raw), libc::getpgrp()) };
     if pgid > 0 && pgid != own {

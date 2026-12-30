@@ -295,8 +295,8 @@ impl Step {
 #[derive(Clone, Debug)]
 pub(crate) enum StageTerminal {
     Shared,
-    /// Every program gives it up: unlent, it would be stopped at its first
-    /// read, resumed, and read again for ever.
+    /// Every program gives it up. With it, one could take the foreground
+    /// unlent, or be stopped and resumed at each read for ever.
     #[cfg(unix)]
     Withheld(Arc<crate::io::terminal::ControllingTerminal>),
     /// The last stage's alone, and only where every stage is confined: a program
