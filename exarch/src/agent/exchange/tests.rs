@@ -452,7 +452,7 @@ fn what_came_since_a_count_is_counted_and_what_a_fold_took_is_not() {
 
     session.body.log.gist(&[(1, 2, "answered")]).unwrap();
     assert_eq!(used(&session), grown, "a gist that waits");
-    session.body.log.fold(None).unwrap();
+    session.body.log.fold(0, None).unwrap();
     let folded = used(&session);
     assert!((29_000..31_000).contains(&folded), "{folded}");
 

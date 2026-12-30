@@ -473,10 +473,11 @@ older gist is covered whole or left alone; its own stretch again replaces its
 words. A text has at most 2,000 bytes; aim at 1,000. Write it as #'…'#: between
 double quotes, a !{…} out of an old result would run.
 
-A gist waits: it is recorded at once and can be opened at once, but your context
-goes on showing what it covers, until the context must be sent anew anyway or
-nears the model's window. The answer says how many gists were taken and what
-they make of your context.
+A gist is recorded at once and can be opened at once. Your context shows it, and
+hides what it covers, as soon as that at least halves what stands there and
+behind it: at once for a long call just made, else when enough is gisted or the
+context must be sent anew anyway. Until then it waits. The answer says how many
+gists were taken and what they make of your context.
 
 Refused, each fault named with its cure: a stretch that cuts a gist, one that
 would open into more than 20 things, one listed twice, a turn that is not there,

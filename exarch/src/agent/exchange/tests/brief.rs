@@ -160,7 +160,7 @@ fn a_fold_that_leaves_it_does_not_repeat_it() {
     brief(&session, "shared");
     answered(&mut session, "one");
     session.body.log.gist(&[(1, 2, "old")]).unwrap();
-    session.body.log.fold(None).unwrap();
+    session.body.log.fold(0, None).unwrap();
     answered(&mut session, "two");
     assert_eq!(told(&session), ["shared"]);
 }

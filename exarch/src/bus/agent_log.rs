@@ -354,16 +354,17 @@ impl AgentLog {
         Ok(())
     }
 
-    /// Show every waiting gist, first putting `copied` lines, if any, over the
-    /// turns they stand for, on one line.
+    /// Show the gists that wait from turn `from` on, first putting `copied`
+    /// lines, if any, over the turns they stand for, on one line.
     ///
     /// # Errors
     /// The writer failed.
     pub(crate) fn fold(
         &mut self,
+        from: u64,
         copied: Option<NonEmpty<RecordedGist>>,
     ) -> Result<(), Unavailable> {
-        let folded = Authored::from(LocalTranscript::Folded);
+        let folded = Authored::from(LocalTranscript::Folded { from });
         let rows = match copied {
             Some(gists) => {
                 let all = (gists.iter()).fold(gists.first.span, |all, gist| all.hull(gist.span));

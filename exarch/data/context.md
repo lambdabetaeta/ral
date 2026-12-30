@@ -13,7 +13,7 @@ Every `ral` call ends with `TURN: N`, the id of its turn. A stretch is `$[[from:
 - A gist may open into 20 turns and gists at most. Over a longer stretch, give gists for its parts in the same list, as above; cut where the work turns.
 - An older gist is covered whole or left alone. The same stretch again replaces its words.
 
-**Give gists early and often.** A gist waits: it is recorded at once, but your context goes on showing the turns it covers until the context must be sent anew anyway or nears the model's window; then all waiting gists take their places together. So an early gist costs only its words, and hides nothing that you still need. Do not wait to be told that your context is getting large:
+**Give gists early and often.** A gist is shown, and hides what it covers, as soon as that at least halves what stands there and behind it. For a long call that you have just made this is at once: your next request has the gist and no longer the output. For older turns it is when enough is gisted, or when the context must be sent anew anyway; until then the gist waits. So put into it all that you will still need, and leave whole what you are working on. Do not wait to be told that your context is getting large:
 
 - **When a call fails, begin the very next one with its gist:** what you tried, the error exactly, and what you make of it. Only a failure as short as its gist would be needs none.
 - When a piece of work is finished, begin the next call with its gist. When a failure has been overcome, that gist covers the failed turns too, and says what was wrong.

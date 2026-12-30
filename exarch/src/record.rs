@@ -569,8 +569,10 @@ pub enum Transcript {
     Gisted {
         gists: NonEmpty<RecordedGist>,
     },
-    /// Every gist that waited is shown from now on.
-    Folded,
+    /// From turn `from` on every gist that waited is shown, and all is sent anew.
+    Folded {
+        from: u64,
+    },
     /// `/rewind`: turn `anchor` and every turn after it are withdrawn.
     Rewound {
         anchor: u64,
@@ -970,7 +972,9 @@ pub enum LocalTranscript {
     Gisted {
         gists: NonEmpty<RecordedGist>,
     },
-    Folded,
+    Folded {
+        from: u64,
+    },
     Rewound {
         anchor: u64,
     },
@@ -1086,7 +1090,7 @@ impl From<LocalTranscript> for Transcript {
             LocalTranscript::Looked { path, picture } => Self::Looked { path, picture },
             LocalTranscript::Attached(picture) => Self::Attached(picture),
             LocalTranscript::Gisted { gists } => Self::Gisted { gists },
-            LocalTranscript::Folded => Self::Folded,
+            LocalTranscript::Folded { from } => Self::Folded { from },
             LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },
         }
     }

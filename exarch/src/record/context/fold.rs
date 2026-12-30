@@ -98,14 +98,14 @@ impl Context {
         match protocol {
             Transcript::System { text } => {
                 self.system = text.as_str().into();
-                self.tree.fold(self.last);
+                self.tree.fold(0);
                 self.answered_at = None;
             }
             Transcript::Gisted { .. } => {
                 self.tree = gisted.expect("a checked list has its tree");
             }
-            Transcript::Folded => {
-                self.tree.fold(self.last);
+            Transcript::Folded { from } => {
+                self.tree.fold(*from);
                 self.answered_at = None;
             }
             Transcript::Rewound { .. } | Transcript::Cleared => {

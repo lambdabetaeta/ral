@@ -128,7 +128,7 @@ Six layers, each with a different relationship to staleness:
 ### exarch
 
 - [[internals/session-record|session-record]] — One writer judges and appends sealed run-log lines, then projects ordered slices for their participating agents.
-- [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.
+- [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold reaches it, and requests are rendered from what the folds have shown.
 - [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread is offered items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
 - [[internals/resume|resume]] — Resume validates without mutation, reconciles surviving decisions, and restores open lives without replaying work.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
@@ -325,7 +325,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/every-setting-is-explained-to-the-agent|every-setting-is-explained-to-the-agent]] — Whatever can be set or done stands in a text an agent can open: `explain`, or a built-in skill.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/gists-nest-or-are-disjoint|gists-nest-or-are-disjoint]] — Any two gists' stretches are nested or disjoint, and a gist opens into 1 to 20 turns and gists.
-- [[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]] — Between two folds each request is the one before it with something more at the end, unless a rewind or a clear took from it.
+- [[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]] — A fold has a place: each request is the one before it up to there. Between two folds it only grows, unless a rewind or a clear took from it.
 - [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No gist and no read may include the turn currently being written.
 - [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — A model attempt, shell dispatch, durable acknowledgement or released result waits for its deciding line to be certified.
 - [[invariants/one-lock-surrounds-the-run|one-lock-surrounds-the-run]] — One mutex holds the run's log and volatile state, only its guard reaches them, and a panic under it ends the run.

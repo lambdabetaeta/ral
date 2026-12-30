@@ -443,7 +443,7 @@ impl Decision {
                 // The prompt folds by itself; the row says so to readers.
                 .chain([
                     (*owner, system_row(system)),
-                    (*owner, Transcript::Folded.into()),
+                    (*owner, Transcript::Folded { from: 0 }.into()),
                 ])
                 .collect(),
             Self::Fire {

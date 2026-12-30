@@ -19,7 +19,7 @@
 {"sum":"4ba4f6bfd99a9f8e","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"tool_dispatched":{"id":"call"}}}}]}}}}
 {"sum":"afa0d68b6436be94","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"tool_result":{"id":"call","content":"result"}}}}]}}}}
 {"sum":"c3bf4092df991fa3","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"gisted":{"gists":[{"span":{"from":1,"to":18446744073709551615},"text":"gist","by":"agent"}]}}}}]}}}}
-{"sum":"2ca4cf8919e47e39","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":"folded"}}]}}}}
+{"sum":"188f0e531f0e0073","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"folded":{"from":0}}}}]}}}}
 {"sum":"03c0a48d9faf9d71","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"notice":{"text":"n"}}}}]}}}}
 {"sum":"c7be38d2387e33ca","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"briefed":{"text":"b"}}}}]}}}}
 {"sum":"21bfad6e3153325e","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"looked":{"path":"p","picture":{"format":"png","width":32,"height":32,"data":"AA=="}}}}}]}}}}

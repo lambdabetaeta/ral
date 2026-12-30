@@ -218,7 +218,7 @@ fn a_fold_sends_no_older_thought_and_a_waiting_gist_keeps_them_all() {
     say(&mut root, "two");
     root.body.log.gist(&[(1, 2, "one was said")]).unwrap();
     say(&mut root, "three");
-    root.body.log.fold(None).unwrap();
+    root.body.log.fold(0, None).unwrap();
     say(&mut root, "four");
     say(&mut root, "five");
     root.body.log.rewind(9).unwrap();
@@ -241,6 +241,31 @@ fn a_fold_sends_no_older_thought_and_a_waiting_gist_keeps_them_all() {
         offered[5] - 1,
         "the search tool went: {offered:?}"
     );
+}
+
+#[test]
+fn a_gist_of_the_long_call_just_made_keeps_the_thoughts_and_the_beginning_before_it() {
+    let long = format!("echo '{}'", "x".repeat(8_000)).leak();
+    let server = claude([
+        &[Think, Call("echo one")],
+        Box::leak(Box::new([Think, Call(long)])),
+        &[
+            Think,
+            Call("exarch-context `gist $[[[from: 3, to: 3, text: 'long']]]"),
+        ],
+        &[Think, Call("echo four")],
+        &[Think, Say("done")],
+    ]);
+    let mut root = testkit::trunk(false);
+    set_provider(
+        &mut root,
+        server.provider(Billing::Metered(Prices::Catalog)),
+    );
+    say(&mut root, "work");
+    let requests = server.finish();
+    assert_eq!(thoughts(&requests), [0, 1, 2, 1, 2]);
+    let [second, fourth] = [1, 3].map(|i| checked(&requests[i]).expect("accepted").0.0);
+    assert!(fourth.starts_with(&second), "{}", requests[3]["messages"]);
 }
 
 #[test]

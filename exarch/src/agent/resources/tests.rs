@@ -156,14 +156,13 @@ fn the_context_row_holds_the_judgments_own_figures() {
         window: 200_000,
         used: 12_345,
         bytes: 4_096,
-        folded: None,
-        turn: 1,
+        after_fold: 12_345,
         tools: true,
     };
     let rows = pressure_rows(reading);
     let tokens = row(&rows, "context.tokens");
     assert_eq!(tokens.current, 12_345);
-    assert_eq!(tokens.cap, Some(160_000));
+    assert_eq!(tokens.cap, Some(100_000));
     assert_eq!(tokens.policy, Policy::Fold);
     assert!(tokens.note.as_deref().is_some_and(|n| n.contains("200000")));
     let bytes = row(&rows, "log.bytes");

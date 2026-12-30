@@ -100,7 +100,7 @@ fn a_resume_sends_a_gist_with_the_same_times() {
     let mut agent = resume::started(&dir, "resume-gist");
     close_exchange(&mut agent, "one", "two");
     agent.body.log.gist(&[(1, 2, "mine")]).unwrap();
-    agent.body.log.fold(None).unwrap();
+    agent.body.log.fold(0, None).unwrap();
     let before = agent.rendered_messages();
     assert!(
         serde_json::to_string(&before)

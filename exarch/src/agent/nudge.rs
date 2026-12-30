@@ -318,8 +318,8 @@ fn wanted(Nudge { forced, first }: Nudge, reading: Reading) -> String {
         );
     } else {
         text.push_str(
-            ": give gists for the older turns, `` exarch-context `gist [[from: …, to: …, text: \
-             #'…'#], …] ``.",
+            ": give gists for what is finished, `` exarch-context `gist $[[[from: …, to: …, text: \
+             #'…'#], …]] ``. If nothing is finished, go on with your work.",
         );
     }
     if forced {
@@ -378,12 +378,12 @@ fn table(outline: &Outline, target: u64) -> String {
 
 const GIST_RULES: &str = "For example:
 
-    exarch-context `gist [
+    exarch-context `gist $[[
       [from: 91, to: 230, text: #'…'#],
       [from: 91, to: 107, text: #'…'#],
       [from: 108, to: 125, text: #'…'#],
       …
-    ]
+    ]]
 
 - A gist covers one unbroken stretch about one theme; a theme that returns gets another, \
 \"continues 91–230\".

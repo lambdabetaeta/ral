@@ -18,7 +18,7 @@ impl Context {
     /// that would take nothing, or a lone gist, or not make the request to
     /// `reader` smaller than it is, and than the fold alone would.
     pub(crate) fn copied(&self, keep: usize, reader: &Reader) -> Option<NonEmpty<RecordedGist>> {
-        let shown: Vec<_> = self.tree.shown_at(self.last).collect();
+        let shown: Vec<_> = self.tree.outermost().collect();
         let weights = shown.iter().map(|&node| self.folded_bytes(node, reader));
         let weights: Vec<usize> = weights.collect();
         let keep = keep.min(weights.iter().sum::<usize>() / 2);
@@ -34,8 +34,7 @@ impl Context {
         }
         let list = self.tree.grouped(taken, 1);
         let RecordedGist { span, text, by } = list.last()?;
-        // It opens into no more than `WIDEST`, so it weighs no more than this.
-        let copy = message_bytes(&[self.framed(*span, *by, WIDEST, text)]);
+        let copy = message_bytes(&[self.framed(*span, *by, text)]);
         let folded = self.bytes_folded(reader);
         let left = folded - weights[..=through].iter().sum::<usize>() + copy;
         let saves = left < folded.min(self.bytes_now(reader));

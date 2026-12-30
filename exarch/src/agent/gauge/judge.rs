@@ -14,10 +14,11 @@ pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
 /// The most requests of an agent asked at rest: read from the cache, so many
 /// cost no more than losing it would.
 pub(crate) const REQUESTS_AT_REST: u8 = 10;
-/// Turns between reminders, so one is seen and does not nag.
-const REMIND_EVERY: u64 = 5;
 /// Forced nudges before copying begins; the model may miss one.
 const MAX_FORCED_NUDGES: u8 = 2;
+/// Past so many tokens a context is long in any window: to read it at every
+/// request costs more than to write gists.
+const LONG: u64 = 200_000;
 
 /// The figures a judgment reads, in tokens unless said otherwise.
 #[derive(Clone, Copy, Debug)]
@@ -26,10 +27,8 @@ pub(crate) struct Reading {
     pub used: u64,
     /// The bytes of the request that would be sent now.
     pub bytes: usize,
-    /// Tokens left after folding pending gists; `None` if there are none.
-    pub folded: Option<u64>,
-    /// The newest turn.
-    pub turn: u64,
+    /// Tokens left once any waiting gists are shown.
+    pub after_fold: u64,
     /// Whether the agent holds a tool to give gists with.
     pub tools: bool,
 }
@@ -39,42 +38,32 @@ impl Reading {
         window.filter(|&w| w > 0).unwrap_or(UNKNOWN_WINDOW)
     }
 
-    /// A fifth of the window, so that the next fold is long off.
+    /// So low that the next nudge is long off.
     pub(crate) fn target(&self) -> u64 {
-        self.window / 5
+        (self.window / 5).min(LONG / 4)
     }
 
-    /// Four fifths: room to write gists while a fold can still wait.
+    /// Where a context is long.
     pub(crate) fn mark(&self) -> u64 {
-        self.window / 5 * 4
+        (self.window / 2).min(LONG)
     }
 
     /// Leave at least a twentieth of the window or [`FORCED_ROOM`],
-    /// but never force compaction before the mark.
+    /// but never force compaction before four fifths.
     pub(crate) fn forced_at(&self) -> u64 {
         let room = (self.window / 20).max(FORCED_ROOM);
-        self.window.saturating_sub(room).max(self.mark())
+        self.window.saturating_sub(room).max(self.window / 5 * 4)
     }
 
-    /// Three tenths: a context under it is short enough.
-    fn enough(&self) -> u64 {
-        self.window / 10 * 3
-    }
-
-    /// Tokens after showing any pending gists.
-    pub(crate) fn after_fold(&self) -> u64 {
-        self.folded.unwrap_or(self.used)
-    }
-
-    /// Whether to ask an agent at rest for gists: its next request would not be
-    /// short enough.
+    /// Whether to ask an agent at rest for gists: its next request would be half
+    /// as long again as the target.
     pub(crate) fn worth_asking(&self) -> bool {
-        self.after_fold() >= self.enough()
+        self.after_fold >= self.target() / 2 * 3
     }
 
     /// Whether the gists bring the context down to the target.
     pub(crate) fn suffices(&self) -> bool {
-        self.after_fold() <= self.target()
+        self.after_fold <= self.target()
     }
 
     pub(crate) fn past_forced_threshold(&self) -> bool {
@@ -85,7 +74,7 @@ impl Reading {
 /// Nudges issued since crossing the mark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NudgeHistory {
-    /// The turn of the last nudge.
+    /// What [`Reading::after_fold`] was at the last nudge.
     last: Option<u64>,
     forced_nudges: u8,
 }
@@ -93,8 +82,6 @@ pub(crate) struct NudgeHistory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContextAction {
     Rest,
-    /// Show the waiting gists.
-    Fold,
     Nudge(Nudge),
     /// Copy lines over old turns.
     Copy,
@@ -107,44 +94,29 @@ pub(crate) struct Nudge {
     pub first: bool,
 }
 
-/// Choose a step and update nudge history. If `lost`, the cache must be rebuilt.
-pub(crate) fn judge(
-    reading: Reading,
-    lost: bool,
-    history: NudgeHistory,
-) -> (ContextAction, NudgeHistory) {
-    let Reading {
-        window,
-        used,
-        folded,
-        turn,
-        tools,
-        ..
-    } = reading;
-    if lost && folded.is_some() {
-        return (ContextAction::Fold, history);
-    }
-    if used <= reading.mark() {
+/// Choose a step and update nudge history.
+pub(crate) fn judge(reading: Reading, history: NudgeHistory) -> (ContextAction, NudgeHistory) {
+    let forced = reading.past_forced_threshold();
+    let left = reading.after_fold;
+    if left <= reading.mark() && !forced {
         return (ContextAction::Rest, NudgeHistory::default());
     }
-    let forced = reading.past_forced_threshold();
-    let enough = if forced { window / 2 } else { reading.enough() };
-    if folded.is_some_and(|left| left < enough) {
-        return (ContextAction::Fold, history);
-    }
-    let due = tools
+    // A fold since then lowers the count.
+    let last = history.last.map(|last| last.min(left));
+    let due = reading.tools
         && if forced {
             history.forced_nudges < MAX_FORCED_NUDGES
         } else {
-            history.last.is_none_or(|last| turn >= last + REMIND_EVERY)
+            // Rarer the longer it is in vain, and never while nothing is added.
+            last.is_none_or(|last| left >= last + last / 10)
         };
     if due {
         let nudge = Nudge {
             forced,
-            first: history.last.is_none(),
+            first: last.is_none(),
         };
         let history = NudgeHistory {
-            last: Some(turn),
+            last: Some(left),
             forced_nudges: history.forced_nudges + u8::from(forced),
         };
         (ContextAction::Nudge(nudge), history)
@@ -155,7 +127,7 @@ pub(crate) fn judge(
             } else {
                 ContextAction::Rest
             },
-            history,
+            NudgeHistory { last, ..history },
         )
     }
 }

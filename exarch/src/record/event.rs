@@ -186,7 +186,7 @@ impl Event {
             | Transcript::ToolResult(_)
             | Transcript::Looked { .. }
             | Transcript::Gisted { .. }
-            | Transcript::Folded => return None,
+            | Transcript::Folded { .. } => return None,
         })
     }
 

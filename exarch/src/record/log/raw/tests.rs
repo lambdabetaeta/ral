@@ -232,7 +232,7 @@ fn local_rows() -> Vec<LocalRow> {
                 content: "result".into(),
             }),
             LocalTranscript::Gisted { gists },
-            LocalTranscript::Folded,
+            LocalTranscript::Folded { from: 0 },
             LocalTranscript::Notice { text: "n".into() },
             LocalTranscript::Briefed { text: "b".into() },
             LocalTranscript::Looked {

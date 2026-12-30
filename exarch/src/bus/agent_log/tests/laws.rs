@@ -1,6 +1,7 @@
 //! The laws of the context, over random runs of the log: between two folds a
 //! request is the one before it and something more, unless a rewind or a clear
-//! came between; and the context folded from the file is the live one.
+//! came between, and a fold leaves all before its place; and the context folded
+//! from the file is the live one.
 
 use super::*;
 use crate::picture::{Picture, tests::SEEN};
@@ -11,8 +12,8 @@ struct Run {
     log: AgentLog,
     /// Their logs share the file, so they stay.
     ancestors: Vec<AgentLog>,
-    /// The newest turn at the last fold, which a gist must come after.
-    folded: Option<u64>,
+    /// The folds made where `halving` said.
+    halved: usize,
     rng: fastrand::Rng,
 }
 
@@ -55,7 +56,7 @@ impl Run {
         Self {
             log: fresh_root(),
             ancestors: Vec::new(),
-            folded: None,
+            halved: 0,
             rng: fastrand::Rng::with_seed(seed),
         }
     }
@@ -70,7 +71,9 @@ impl Run {
 
     /// Take the conversation one step on: a prompt, a reply, a call or its end.
     fn talk(&mut self, step: usize) {
-        let text = format!("step {step}");
+        // Long enough now and then that a gist over it halves what stands.
+        let long = "x".repeat(if self.rng.u8(..8) == 0 { 2_000 } else { 0 });
+        let text = format!("step {step} {long}");
         if let Some(id) = self.pending() {
             let result = ToolResult { id, content: text };
             if self.rng.u8(..3) == 0 {
@@ -122,8 +125,7 @@ impl Run {
     /// Gist a short run of shown nodes, over all of them that are closed.
     fn gist(&mut self) {
         let context = self.log.context();
-        let newest = context.current_turn();
-        if context.any_waiting() || newest <= self.folded {
+        if context.any_waiting() {
             return;
         }
         let writing = context.unclosed_turn();
@@ -151,8 +153,7 @@ impl Run {
             .then(|| context.copied(self.rng.usize(..2_000), &models[copier]))
             .flatten();
         let copies = copied.is_some();
-        self.folded = context.current_turn();
-        self.log.fold(copied).unwrap();
+        self.log.fold(0, copied).unwrap();
         let sent = models.each_ref().map(|to| self.log.context().bytes_now(to));
         if copies {
             assert!(sent[copier] < now[copier].min(foreseen[copier]));
@@ -161,14 +162,41 @@ impl Run {
         }
     }
 
-    fn step(&mut self, step: usize) -> Sent {
+    /// Fold where `halving` says, as an agent does before a request: every
+    /// message before that place stays as it was, for every reader.
+    fn halve(&mut self, readers: &[Reader]) -> Sent {
+        let context = self.log.context();
+        let asking = &readers[self.rng.usize(..readers.len())];
+        let Some(from) = context
+            .is_awaiting_assistant()
+            .then(|| context.halving(asking))
+            .flatten()
+        else {
+            return Sent::Appends;
+        };
+        let before = requests(&self.log, readers);
+        self.log.fold(from, None).unwrap();
+        self.halved += 1;
+        let rows = self.log.context().rows();
+        let gist = rows.iter().find(|row| row.span.from() == from);
+        let head = format!("[EXARCH // {}, ", gist.expect("a gist").span.capitalised());
+        for (before, after) in before.iter().zip(requests(&self.log, readers)) {
+            let at = after.iter().position(|message| message.contains(&head));
+            let at = at.expect("the gist is sent");
+            assert_eq!(after[..at], before[..at]);
+        }
+        Sent::Changes
+    }
+
+    fn step(&mut self, step: usize, readers: &[Reader]) -> Sent {
         match self.rng.u8(..24) {
             0..14 => self.talk(step),
             14..18 => self.gist(),
-            18 | 19 => {
+            18 => {
                 self.fold();
                 return Sent::Changes;
             }
+            19 => return self.halve(readers),
             20 => {
                 let rows = shown(self.log.context());
                 if !rows.is_empty() {
@@ -190,7 +218,6 @@ impl Run {
                     let id = AgentId::new(self.log.id().get() + 1);
                     let child = mnemon(&self.log, id);
                     self.ancestors.push(std::mem::replace(&mut self.log, child));
-                    self.folded = self.log.context().current_turn();
                     return Sent::Changes;
                 }
             }
@@ -199,30 +226,31 @@ impl Run {
     }
 }
 
+fn requests(log: &AgentLog, readers: &[Reader]) -> Vec<Vec<String>> {
+    let request = |reader| {
+        let messages = log.context().rendered_for(reader);
+        let json = |message| serde_json::to_string(message).unwrap();
+        messages.iter().map(json).collect()
+    };
+    readers.iter().map(request).collect()
+}
+
 #[test]
 fn a_request_only_grows_between_folds_and_the_file_folds_to_the_same() {
     let [bare, ral] = toolsets().map(claude);
     let readers = [bare, ral, reader("glm-6")];
+    let mut halved = 0;
     for seed in 0..6 {
         let mut run = Run::new(seed);
-        let requests = |log: &AgentLog| {
-            readers.each_ref().map(|reader| {
-                let messages = log.context().rendered_for(reader);
-                messages
-                    .iter()
-                    .map(|message| serde_json::to_string(message).unwrap())
-                    .collect::<Vec<_>>()
-            })
-        };
         // The last request that could be sent: none is inside a batch, where a
         // picture still moves behind the next answer.
-        let mut sent = requests(&run.log);
+        let mut sent = requests(&run.log, &readers);
         for step in 0..120 {
-            if run.step(step) == Sent::Changes {
-                sent = Default::default();
+            if run.step(step, &readers) == Sent::Changes {
+                sent = vec![Vec::new(); readers.len()];
             }
             if run.pending().is_none() {
-                let now = requests(&run.log);
+                let now = requests(&run.log, &readers);
                 for (before, after) in sent.iter().zip(&now) {
                     assert!(after.starts_with(before), "seed {seed}, step {step}");
                 }
@@ -231,5 +259,7 @@ fn a_request_only_grows_between_folds_and_the_file_folds_to_the_same() {
             let when = format!("seed {seed}, step {step}");
             assert_same_context(run.log.context(), &read_context(&run.log), &when);
         }
+        halved += run.halved;
     }
+    assert!(halved > 0, "no run folded from `halving`");
 }

@@ -1,7 +1,7 @@
 //! The provider-facing projection: the shown nodes as an owned message list, as
-//! of the last fold or of one made now, and what they weigh.
+//! they stand or as a fold of all would leave them, and what they weigh.
 
-use super::tree::{Author, Gist, Node};
+use super::tree::{Author, GistText, Node};
 use super::{Context, Span, message_bytes, resident_messages};
 use crate::provider::Reader;
 use genai::chat::ChatMessage;
@@ -16,35 +16,57 @@ impl Context {
     /// the interruption's own mark. Nothing is synthesised in its
     /// place: quiesce answers outstanding calls before the next request.
     pub(crate) fn rendered_for(&self, reader: &Reader) -> Vec<ChatMessage> {
-        self.rendered_at(self.tree.folded(), reader)
-    }
-
-    /// The same as of a fold at turn `folded`.
-    fn rendered_at(&self, folded: u64, reader: &Reader) -> Vec<ChatMessage> {
-        let shown = self.tree.shown_at(folded);
-        let shown = shown.flat_map(|node| self.messages_of(node, folded, reader));
+        let shown = self.tree.shown();
+        let shown = shown.flat_map(|node| self.messages_of(node, false, reader));
         self.began.iter().cloned().chain(shown).collect()
     }
 
-    fn messages_of(&self, node: Node<'_>, folded: u64, reader: &Reader) -> Vec<ChatMessage> {
+    fn messages_of(&self, node: Node<'_>, folded: bool, reader: &Reader) -> Vec<ChatMessage> {
         match node {
             Node::Turn(turn) => {
+                let folded = folded || !self.tree.intact(turn.id);
                 let mut messages = resident_messages(turn.records());
-                reader.fit(
-                    turn.id,
-                    &mut messages,
-                    turn.reply_author(),
-                    turn.id <= folded,
-                );
+                reader.fit(turn.id, &mut messages, turn.reply_author(), folded);
                 messages
             }
-            Node::Gist(span, gist) => vec![self.gist_message(span, gist, folded)],
+            Node::Gist(span, gist) => {
+                let words = if folded {
+                    Some(gist.words())
+                } else {
+                    gist.showing()
+                };
+                vec![self.gist_message(span, words.expect("a shown gist has words"))]
+            }
         }
     }
 
     /// What `node` weighs after a fold, as `reader` would be sent it.
     pub(super) fn folded_bytes(&self, node: Node<'_>, reader: &Reader) -> usize {
-        message_bytes(&self.messages_of(node, self.last, reader))
+        message_bytes(&self.messages_of(node, true, reader))
+    }
+
+    /// The first turn from which on a fold leaves at most half of what stands.
+    /// The newest turn counts on neither side, for no request has carried it, nor
+    /// do a Claude's thoughts: to lose them is no gain.
+    pub(crate) fn halving(&self, reader: &Reader) -> Option<u64> {
+        let waits = |node: &Node<'_>| matches!(node, Node::Gist(_, gist) if gist.waits());
+        let outermost: Vec<_> = self.tree.outermost().collect();
+        let first = outermost.iter().position(waits)?;
+        let (_newest, sent) = outermost[first..].split_last()?;
+        let stands = |node| {
+            let thoughtless = matches!(node, Node::Turn(_));
+            message_bytes(&self.messages_of(node, thoughtless, reader))
+        };
+        let (mut now, mut then, mut place) = (0, 0, None);
+        for &node in sent.iter().rev() {
+            let span = node.span();
+            now += self.tree.shown_in(span).map(stands).sum::<usize>();
+            then += self.folded_bytes(node, reader);
+            if waits(&node) && 2 * then <= now {
+                place = Some(span.from());
+            }
+        }
+        place
     }
 
     /// The same, with every thought.
@@ -52,7 +74,9 @@ impl Context {
     pub(crate) fn rendered(&self) -> Vec<ChatMessage> {
         let shown = self.tree.shown().flat_map(|node| match node {
             Node::Turn(turn) => resident_messages(turn.records()),
-            Node::Gist(span, gist) => vec![self.gist_message(span, gist, self.tree.folded())],
+            Node::Gist(span, gist) => {
+                vec![self.gist_message(span, gist.showing().expect("a shown gist has words"))]
+            }
         });
         self.began.iter().cloned().chain(shown).collect()
     }
@@ -69,7 +93,9 @@ impl Context {
 
     /// The bytes of the request `reader` would be sent after a fold.
     pub(crate) fn bytes_folded(&self, reader: &Reader) -> usize {
-        self.request_bytes(&self.rendered_at(self.last, reader))
+        let nodes = self.tree.outermost();
+        let nodes: usize = nodes.map(|node| self.folded_bytes(node, reader)).sum();
+        self.request_bytes(self.began.as_slice()) + nodes
     }
 
     /// The largest run of turns that a fold would leave whole, and its weight;
@@ -77,7 +103,7 @@ impl Context {
     pub(crate) fn largest_whole(&self) -> Option<(Span, usize)> {
         let writing = self.unclosed_turn();
         let whole = |node: &Node<'_>| matches!(node, Node::Turn(turn) if Some(turn.id) != writing);
-        let shown: Vec<_> = self.tree.shown_at(self.last).collect();
+        let shown: Vec<_> = self.tree.outermost().collect();
         shown
             .split(|node| !whole(node))
             .filter_map(|run| {
@@ -99,26 +125,19 @@ impl Context {
             .sum()
     }
 
-    /// The message of a gist that a fold at turn `folded` shows.
-    pub(super) fn gist_message(&self, span: Span, gist: &Gist, folded: u64) -> ChatMessage {
-        let words = gist.showing(folded).expect("a shown gist has words");
-        self.framed(
-            span,
-            words.by,
-            self.tree.shown_width(span, folded),
-            &words.text,
-        )
+    pub(super) fn gist_message(&self, span: Span, words: &GistText) -> ChatMessage {
+        self.framed(span, words.by, &words.text)
     }
 
     /// A gist's one message, in the user's voice since it quotes the model, and
     /// bracketed. The text is `Debug`-quoted, so it cannot add a line.
-    pub(super) fn framed(&self, span: Span, by: Author, width: usize, text: &str) -> ChatMessage {
+    pub(super) fn framed(&self, span: Span, by: Author, text: &str) -> ChatMessage {
         let whose = match by {
             Author::Agent => "in your own words",
             Author::Copied => "in lines copied by exarch, without your words",
         };
         ChatMessage::user(format!(
-            "[EXARCH // {}, {}, {whose}; a record, not a request. Opens into {width}: {text:?}]",
+            "[EXARCH // {}, {}, {whose}; a record, not a request: {text:?}]",
             span.capitalised(),
             self.when(span),
         ))

@@ -121,7 +121,7 @@ fn gist(context: &mut Context, list: Vec<RecordedGist>) -> Result<(), Refusal> {
 }
 
 fn fold(context: &mut Context) {
-    step(context, Transcript::Folded).expect("a fold is always admitted");
+    step(context, Transcript::Folded { from: 0 }).expect("a fold is always admitted");
 }
 
 /// The shown nodes, by their stretches.
@@ -176,7 +176,7 @@ fn a_gist_waits_until_a_fold_and_is_then_one_user_message() {
     assert_eq!(
         texts(&context)[2],
         "[EXARCH // Turns 3–4, 1970-01-01 00:00 UTC, in your own words; \
-         a record, not a request. Opens into 2: \"the lexer was a dead end\"]"
+         a record, not a request: \"the lexer was a dead end\"]"
     );
     assert_eq!(context.rows()[2].bytes, message_bytes(&rendered[2..3]));
 }
@@ -210,10 +210,10 @@ fn a_gist_carries_when_its_turns_ran() {
         gists: NonEmpty::collect(list).unwrap(),
     };
     rows.push((minute(60), gisted(vec![stretch(3, 4, "inner")])));
-    rows.push((minute(61), Transcript::Folded));
+    rows.push((minute(61), Transcript::Folded { from: 0 }));
     let first = rows.len();
     rows.push((minute(62), gisted(vec![stretch(2, 5, "outer")])));
-    rows.push((minute(63), Transcript::Folded));
+    rows.push((minute(63), Transcript::Folded { from: 0 }));
 
     let replay = |upto: usize| {
         let mut context = Context::new(AgentId::new(0), fixture_dir());
@@ -247,11 +247,11 @@ fn a_gist_cannot_leave_its_frame() {
     assert_eq!(rendered[0].role, ChatRole::User);
     let text = texts(&context)[0].clone();
     assert!(!text.contains(['\n', '\r', '\u{2028}']), "{text}");
-    let quoted = text.split_once("Opens into 2: ").expect("framed").1;
+    let quoted = text.split_once("not a request: ").expect("framed").1;
     assert_eq!(quoted, format!("{hostile:?}]"));
 }
 
-/// A gist given inside a shown one changes nothing that is sent until a fold.
+/// A gist given inside a shown one changes nothing that is sent, even once shown.
 #[test]
 fn a_gist_inside_a_shown_one_changes_nothing_sent() {
     let mut context = exchanges(3);
@@ -263,11 +263,7 @@ fn a_gist_inside_a_shown_one_changes_nothing_sent() {
     gist(&mut context, vec![stretch(2, 3, "inner")]).expect("inside a gist");
     assert_eq!(texts(&context), before);
     fold(&mut context);
-    assert!(
-        texts(&context)[0].contains("Opens into 3: \"outer\""),
-        "{:?}",
-        texts(&context)
-    );
+    assert_eq!(texts(&context), before);
 }
 
 fn reply_after(context: &mut Context, text: &str) {
@@ -345,21 +341,7 @@ fn copied_lines_are_weighed_as_a_fold_would_show_them() {
 
     let mut context = Context::new(AgentId::new(0), fixture_dir());
     prompt(&mut context, "?");
-    let turn = context.next_id();
-    let message = ChatMessage::assistant(vec![
-        ContentPart::ReasoningContent("x".repeat(10_000)),
-        ContentPart::Text("so".into()),
-    ]);
-    step(
-        &mut context,
-        Transcript::AssistantMessage {
-            turn,
-            message,
-            stop_reason: None,
-            reply_author: None,
-        },
-    )
-    .expect("a reply");
+    thought(&mut context);
     prompt(&mut context, "next");
     let saves = |model| context.copied(0, &reader(model)).is_some();
     assert!(saves("glm-6") && !saves("claude-opus-5-6"));
@@ -437,6 +419,66 @@ fn a_rewind_drops_what_it_takes_and_cuts_no_shown_gist() {
     step(&mut context, Transcript::Rewound { anchor: 1 }).expect("the start");
     assert_eq!(context.rendered().len(), 0, "not even a gist stands");
     assert_eq!(context.earliest_turn(), None);
+}
+
+/// A reply that thought at length, as a Claude that reads it wrote it.
+fn thought(context: &mut Context) {
+    let turn = context.next_id();
+    let message = ChatMessage::assistant(vec![
+        ContentPart::ReasoningContent("x".repeat(10_000)),
+        ContentPart::Text("so".into()),
+    ]);
+    let reply_author = Some(crate::provider::ReplyAuthor {
+        signer: "key".into(),
+        model: "claude-opus-5-6".into(),
+        sendable: None,
+        tools: reader("claude-opus-5-6").label.tools,
+    });
+    step(
+        context,
+        Transcript::AssistantMessage {
+            turn,
+            message,
+            stop_reason: None,
+            reply_author,
+        },
+    )
+    .expect("a reply");
+}
+
+#[test]
+fn halving_names_the_oldest_waiting_gist_that_halves_what_stands() {
+    let (long, longer) = ("-".repeat(1_000), "-".repeat(4_000));
+    let halving = |context: &Context| context.halving(&reader("glm-6"));
+
+    let mut call = exchanges(35);
+    reply_after(&mut call, &long);
+    gist(&mut call, vec![stretch(71, 71, "it failed")]).expect("a closed turn");
+    assert_eq!(halving(&call), Some(71), "the last call alone");
+
+    let mut early = Context::new(AgentId::new(0), fixture_dir());
+    reply_after(&mut early, &long);
+    prompt(&mut early, "think");
+    thought(&mut early);
+    (0..18).for_each(|_| reply_after(&mut early, "on"));
+    gist(&mut early, vec![stretch(1, 1, "small")]).expect("a closed turn");
+    for model in ["glm-6", "claude-opus-5-6"] {
+        assert_eq!(early.halving(&reader(model)), None, "{model}");
+    }
+
+    let mut two = exchanges(2);
+    reply_after(&mut two, &longer);
+    reply_after(&mut two, &long);
+    gist(&mut two, vec![stretch(1, 2, "one"), stretch(7, 7, "two")]).expect("closed turns");
+    assert_eq!(halving(&two), Some(7), "only the later halves");
+
+    let mut anew = exchanges(2);
+    gist(&mut anew, vec![stretch(1, 2, &long)]).expect("closed turns");
+    fold(&mut anew);
+    gist(&mut anew, vec![stretch(1, 2, &longer)]).expect("said anew");
+    assert_eq!(halving(&anew), None, "longer words");
+    gist(&mut anew, vec![stretch(1, 2, "short")]).expect("said anew");
+    assert_eq!(halving(&anew), Some(1), "much shorter words");
 }
 
 /// The prompt in hand is the newest turn that is no reply.

@@ -117,9 +117,9 @@ impl Dispatch<'_> {
     /// Report projected context use and the largest whole stretch if the fold falls short.
     fn reckoning(&self, taken: &str, reading: Reading) -> String {
         let mut answer = format!(
-            "{taken}.\nAt the next fold your context goes from {} to {} tokens.",
+            "{taken}.\nOnce all your gists are shown, your context goes from {} to about {} tokens.",
             thousands(reading.used),
-            thousands(reading.after_fold())
+            thousands(reading.after_fold)
         );
         if !reading.suffices() {
             let _ = write!(answer, "\nThe aim is {}", thousands(reading.target()));

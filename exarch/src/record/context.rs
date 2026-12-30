@@ -213,7 +213,7 @@ impl Context {
         if let Some(actor) = actor {
             // A turn still owing tool results stays behind.
             let open = actor.current_turn().filter(|_| !actor.is_ready());
-            context.tree = actor.tree.inherited(open, actor.last);
+            context.tree = actor.tree.inherited(open);
             context.last = actor.last;
         }
         fold_transcripts(&mut context, rows)?;
@@ -331,16 +331,14 @@ impl Context {
         self.tree
             .shown()
             .map(|node| {
-                let folded = self.tree.folded();
                 let (kind, label, bytes) = match node {
                     Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening), turn.bytes),
                     Node::Gist(span, gist) => {
-                        let text = gist.showing(folded);
-                        let line = opening_line(text.map_or("", |words| &words.text));
+                        let words = gist.showing().expect("a shown gist has words");
                         (
                             NodeKind::Gist,
-                            format!("{} · {line}", self.when(span)),
-                            message_bytes(&[self.gist_message(span, gist, folded)]),
+                            format!("{} · {}", self.when(span), opening_line(&words.text)),
+                            message_bytes(&[self.gist_message(span, words)]),
                         )
                     }
                 };
@@ -497,7 +495,7 @@ fn placement(protocol: &Transcript) -> Option<TurnPlacement> {
         Transcript::System { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::Gisted { .. }
-        | Transcript::Folded
+        | Transcript::Folded { .. }
         | Transcript::Rewound { .. }
         | Transcript::Cleared => None,
     }
@@ -535,7 +533,7 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
         Transcript::ToolDispatched { .. }
         | Transcript::System { .. }
         | Transcript::Gisted { .. }
-        | Transcript::Folded
+        | Transcript::Folded { .. }
         | Transcript::Rewound { .. }
         | Transcript::Cleared => Vec::new(),
     }

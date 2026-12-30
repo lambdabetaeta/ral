@@ -6,7 +6,7 @@ use super::{Body, Span, Turn};
 use crate::failure::{GistFault, TurnSpan};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Included};
 use std::sync::Arc;
 
@@ -29,13 +29,13 @@ pub(super) struct Tree {
     /// Shared, since each list of gists makes a new tree over the same turns.
     turns: Arc<BTreeMap<u64, Arc<Turn>>>,
     gists: BTreeMap<Key, Gist>,
-    /// The newest turn there was at the last fold.
-    folded: u64,
+    /// The turns before which nothing has changed since they were written.
+    intact: BTreeSet<u64>,
 }
 
 #[derive(Clone)]
 pub(super) struct Gist {
-    /// In the order they were given, at least one. A fold keeps the last.
+    /// In the order they were given, at least one. A fold keeps the last it reaches.
     said: Vec<GistText>,
     bytes: usize,
 }
@@ -53,8 +53,8 @@ pub struct RecordedGist {
 pub(super) struct GistText {
     pub(super) text: String,
     pub(super) by: Author,
-    /// The turn they were given in.
-    given: u64,
+    /// The turn they were given in, until a fold shows them.
+    given: Option<u64>,
 }
 
 /// Whose words a gist is in.
@@ -90,14 +90,18 @@ impl Node<'_> {
 }
 
 impl Gist {
-    /// The newest words; they wait for a fold if they came after the last.
+    /// The newest words.
     pub(super) fn words(&self) -> &GistText {
         self.said.last().expect("a gist has words")
     }
 
     /// The words that the context shows, if it shows any yet.
-    pub(super) fn showing(&self, folded: u64) -> Option<&GistText> {
-        self.said.iter().rfind(|words| words.given <= folded)
+    pub(super) fn showing(&self) -> Option<&GistText> {
+        self.said.first().filter(|words| words.given.is_none())
+    }
+
+    pub(super) fn waits(&self) -> bool {
+        self.words().given.is_some()
     }
 }
 
@@ -112,6 +116,7 @@ fn release(turn: &mut Arc<Turn>) {
 
 impl Tree {
     pub(super) fn open(&mut self, turn: Turn) {
+        let _ = self.intact.insert(turn.id);
         let _ = Arc::make_mut(&mut self.turns).insert(turn.id, Arc::new(turn));
     }
 
@@ -132,17 +137,12 @@ impl Tree {
             .map(Arc::make_mut)
     }
 
-    /// The newest turn there was at the last fold.
-    pub(super) fn folded(&self) -> u64 {
-        self.folded
-    }
-
-    pub(super) fn waits(&self, gist: &Gist) -> bool {
-        gist.words().given > self.folded
+    pub(super) fn intact(&self, id: u64) -> bool {
+        self.intact.contains(&id)
     }
 
     pub(super) fn any_waiting(&self) -> bool {
-        self.gists.values().any(|gist| self.waits(gist))
+        self.gists.values().any(Gist::waits)
     }
 
     /// The innermost gist over turn `id`.
@@ -181,31 +181,23 @@ impl Tree {
         self.walk(of, move |span, _| span != of)
     }
 
-    /// How many nodes the gist over `of` opens into as of a fold at turn
-    /// `folded`: one given since must not change what is sent.
-    pub(super) fn shown_width(&self, of: Span, folded: u64) -> usize {
-        self.walk(of, move |span, gist| {
-            span != of && gist.showing(folded).is_some()
-        })
-        .count()
-    }
-
     fn all() -> Span {
         stretch((0, Reverse(u64::MAX)))
     }
 
+    /// The nodes shown once every gist is.
     pub(super) fn outermost(&self) -> impl Iterator<Item = Node<'_>> {
         self.walk(Self::all(), |_, _| true)
     }
 
     /// The nodes the context shows, in order.
     pub(super) fn shown(&self) -> impl Iterator<Item = Node<'_>> {
-        self.shown_at(self.folded)
+        self.shown_in(Self::all())
     }
 
-    /// The nodes a fold at turn `folded` shows, no earlier than the last one.
-    pub(super) fn shown_at(&self, folded: u64) -> impl Iterator<Item = Node<'_>> {
-        self.walk(Self::all(), move |_, gist| gist.showing(folded).is_some())
+    /// Those of `within`.
+    pub(super) fn shown_in(&self, within: Span) -> impl Iterator<Item = Node<'_>> {
+        self.walk(within, |_, gist| gist.showing().is_some())
     }
 
     /// Open the gist whose span is exactly `of`.
@@ -251,9 +243,8 @@ impl Tree {
     }
 
     /// The tree with every stretch of `list` under its text, written in turn
-    /// `given`, later than the last fold. With `fill`, a stretch that would
-    /// open into too many things is no fault: copied gists go under it, and
-    /// into `fill`.
+    /// `given`. With `fill`, a stretch that would open into too many things is
+    /// no fault: copied gists go under it, and into `fill`.
     ///
     /// # Errors
     /// Every fault of the list, each once.
@@ -283,7 +274,7 @@ impl Tree {
                 }
             }
             if fit {
-                let (text, by) = (text.clone(), *by);
+                let (text, by, given) = (text.clone(), *by, Some(given));
                 let words = GistText { text, by, given };
                 tree.put(*of, words, fill.as_deref_mut(), &mut faults);
             }
@@ -373,15 +364,16 @@ impl Tree {
         let _ = self.gists.insert(key(of), gist);
     }
 
-    /// Show every gist's newest words; `last` is the newest turn there is.
-    pub(super) fn fold(&mut self, last: u64) {
-        self.folded = last;
-        for gist in self.gists.values_mut() {
+    /// From turn `from` on show every gist's newest words, and hold no turn for intact.
+    pub(super) fn fold(&mut self, from: u64) {
+        drop(self.intact.split_off(&from));
+        for (_, gist) in self.gists.range_mut((from, Reverse(u64::MAX))..) {
             let superseded = gist.said.len() - 1;
             drop(gist.said.drain(..superseded));
+            gist.said[0].given = None;
         }
         let covered: Vec<_> = self
-            .outermost()
+            .shown()
             .filter(|node| matches!(node, Node::Gist(..)))
             .map(|node| node.span())
             .collect();
@@ -393,10 +385,9 @@ impl Tree {
 
     /// The shown gist that a rewind to `anchor` would cut.
     pub(super) fn cut_by(&self, anchor: u64) -> Option<Span> {
-        let folded = self.folded;
         self.gists
             .range(..(anchor, Reverse(u64::MAX)))
-            .find(|((_, Reverse(to)), gist)| anchor <= *to && gist.showing(folded).is_some())
+            .find(|((_, Reverse(to)), gist)| anchor <= *to && gist.showing().is_some())
             .map(|(&key, _)| stretch(key))
     }
 
@@ -409,22 +400,22 @@ impl Tree {
         if let Some(shown) = self.cut_by(anchor) {
             return Err(shown);
         }
-        let folded = self.folded;
         self.gists.retain(|&(from, _), gist| {
-            (gist.said).retain(|words| words.given <= folded || words.given < anchor);
+            (gist.said).retain(|words| words.given.is_none_or(|given| given < anchor));
             from < anchor && !gist.said.is_empty()
         });
         drop(Arc::make_mut(&mut self.turns).split_off(&anchor));
+        drop(self.intact.split_off(&anchor));
         Ok(())
     }
 
     /// A child's tree: the turns shared, without the `open` one, all folded.
-    pub(super) fn inherited(&self, open: Option<u64>, last: u64) -> Self {
+    pub(super) fn inherited(&self, open: Option<u64>) -> Self {
         let mut tree = self.clone();
         if let Some(open) = open {
             let _ = Arc::make_mut(&mut tree.turns).remove(&open);
         }
-        tree.fold(last);
+        tree.fold(0);
         tree
     }
 }

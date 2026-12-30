@@ -228,7 +228,7 @@ fn span(from: u64, to: u64) -> Span {
 /// Give the list and fold it in.
 fn gist_and_fold(log: &mut AgentLog, list: &[(u64, u64, &str)]) {
     log.gist(list).unwrap();
-    log.fold(None).unwrap();
+    log.fold(0, None).unwrap();
 }
 
 fn record_path(log: &AgentLog) -> PathBuf {
@@ -476,7 +476,7 @@ fn resume_matches_live_after_every_edit() {
     }
     let edits: [(&str, Edit); 10] = [
         ("a list", |log| log.gist(&[(3, 4, "inner")]).unwrap()),
-        ("a fold", |log| log.fold(None).unwrap()),
+        ("a fold", |log| log.fold(0, None).unwrap()),
         ("a round", |log| complete_round(log, "five", "five")),
         ("a wider list", |log| log.gist(&[(2, 5, "outer")]).unwrap()),
         ("a rewind past a waiting gist", |log| log.rewind(7).unwrap()),
@@ -491,7 +491,7 @@ fn resume_matches_live_after_every_edit() {
         }),
         ("copied lines", |log| {
             let copied = log.context().copied(0, &reader("glm-6"));
-            log.fold(copied).unwrap();
+            log.fold(0, copied).unwrap();
         }),
         ("a clear", clear_root),
         ("a fresh round", |log| {

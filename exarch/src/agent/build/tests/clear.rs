@@ -344,7 +344,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 Record::Control(Control::Rebound),
                 Record::Control(Control::Withdrawn { posts }),
                 Record::Transcript(Transcript::System { .. }),
-                Record::Transcript(Transcript::Folded),
+                Record::Transcript(Transcript::Folded { from: 0 }),
             ],
         )
         | (

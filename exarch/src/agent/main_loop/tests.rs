@@ -721,7 +721,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     let mut edited = full(|_| Script::new());
     assert!(edited.asks_at().is_some());
     heard(&mut edited, 1);
-    edited.body.fold(None).unwrap();
+    edited.body.fold(0, None).unwrap();
     assert!(edited.asks_at().is_none(), "another beginning, uncached");
 
     let mut met = full(|_| Script::new());

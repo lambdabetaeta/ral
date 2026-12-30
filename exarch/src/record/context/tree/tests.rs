@@ -51,30 +51,30 @@ fn take(tree: &Tree, given: u64, list: &[((u64, u64), &str)]) -> Tree {
 }
 
 /// A node as the context would name it.
-fn name(tree: &Tree, node: Node<'_>) -> String {
+fn name(node: Node<'_>) -> String {
     match node {
         Node::Turn(turn) => turn.id.to_string(),
         Node::Gist(span, gist) => {
-            let words = gist.showing(tree.folded).unwrap_or_else(|| gist.words());
+            let words = gist.showing().unwrap_or_else(|| gist.words());
             format!("{span}:{}", words.text)
         }
     }
 }
 
-fn names<'a>(tree: &Tree, nodes: impl IntoIterator<Item = Node<'a>>) -> Vec<String> {
-    nodes.into_iter().map(|node| name(tree, node)).collect()
+fn names<'a>(nodes: impl IntoIterator<Item = Node<'a>>) -> Vec<String> {
+    nodes.into_iter().map(name).collect()
 }
 
 fn shown(tree: &Tree) -> Vec<String> {
-    names(tree, tree.shown())
+    names(tree.shown())
 }
 
 fn outermost(tree: &Tree) -> Vec<String> {
-    names(tree, tree.outermost())
+    names(tree.outermost())
 }
 
 fn opens(tree: &Tree, of: (u64, u64)) -> Vec<String> {
-    names(tree, tree.opened(span(of)).expect("a gist"))
+    names(tree.opened(span(of)).expect("a gist"))
 }
 
 /// Everything in a tree.
@@ -89,12 +89,13 @@ fn drawn(tree: &Tree) -> Vec<String> {
     turns.chain(gists).collect()
 }
 
-/// The ids that stand, and each stretch with the turns its words were given in.
+/// The ids that stand, those of them no fold has reached, and each stretch with
+/// the turns its words were given in, none once a fold has shown them.
 #[derive(Default)]
 struct Model {
     turns: BTreeSet<u64>,
-    gists: BTreeMap<(u64, u64), Vec<u64>>,
-    folded: u64,
+    intact: BTreeSet<u64>,
+    gists: BTreeMap<(u64, u64), Vec<Option<u64>>>,
 }
 
 fn within((a, b): (u64, u64), (c, d): (u64, u64)) -> bool {
@@ -137,33 +138,34 @@ impl Model {
 
     fn take(&mut self, list: &[(u64, u64)], turn: u64) {
         for &s in list {
-            self.gists.entry(s).or_default().push(turn);
+            self.gists.entry(s).or_default().push(Some(turn));
         }
     }
 
-    fn fold(&mut self, last: u64) {
-        self.folded = last;
-        for given in self.gists.values_mut() {
-            *given = given.split_off(given.len() - 1);
+    /// A fold reaches what begins at or after its place.
+    fn fold(&mut self, from: u64) {
+        let _ = self.intact.split_off(&from);
+        for (_, given) in self.gists.iter_mut().filter(|((a, _), _)| *a >= from) {
+            *given = vec![None];
         }
     }
 
     /// The stretches that refuse a rewind to `anchor`.
     fn refusing(&self, anchor: u64) -> Vec<(u64, u64)> {
-        let refuses = |&((a, b), given): &((u64, u64), &Vec<u64>)| {
-            a < anchor && anchor <= b && given[0] <= self.folded
+        let refuses = |&((a, b), given): &((u64, u64), &Vec<Option<u64>>)| {
+            a < anchor && anchor <= b && given[0].is_none()
         };
         let gists = self.gists.iter().map(|(&s, given)| (s, given));
         gists.filter(refuses).map(|(s, _)| s).collect()
     }
 
     fn withdraw(&mut self, anchor: u64) {
-        let folded = self.folded;
         self.gists.retain(|&(a, _), given| {
-            given.retain(|&turn| turn <= folded || turn < anchor);
+            given.retain(|words| words.is_none_or(|turn| turn < anchor));
             a < anchor && !given.is_empty()
         });
         let _ = self.turns.split_off(&anchor);
+        let _ = self.intact.split_off(&anchor);
     }
 }
 
@@ -180,6 +182,7 @@ fn under<'a>(tree: &Tree, nodes: impl Iterator<Item = Node<'a>>) -> Vec<u64> {
 fn check(tree: &Tree, model: &Model, last: u64, at: &str) {
     let standing: Vec<_> = model.turns.iter().copied().collect();
     assert_eq!(ids(tree.turns()), standing, "{at}");
+    assert_eq!(tree.intact, model.intact, "{at}");
     let stretches: Vec<_> = tree.gists.keys().map(|&(a, Reverse(b))| (a, b)).collect();
     let mut expected: Vec<_> = model.gists.keys().copied().collect();
     expected.sort_by_key(|&(a, b)| (a, Reverse(b)));
@@ -254,11 +257,12 @@ fn run(seed: u64) {
         *last += 1;
         tree.open(turn(*last));
         let _ = model.turns.insert(*last);
+        let _ = model.intact.insert(*last);
     };
     for step in 0..200 {
         let at = format!("seed {seed}, step {step}");
         let op = rng.u8(..20);
-        if (8..16).contains(&op) && tree.newest().is_none_or(|t| t.id <= tree.folded) {
+        if (8..16).contains(&op) && tree.newest().is_none() {
             open(&mut tree, &mut model, &mut last);
         }
         let before = shown(&tree);
@@ -310,8 +314,15 @@ fn run(seed: u64) {
             }
             16 | 17 => {
                 appends = false;
-                model.fold(last);
-                tree.fold(last);
+                let from = if rng.bool() { 0 } else { rng.u64(..=last) };
+                let lying_before = |tree: &Tree| {
+                    let nodes = tree.shown().filter(|node| node.span().from() < from);
+                    names(nodes)
+                };
+                let before = lying_before(&tree);
+                model.fold(from);
+                tree.fold(from);
+                assert_eq!(lying_before(&tree), before, "{at}: from {from}");
             }
             18 => {
                 appends = false;
@@ -334,11 +345,11 @@ fn run(seed: u64) {
                 appends = false;
                 let top = tree.newest().map(|t| t.id);
                 let open = top.filter(|&id| rng.bool() && tree.covering(id).is_none());
-                tree = tree.inherited(open, last);
+                tree = tree.inherited(open);
                 if let Some(id) = open {
                     let _ = model.turns.remove(&id);
                 }
-                model.fold(last);
+                model.fold(0);
             }
         }
         check(&tree, &model, last, &at);
@@ -358,13 +369,13 @@ fn a_gist_said_anew_shows_the_old_words_until_a_fold() {
     let mut tree = take(&opened_to(3), 3, &[((1, 2), "first")]);
     tree = take(&tree, 3, &[((1, 2), "waiting")]);
     assert_eq!(shown(&tree), ["1", "2", "3"]);
-    tree.fold(3);
+    tree.fold(0);
     assert_eq!(shown(&tree), ["turns 1–2:waiting", "3"]);
     tree.open(turn(4));
     tree = take(&tree, 4, &[((1, 2), "second")]);
     tree = take(&tree, 4, &[((1, 2), "third")]);
     assert_eq!(shown(&tree), ["turns 1–2:waiting", "3", "4"]);
-    tree.fold(4);
+    tree.fold(0);
     assert_eq!(shown(&tree), ["turns 1–2:third", "3", "4"]);
     assert_eq!(opens(&tree, (1, 2)), ["1", "2"]);
 }
@@ -372,7 +383,7 @@ fn a_gist_said_anew_shows_the_old_words_until_a_fold() {
 #[test]
 fn a_rewind_drops_the_gists_past_it_shown_or_not() {
     let mut tree = take(&opened_to(5), 5, &[((3, 4), "shown")]);
-    tree.fold(5);
+    tree.fold(0);
     tree.withdraw(3).expect("nothing is cut");
     assert_eq!(outermost(&tree), ["1", "2"]);
 }
@@ -384,7 +395,7 @@ fn a_rewind_takes_a_waiting_gist_apart_and_a_shown_one_refuses() {
     assert_eq!(outermost(&tree), ["1", "2"]);
 
     let mut tree = take(&opened_to(5), 5, &[((1, 3), "inner")]);
-    tree.fold(5);
+    tree.fold(0);
     tree.open(turn(6));
     tree = take(&tree, 6, &[((1, 4), "outer")]);
     let before = drawn(&tree);
@@ -395,7 +406,7 @@ fn a_rewind_takes_a_waiting_gist_apart_and_a_shown_one_refuses() {
 #[test]
 fn a_rewind_undoes_what_was_written_past_it() {
     let mut tree = take(&opened_to(5), 5, &[((1, 2), "shown")]);
-    tree.fold(5);
+    tree.fold(0);
     tree.open(turn(6));
     tree = take(&tree, 6, &[((1, 2), "anew"), ((3, 4), "new")]);
     tree.withdraw(6).expect("nothing is cut");
@@ -421,7 +432,7 @@ fn a_rewind_restores_words_that_were_never_shown() {
 #[test]
 fn a_stretch_goes_inside_an_older_gist() {
     let mut tree = take(&opened_to(5), 5, &[((1, 4), "outer")]);
-    tree.fold(5);
+    tree.fold(0);
     tree = take(&tree, 6, &[((2, 3), "inner")]);
     assert_eq!(opens(&tree, (1, 4)), ["1", "turns 2–3:inner", "4"]);
     assert_eq!(shown(&tree), ["turns 1–4:outer", "5"]);
@@ -455,7 +466,7 @@ fn a_hundred_thousand_gists_lie_one_in_another() {
     let mut tree = opened_to(DEEP)
         .gisted(&list, DEEP, None, None)
         .unwrap_or_else(|faults| panic!("{faults:?}"));
-    tree.fold(DEEP);
+    tree.fold(0);
     assert_eq!(shown(&tree), [format!("turns 1–{DEEP}:nest")]);
     assert_eq!(opens(&tree, (1, DEEP)).len(), 2);
     let (_, gist) = tree.find(DEEP).expect("the last turn");
@@ -469,7 +480,7 @@ fn a_gist_grows_again_and_again() {
     for to in 1..=200 {
         tree.open(turn(to + 1));
         tree = take(&tree, to + 1, &[((1, to), "grown")]);
-        tree.fold(to + 1);
+        tree.fold(0);
     }
     assert_eq!(shown(&tree), ["turns 1–200:grown", "201"]);
 }

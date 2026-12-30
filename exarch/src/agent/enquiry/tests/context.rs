@@ -2,10 +2,15 @@
 
 use super::later;
 use super::*;
+use crate::agent::gauge::judge::{Nudge, Reading};
+use crate::agent::nudge::ask_for_gists;
 use crate::agent::testkit::{close_exchange, human_child, scripted, set_provider};
 use crate::agent::{Agent, Prompt};
 use crate::enquiry::{ContextRequest, Gists, Grep, GrepScope};
-use crate::record::{Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, TranscriptTurn};
+use crate::record::{
+    Entry, GrepHits, Hit, LocalTranscript, NodeKind, RecordedGist, Span, TranscriptTurn,
+};
+use crate::shell_eval::builtins::harness::HARNESS_BUILTINS;
 use genai::chat::{ChatMessage, ContentPart};
 use regex::Regex;
 
@@ -133,7 +138,7 @@ fn open_goes_one_level_at_a_time_and_read_gives_the_turns_as_they_were() {
         let before = read(enquiries, span(1, 2)).expect("a read");
         let turns: Vec<TranscriptTurn> = Vec::decode(&before).expect("turns");
         assert_eq!(turns.len(), 2);
-        enquiries.body.log.fold(None).expect("a fold");
+        enquiries.body.log.fold(0, None).expect("a fold");
         assert_eq!(read(enquiries, span(1, 2)).expect("a read"), before);
         assert_eq!(
             read(enquiries, span(1, 21)).unwrap_err().describe(),
@@ -235,7 +240,7 @@ fn gives_in_passing(session: &mut Agent) {
     };
     assert!(waiting.contains("`waits"), "{waiting}");
     assert_eq!(sent(session)[..before.len()], before[..]);
-    session.body.log.fold(None).expect("a fold");
+    session.body.log.fold(0, None).expect("a fold");
     let [shown] = &exchange(session, "look", &["exarch-context `list"])[..] else {
         panic!("one call")
     };
@@ -257,7 +262,7 @@ fn a_gist_given_in_passing_leaves_the_requests_beginning_as_it_was() {
 
 #[test]
 fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
-    for (window, missed) in [(1_000_000, false), (40_000, true)] {
+    for (window, missed) in [(1_000_000, false), (64_000, true)] {
         let mut session = Agent::for_test("system").unwrap();
         close_exchange(&mut session, &"x".repeat(40_000), "read");
         close_exchange(&mut session, &"y".repeat(60_000), "read");
@@ -265,9 +270,62 @@ fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
         let [answer] = &exchange_in(&mut session, Some(window), "gist it", &[call])[..] else {
             panic!("one call")
         };
-        let told = "1 gist taken.\nAt the next fold your context goes from 25K to 15K tokens.";
+        let told = "1 gist taken.\nOnce all your gists are shown, your context goes from 25K to \
+                    about 15K tokens.";
         assert!(answer.contains(told), "{answer}");
-        let target = "The aim is 8K; the largest stretch still whole is turns 3–5, 15K.";
+        let target = "The aim is 12K; the largest stretch still whole is turns 3–5, 15K.";
         assert_eq!(answer.contains(target), missed, "{answer}");
+    }
+}
+
+#[test]
+fn every_gist_exarch_prints_is_taken_once_its_gaps_are_filled() {
+    let log = AgentLog::for_test(crate::record::AgentId::new(0), "test").expect("session log");
+    let reading = Reading {
+        window: 200_000,
+        used: 170_000,
+        bytes: 0,
+        after_fold: 170_000,
+        tools: true,
+    };
+    let nudges = [true, false].map(|first| {
+        let nudge = Nudge {
+            forced: false,
+            first,
+        };
+        match ask_for_gists(nudge, reading, None, &log).first {
+            LocalTranscript::Notice { text } => text,
+            other => panic!("not a notice: {other:?}"),
+        }
+    });
+    let help = HARNESS_BUILTINS
+        .iter()
+        .find(|entry| entry.decl.name == "exarch-context")
+        .expect("the context family");
+    let context = include_str!("../../../../data/context.md");
+    let texts = [&nudges[0], &nudges[1], context, help.decl.doc].join("\n");
+    // Indented blocks, and spans between double backticks.
+    let printed = r"(?ms)^    exarch-context `gist .*?^    \]+$|`` exarch-context `gist .*? ``";
+    let commands: Vec<_> = (Regex::new(printed).unwrap().find_iter(&texts))
+        .map(|found| found.as_str().trim_matches(['`', ' ']))
+        .collect();
+    assert_eq!(commands.len(), 5, "{commands:#?}");
+    // The first example's stretch needs parts for what its own leave over.
+    let rest: String = [126, 146, 166, 186, 206]
+        .map(|from| format!("[from: {from}, to: {}, text: 'x'],\n", (from + 19).min(230)))
+        .concat();
+    for command in commands {
+        let command = command
+            .replace("  …\n", &rest)
+            .replace("from: …, to: …", "from: 1, to: 2")
+            .replace(", …]]", "]]");
+        let mut session = Agent::for_test("system").unwrap();
+        for _ in 0..125 {
+            close_exchange(&mut session, "ask", "answer");
+        }
+        let [answer] = &exchange(&mut session, "go", &[&command])[..] else {
+            panic!("one call")
+        };
+        assert!(answer.contains(" taken."), "{command}\n{answer}");
     }
 }

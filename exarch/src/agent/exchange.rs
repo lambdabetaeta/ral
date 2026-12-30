@@ -451,41 +451,45 @@ impl Agent {
         self.address().inspect(|view| view.model().window())
     }
 
-    /// Do what is to be done about the context before a request. A fold comes
-    /// with a second judgment, of what it left.
+    /// Do what is to be done about the context before a request.
     fn mind_context(&mut self) -> Result<(), Fault> {
         let reader = self.reader();
-        loop {
-            let reading = self.body.reading(&reader, self.window()?);
-            let lost = self.body.cache_lost(self.lasting(), now_unix_ms());
-            let (step, history) = judge(reading, lost, self.body.nudges.history);
-            // An account on hold is sent nothing, so nothing is said or copied.
-            if matches!(step, ContextAction::Nudge(_) | ContextAction::Copy)
-                && self.body.client.on_hold()
-            {
-                return Ok(());
-            }
-            self.body.nudges.history = history;
-            match step {
-                ContextAction::Rest => {}
-                ContextAction::Fold => {
-                    self.body.fold(None)?;
-                    continue;
-                }
-                ContextAction::Copy => {
-                    let _ = self.force_fold(false)?;
-                }
-                ContextAction::Nudge(nudge) => {
-                    let outline = nudge.first.then(|| {
-                        let rate = self.body.gauges.rate();
-                        let context = self.body.log.context();
-                        context.outline(|bytes| rate.tokens(bytes), reading.target(), true)
-                    });
-                    let rows = ask_for_gists(nudge, reading, outline.as_ref(), &self.body.log);
-                    self.body.log.extend_turn(rows)?;
-                }
-            }
+        if let Some(from) = self.due_fold(&reader) {
+            self.body.fold(from, None)?;
+        }
+        // An account on hold is sent nothing, so nothing is said or copied.
+        if self.body.client.on_hold() {
             return Ok(());
+        }
+        let reading = self.body.reading(&reader, self.window()?);
+        let (step, history) = judge(reading, self.body.nudges.history);
+        self.body.nudges.history = history;
+        match step {
+            ContextAction::Rest => {}
+            ContextAction::Copy => {
+                let _ = self.force_fold(false)?;
+            }
+            ContextAction::Nudge(nudge) => {
+                let outline = nudge.first.then(|| {
+                    let rate = self.body.gauges.rate();
+                    let context = self.body.log.context();
+                    context.outline(|bytes| rate.tokens(bytes), reading.target(), true)
+                });
+                let rows = ask_for_gists(nudge, reading, outline.as_ref(), &self.body.log);
+                self.body.log.extend_turn(rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The turn from which on to fold now, while a gist waits: from the first where
+    /// the cache is lost, since all is then sent anew in any case.
+    fn due_fold(&self, reader: &Reader) -> Option<u64> {
+        let context = self.body.log.context();
+        if self.body.cache_lost(self.lasting(), now_unix_ms()) {
+            context.any_waiting().then_some(0)
+        } else {
+            context.halving(reader)
         }
     }
 
@@ -500,7 +504,7 @@ impl Agent {
         let before = reading.bytes;
         let folded = body.log.context().bytes_folded(&reader);
         if folded < before {
-            body.fold(None)?;
+            body.fold(0, None)?;
             if !heavy && rate.request_tokens(folded) < reading.window / 2 {
                 return Ok(true);
             }
@@ -508,7 +512,7 @@ impl Agent {
         let context = body.log.context();
         let keep = (rate.request_bytes(reading.target())).saturating_sub(context.system().len());
         if let Some(lines) = context.copied(keep, &reader) {
-            body.fold(Some(lines))?;
+            body.fold(0, Some(lines))?;
         }
         Ok(body.sent(&reader) < before)
     }

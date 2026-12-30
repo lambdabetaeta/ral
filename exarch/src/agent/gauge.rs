@@ -178,16 +178,18 @@ impl Body {
     pub(super) fn reading(&self, reader: &Reader, window: Option<u64>) -> Reading {
         let context = self.log.context();
         let rate = self.gauges.rate();
-        let folded = context
-            .any_waiting()
-            .then(|| rate.request_tokens(context.bytes_folded(reader)));
         let bytes = self.sent(reader);
+        let used = rate.request_tokens(bytes);
+        let after_fold = if context.any_waiting() {
+            rate.request_tokens(context.bytes_folded(reader))
+        } else {
+            used
+        };
         Reading {
             window: Reading::assumed_window(window),
-            used: rate.request_tokens(bytes),
+            used,
             bytes,
-            folded,
-            turn: context.current_turn().unwrap_or_default(),
+            after_fold,
             tools: self.nudges.steers,
         }
     }
@@ -197,13 +199,14 @@ impl Body {
         self.log.context().bytes_now(reader)
     }
 
-    /// Fold, with `copied` lines if any.
+    /// Fold from turn `from` on, with `copied` lines if any.
     pub(super) fn fold(
         &mut self,
+        from: u64,
         copied: Option<NonEmpty<RecordedGist>>,
     ) -> Result<(), Unavailable> {
         self.gauges.context_edited();
-        self.log.fold(copied)
+        self.log.fold(from, copied)
     }
 
     /// When the provider last read the beginning of the next request: known in

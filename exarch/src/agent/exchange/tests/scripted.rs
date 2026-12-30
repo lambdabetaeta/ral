@@ -157,13 +157,13 @@ fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
 
     session.body.log.gist(&[(1, 2, "my own words")]).unwrap();
     assert_eq!(&shown(&session)[0], copied, "a gist waits");
-    session.body.log.fold(None).unwrap();
+    session.body.log.fold(0, None).unwrap();
     let now = &shown(&session)[0];
     assert!(now.contains("in your own words") && now.contains("my own words"));
 }
 
 #[test]
-fn at_the_threshold_a_waiting_gist_folds_and_nothing_is_copied() {
+fn a_waiting_gist_that_halves_what_stands_folds_and_nothing_is_copied() {
     let mut session = Agent::for_test("system").unwrap();
     let mut since = here(&session.fleet.log);
     let (first, second) = bulky();
@@ -173,7 +173,7 @@ fn at_the_threshold_a_waiting_gist_folds_and_nothing_is_copied() {
     let script = Script::new().then(Reply::text("ack"));
     let Drive { outcome, facts, .. } = drive(&mut session, &mut since, &second, script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    let folds = |record: &&Record| matches!(record, Record::Transcript(Transcript::Folded));
+    let folds = |record: &&Record| matches!(record, Record::Transcript(Transcript::Folded { .. }));
     assert_eq!(facts.iter().filter(folds).count(), 1);
     assert_eq!(lists(&facts), [Author::Agent]);
     assert!(!facts.iter().any(nudged), "the fold suffices");
@@ -219,36 +219,33 @@ fn told(records: &[Record]) -> Vec<&'static str> {
                 Author::Agent => "gists",
                 Author::Copied => "copied",
             }),
-            Record::Transcript(Transcript::Folded) => Some("fold"),
+            Record::Transcript(Transcript::Folded { .. }) => Some("fold"),
             _ => None,
         })
         .collect()
 }
 
-/// `calls` tool turns and a closing reply, each request measured at `tokens`.
-fn measured_at(tokens: u64, calls: usize) -> Script {
-    (0..calls)
-        .fold(Script::new(), |script, i| {
+/// Tool turns and a closing reply, their requests measured at `tokens` in turn.
+fn measured_at(tokens: &[u64]) -> Script {
+    let (&last, calls) = tokens.split_last().expect("a closing reply");
+    calls
+        .iter()
+        .enumerate()
+        .fold(Script::new(), |script, (i, &tokens)| {
             let call = ral_call(&format!("c{i}"), "1");
             script.then(Reply::tool_calls(vec![call]).input(tokens))
         })
-        .then(Reply::text("done").input(tokens))
+        .then(Reply::text("done").input(last))
 }
 
 #[test]
-fn an_ignored_nudge_is_repeated_after_five_turns_and_not_before() {
+fn an_ignored_nudge_is_repeated_with_a_tenth_more_and_not_before() {
     let mut session = Agent::for_test("system").unwrap();
     let mut since = here(&session.fleet.log);
-    let script = measured_at(105_000, 7);
+    let script = measured_at(&[70_000, 70_000, 75_000, 81_000, 81_000, 81_000]);
     let Drive { facts, .. } = drive(&mut session, &mut since, "work", script);
-    let asked = ["ask"; 4];
-    let expected = [
-        &["ask", "full"][..],
-        &asked,
-        &["ask", "line"],
-        &["ask", "ask"],
-    ];
-    assert_eq!(told(&facts), expected.concat());
+    let expected = ["ask", "full", "ask", "ask", "ask", "line", "ask", "ask"];
+    assert_eq!(told(&facts), expected);
 }
 
 #[test]
@@ -258,7 +255,7 @@ fn past_the_forced_threshold_two_nudges_and_then_copied_lines() {
     for _ in 0..3 {
         close_exchange(&mut session, &"x".repeat(1000), &"y".repeat(1000));
     }
-    let script = measured_at(120_000, 3);
+    let script = measured_at(&[120_000; 4]);
     let Drive { outcome, facts, .. } = drive(&mut session, &mut since, "work", script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let expected = ["ask", "full", "ask", "line", "ask", "copied", "fold", "ask"];
@@ -332,6 +329,8 @@ fn an_overflow_folds_what_waits_before_it_copies() {
     let mut since = here(&session.fleet.log);
     close_exchange(&mut session, &"x".repeat(4000), "read");
     session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    // Too much behind the gist for it to halve what stands.
+    close_exchange(&mut session, &"y".repeat(40_000), "read");
     let script = Script::new()
         .then(Reply::error(overflow(250_000)))
         .then(Reply::text("done"));
@@ -348,7 +347,7 @@ fn an_overflow_with_nothing_to_copy_is_told() {
     let mut since = here(&session.fleet.log);
     close_exchange(&mut session, "old", "answer");
     session.body.log.gist(&[(1, 2, "mine")]).unwrap();
-    session.body.log.fold(None).unwrap();
+    session.body.log.fold(0, None).unwrap();
     let script = Script::new().then(Reply::error(overflow(19_000)));
     let prompt = "x".repeat(100_000);
     let Drive { outcome, facts, .. } = drive(&mut session, &mut since, &prompt, script);
@@ -391,7 +390,7 @@ fn a_retry_is_smaller_and_says_nothing_new() {
     let mut session = Agent::for_test("system").unwrap();
     let mut since = here(&session.fleet.log);
     for _ in 0..3 {
-        close_exchange(&mut session, &"x".repeat(20_000), &"y".repeat(20_000));
+        close_exchange(&mut session, &"x".repeat(10_000), &"y".repeat(10_000));
     }
     let prompt = "z".repeat(140_000);
     let script = Script::new()

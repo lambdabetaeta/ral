@@ -166,7 +166,7 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
         | Transcript::Attached(_)
         | Transcript::Rewound { .. }
         | Transcript::Cleared => admits_new_turn(state).then(|| state.clone()),
-        Transcript::System { .. } | Transcript::Gisted { .. } | Transcript::Folded => {
+        Transcript::System { .. } | Transcript::Gisted { .. } | Transcript::Folded { .. } => {
             Some(state.clone())
         }
     }

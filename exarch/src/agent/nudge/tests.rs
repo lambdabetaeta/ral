@@ -189,8 +189,7 @@ fn an_opening_line_stands_in_the_table_and_can_forge_no_row() {
         window: 200_000,
         used: 170_000,
         bytes: 0,
-        folded: None,
-        turn: 4,
+        after_fold: 170_000,
         tools: true,
     };
     let outline = log

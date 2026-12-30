@@ -42,6 +42,16 @@ impl From<Kind> for NodeKind {
     }
 }
 
+impl From<&Gist> for NodeKind {
+    fn from(gist: &Gist) -> Self {
+        if gist.waits() {
+            Self::Waits
+        } else {
+            Self::Gist
+        }
+    }
+}
+
 /// One node of `list` or `open`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -231,7 +241,7 @@ impl Context {
     fn entry(&self, node: Node<'_>, tokens: impl Fn(usize) -> u64) -> Entry {
         let (kind, text) = match node {
             Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening)),
-            Node::Gist(_, gist) => (self.gist_kind(gist), gist.words().text.clone()),
+            Node::Gist(_, gist) => (gist.into(), gist.words().text.clone()),
         };
         Entry {
             span: node.span(),
@@ -239,14 +249,6 @@ impl Context {
             when: self.when(node.span()),
             tokens: UnsignedInt(tokens(node.bytes())),
             text,
-        }
-    }
-
-    fn gist_kind(&self, gist: &Gist) -> NodeKind {
-        if self.tree.waits(gist) {
-            NodeKind::Waits
-        } else {
-            NodeKind::Gist
         }
     }
 
@@ -335,7 +337,7 @@ impl Context {
                     (turn.kind.into(), under, texts)
                 }
                 Node::Gist(span, gist) => (
-                    self.gist_kind(gist),
+                    gist.into(),
                     self.tree.above(span),
                     vec![gist.words().text.clone()],
                 ),

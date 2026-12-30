@@ -521,7 +521,7 @@ impl<S: Default> Blocks<S> {
             }
             Transcript::AssistantMessage { message, .. } => self.answered(message, event),
             Transcript::Gisted { .. }
-            | Transcript::Folded
+            | Transcript::Folded { .. }
             | Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::System { .. }

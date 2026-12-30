@@ -1,6 +1,6 @@
 # The model's context is a fold of the record
 
-**The model's context is a pure function of the session record: turns are its atom, a gist in the model's own words stands for one unbroken stretch of them and can be opened again, and the context changes only when it must be sent anew.**
+**The model's context is a pure function of the session record: turns are its atom, a gist in the model's own words stands for one unbroken stretch of them and can be opened again, and the context changes only where that at least halves what follows, or when it must be sent anew.**
 
 ## Context and record
 
@@ -20,7 +20,7 @@
 ## A picture is a row of its turn
 
 - A picture enters a turn in two ways, each as a transcript row of its own that moves no state. `exarch-look` records the file itself, in base64, with its path, while its call runs (`Looked`). A picture that came with a person's message follows the row of its message, and is admitted wherever a steering line may stand (`Attached`). The path belongs to the row and not to the `Picture`, so a message cannot bring one. There is no file to go missing, no digest, and no state between kept and named: a resume, and a reader on another machine, send the bytes the live session sent.
-- It goes where its turn goes. A rewind withdraws it, a gist hides it at the next fold, a helper born with `mnemon` inherits it with the turn (so only one started in a later turn), and an `amnemon` one never does.
+- It goes where its turn goes. A rewind withdraws it, a gist hides it once it is shown, a helper born with `mnemon` inherits it with the turn (so only one started in a later turn), and an `amnemon` one never does.
 - It is sent as a message of the user's voice. One looked at goes after the last answer of the batch, since nothing may stand between the answers to a reply's calls.
 - What is sent is a function of the record and the model: a model that cannot see is sent a line in the picture's place, and the picture again once another is chosen. So it is too for one that came with a message, if the model is changed later. The catalog says who sees, and `ModelSelection` keeps its answer for as long as the choice.
 - A picture is weighed at what the largest costs a model, whatever its file holds. A request that is too heavy in bytes is relieved as an overflow is, copying lines even where the tokens are few. The newest turn is never copied, so a turn may look at four pictures and no more (`MOST_IN_A_TURN`).
@@ -50,7 +50,10 @@
 ## The context changes only at a fold
 
 - The provider caches the longest unchanged prefix of a request, and a Claude refuses its thoughts behind a changed one ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]). An edit at turn *k* therefore rewrites everything from *k* on.
-- So a gist *waits*: it is recorded and can be opened at once, but the context goes on showing what it covers. At a *fold* all waiting gists take their places together ([[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]]). A model can write its gists ahead, as a piece of work is finished, at the price of the words.
+- So a gist *waits*: it is recorded and can be opened at once, but the context goes on showing what it covers. A *fold* from a turn shows those that begin there or later, all together ([[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]]). A model can write its gists ahead, as a piece of work is finished, at the price of the words.
+- **exarch folds from the oldest waiting gist from which on that at least halves what stands.** The newest turn counts on neither side, for no request has carried it; nor do a Claude's thoughts, for to lose them is no reason to fold. So a long call gisted in the very next one is gone from the request after it, and a small gist far back waits. Where the whole context must be sent anew, everything that waits is shown.
+- **Why half.** A fold writes again what it leaves behind its place, at the price of a write *w* and not of a cached read *r*, and saves *r* on what it takes, at every later request. If it takes at least as much as it leaves, it is paid for within *w/r − 1* requests: 24 where a read costs a twentieth and a write a quarter more than plain input, 3 where a read costs a quarter and a write nothing extra. A rule that knew the prices would gain under a hundredth.
+- A long context costs at every request, however large the window. So an agent is asked for gists past 200K tokens, or past half of a window that is smaller.
 - The model chooses the stretches and the words, because only it knows what the turns were for. exarch says when, and checks facts.
 - Where the model gives none in time, exarch copies opening lines out of the oldest turns, says that they are copied, and never speaks in the model's voice. The newest turn is never among them.
 
@@ -64,7 +67,7 @@
 ## Rejected
 
 - **A summary by a second model, or by the provider.** It loses what it omits and drifts under repetition, and costs a request when the context is fullest. A gist over gists can drift too; opening is the remedy.
-- **Editing in passing.** A cut that takes effect at once rewrites everything after it, and costs a Claude its thoughts, for each small saving.
+- **A cut wherever it lies, as soon as it is given.** It rewrites all that stands behind it, and costs a Claude the thoughts there, for however small a saving.
 - **Unfolding in place.** What is opened stands at the end, like any command's output; put back where it was, it would change the prefix.
 - **Keeping the provider's cache by requests that ask for nothing.** An entry that lives an hour covers a rest and a long command, and needs no timer. What exarch asks for at rest is gists, which shorten the next request; the agent can then only read its own turns and give them ([[invariants/an-exchange-nobody-asked-for-has-no-powers|no powers]]).
 - **Codex-style rollover.** Discards the whole history behind a server-side store with opaque item ids and a short handoff note.

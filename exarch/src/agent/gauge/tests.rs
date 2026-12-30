@@ -11,14 +11,13 @@ fn reading(window: Option<u64>, used: u64) -> Reading {
         window: Reading::assumed_window(window),
         used,
         bytes: 0,
-        folded: None,
-        turn: 1,
+        after_fold: used,
         tools: true,
     }
 }
 
 fn step(reading: Reading) -> ContextAction {
-    judge(reading, false, NudgeHistory::default()).0
+    judge(reading, NudgeHistory::default()).0
 }
 
 fn first(forced: bool) -> ContextAction {
@@ -30,55 +29,32 @@ fn first(forced: bool) -> ContextAction {
 
 #[test]
 fn the_judgment_at_and_around_each_line() {
-    for (window, mark, forced_at) in [
-        (Some(8_000), 6_400, 6_400),
-        (Some(16_384), 13_104, 13_104),
-        (Some(32_000), 25_600, 25_600),
-        (Some(64_000), 51_200, 51_200),
-        (Some(200_000), 160_000, 183_616),
-        (Some(1_000_000), 800_000, 950_000),
-        (None, 102_400, 111_616),
+    for (window, mark, target, forced_at) in [
+        (Some(8_000), 4_000, 1_600, 6_400),
+        (Some(16_384), 8_192, 3_276, 13_104),
+        (Some(32_000), 16_000, 6_400, 25_600),
+        (Some(64_000), 32_000, 12_800, 51_200),
+        (Some(128_000), 64_000, 25_600, 111_616),
+        (Some(200_000), 100_000, 40_000, 183_616),
+        (Some(1_000_000), 200_000, 50_000, 950_000),
+        (None, 64_000, 25_600, 111_616),
     ] {
         let at = |used| reading(window, used);
         assert_eq!(
-            (at(0).mark(), at(0).forced_at()),
-            (mark, forced_at),
+            (at(0).mark(), at(0).target(), at(0).forced_at()),
+            (mark, target, forced_at),
             "{window:?}"
         );
         assert_eq!(step(at(mark)), ContextAction::Rest, "{window:?}");
-        assert_eq!(step(at(mark + 1)), first(forced_at == mark), "{window:?}");
+        assert_eq!(step(at(mark + 1)), first(false), "{window:?}");
         assert_eq!(step(at(forced_at + 1)), first(true), "{window:?}");
-
-        let w = at(0).window;
-        // A fold is enough under three tenths past the mark, and under half
-        // past `forced_at`.
-        let past_mark = if forced_at == mark { w / 2 } else { w / 10 * 3 };
-        for (used, enough) in [(mark + 1, past_mark), (forced_at + 1, w / 2)] {
-            let left = |folded| Reading {
-                folded: Some(folded),
-                ..at(used)
-            };
-            assert_eq!(
-                step(left(enough - 1)),
-                ContextAction::Fold,
-                "{window:?} {used}"
-            );
-            assert!(
-                matches!(step(left(enough)), ContextAction::Nudge(_)),
-                "{window:?}"
-            );
-        }
     }
 }
 
-/// Remind every five turns, nudge twice past `forced_at`, then copy.
+/// Remind with each tenth more, nudge twice past `forced_at`, then copy.
 /// Reset below the mark.
 #[test]
 fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
-    let at = |used, turn| Reading {
-        turn,
-        ..reading(Some(200_000), used)
-    };
     let mut history = NudgeHistory::default();
     let line = |forced| {
         ContextAction::Nudge(Nudge {
@@ -86,48 +62,37 @@ fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
             first: false,
         })
     };
-    for (used, turn, expected) in [
-        (170_000, 10, first(false)),
-        (170_000, 14, ContextAction::Rest),
-        (170_000, 15, line(false)),
-        (190_000, 16, line(true)),
-        (190_000, 17, line(true)),
-        (190_000, 18, ContextAction::Copy),
-        (170_000, 30, line(false)),
-        (190_000, 31, ContextAction::Copy),
-        (100_000, 32, ContextAction::Rest),
-        (190_000, 33, first(true)),
+    for (used, expected) in [
+        (110_000, first(false)),
+        (110_000, ContextAction::Rest),
+        (120_999, ContextAction::Rest),
+        (121_000, line(false)),
+        // A fold: the tenths are counted from what it left.
+        (105_000, ContextAction::Rest),
+        (115_500, line(false)),
+        (190_000, line(true)),
+        (190_000, line(true)),
+        (190_000, ContextAction::Copy),
+        (170_000, ContextAction::Rest),
+        (190_000, ContextAction::Copy),
+        (100_000, ContextAction::Rest),
+        (190_000, first(true)),
     ] {
-        let (step, next) = judge(at(used, turn), false, history);
-        assert_eq!(step, expected, "turn {turn}");
+        let (step, next) = judge(reading(Some(200_000), used), history);
+        assert_eq!(step, expected, "{used}, {history:?}");
         history = next;
     }
 }
 
 #[test]
-fn without_tools_nothing_is_said_and_a_lost_cache_folds_what_waits() {
-    let chat = |used| Reading {
+fn without_tools_nothing_is_said() {
+    let chat = |window, used| Reading {
         tools: false,
-        ..reading(Some(200_000), used)
+        ..reading(Some(window), used)
     };
-    assert_eq!(step(chat(170_000)), ContextAction::Rest);
-    assert_eq!(step(chat(190_000)), ContextAction::Copy);
-    let small = Reading {
-        tools: false,
-        ..reading(Some(16_384), 9_000)
-    };
-    assert_eq!(step(small), ContextAction::Rest);
-    for (lost, folded, expected) in [
-        (true, Some(50), ContextAction::Fold),
-        (true, None, ContextAction::Rest),
-        (false, Some(50), ContextAction::Rest),
-    ] {
-        let reading = Reading {
-            folded,
-            ..reading(Some(200_000), 100)
-        };
-        assert_eq!(judge(reading, lost, NudgeHistory::default()).0, expected);
-    }
+    assert_eq!(step(chat(200_000, 170_000)), ContextAction::Rest);
+    assert_eq!(step(chat(200_000, 190_000)), ContextAction::Copy);
+    assert_eq!(step(chat(16_384, 9_000)), ContextAction::Rest);
 }
 
 #[test]
