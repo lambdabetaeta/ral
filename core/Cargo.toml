@@ -51,13 +51,11 @@ ral-derive = { path = "../ral-derive" }
 tempfile      = "3.27"
 os_pipe       = "1"
 dunce         = "1.0.5"
-globset       = "0.4"
 either        = "1"
 imbl          = { version = "7", features = ["serde"] }
 triomphe      = "0.1.15"
 rustc-hash    = { workspace = true }
 regex         = "1"
-regex-syntax  = "0.8"
 shlex         = { workspace = true }
 ignore        = "0.4"
 fastrand      = { workspace = true }
@@ -70,7 +68,6 @@ strsim = "0.11"
 strum         = { version = "0.28", features = ["derive"] }
 thiserror     = "2"
 ryu           = "1"
-csv           = { workspace = true }
 postcard      = { version = "1", features = ["alloc"] }
 anstyle-query = "1"
 ariadne       = "0.6"

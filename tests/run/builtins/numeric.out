@@ -6,11 +6,11 @@ float: 'inf' is not a finite number
 float: 'nan' is not a finite number
 float overflow refused
 floor: 1.0e300 is outside the integer range
-round: element 1: places must be between 0 and 308, got -1
-round: element 1: places must be between 0 and 308, got 400
+round: field "places": -1 is outside 0..=308
+round: field "places": 400 is outside 0..=308
 int: 1.0e300 is outside the integer range
 int: 3.7 is not integral
-nth: element 0: list index must be a non-negative Int, got -1
+nth: field "index": must be at least 0, got -1
 range: -2..9223372036854775807 holds 9223372036854775809 integers, over the limit of 10000000
 true
 exit: 4294967296 is outside 0..=255

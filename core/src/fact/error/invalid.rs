@@ -92,6 +92,12 @@ pub enum InvalidCause {
     Codec(CodecFailure),
 }
 
+impl From<CodecFailure> for InvalidCause {
+    fn from(cause: CodecFailure) -> Self {
+        Self::Codec(cause)
+    }
+}
+
 impl From<DecodeCause> for InvalidCause {
     fn from(cause: DecodeCause) -> Self {
         Self::Decode(cause)
@@ -326,13 +332,6 @@ pub enum JsonPointerCause {
     Scalar(JsonShape),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, strum::Display)]
-#[strum(serialize_all = "kebab-case")]
-pub enum LiteralOrRegex {
-    Literal,
-    Regex,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum CodecFailure {
     #[error("{subject}: {cause}")]
@@ -367,56 +366,36 @@ pub enum CodecFailure {
         key: String,
         found: ValueShape,
     },
-    #[error("{0}")]
-    CsvRead(CsvReadFailure),
-    #[error("CSV finalization failed: {0}")]
-    CsvFinalize(IoCause),
+    #[error(
+        "line {line}: a cell that holds a `\"` is quoted whole, and each `\"` in it is doubled"
+    )]
+    CsvQuote { line: Count },
+    #[error("line {line}: the quoted cell that opens here is never closed")]
+    CsvUnclosedQuote { line: Count },
+    #[error(
+        "line {line} has {}, but the header has {}",
+        plural(.got.to_u64(), "field"),
+        plural(.expected.to_u64(), "field")
+    )]
+    CsvRagged {
+        line: Count,
+        expected: Count,
+        got: Count,
+    },
     #[error("{0}")]
     NotJson(NotData),
     #[error("unclosed quote or trailing escape")]
     PosixSplit,
     #[error("cannot quote a string containing NUL for a POSIX shell")]
     PosixQuoteNul,
-    #[error("posix quote unclassified: {0}")]
-    PosixQuoteUnclassified(String),
     #[error("{0}")]
     Regex(RegexFailure),
-    #[error("{kind} pattern {pattern:?} matches {}", plural(.matches.to_u64(), "time"))]
-    MatchCount {
-        kind: LiteralOrRegex,
-        pattern: String,
-        matches: Count,
-    },
+    #[error("the replacement names the group `{0}`, which the pattern does not have")]
+    ReplacementGroup(String),
+    #[error("{}", miscounted(.pattern, .matches.to_u64()))]
+    MatchCount { pattern: String, matches: Count },
     #[error("'from' must be non-empty")]
     EmptyReplacementPattern,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-#[error("byte: {byte}, line: {line}, record: {record}")]
-pub struct CsvPosition {
-    pub byte: Count,
-    pub line: Count,
-    pub record: Count,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum CsvReadFailure {
-    #[error("CSV reading failed: {0}")]
-    Io(IoCause),
-    #[error("CSV field {field} is not valid UTF-8 at byte offset {valid_up_to}{}", .position.as_ref().map_or_else(String::new, |at| format!(" ({at})")))]
-    Utf8 {
-        position: Option<CsvPosition>,
-        field: Count,
-        valid_up_to: Count,
-    },
-    #[error("{}", unequal(.position.as_ref(), *.expected, *.got))]
-    UnequalLengths {
-        position: Option<CsvPosition>,
-        expected: Count,
-        got: Count,
-    },
-    #[error("CSV reading failed: {0}")]
-    Unclassified(String),
 }
 
 impl fmt::Display for InvalidFailure {
@@ -432,7 +411,7 @@ impl fmt::Display for InvalidFailure {
         }
         write!(f, "{operation}: ")?;
         write_path(&detail.path, f)?;
-        f.write_str(&self.intrinsic_description())
+        self.detail.cause.fmt(f)
     }
 }
 
@@ -447,6 +426,16 @@ fn out_of_range(value: i64, minimum: i64, maximum: i64) -> String {
             format!("must be at most {max}, got {value}")
         }
         _ => format!("{value} is outside {minimum}..={maximum}"),
+    }
+}
+
+fn miscounted(pattern: &str, matches: u64) -> String {
+    match matches {
+        0 => format!("{pattern:?} matches nothing in the input"),
+        n => format!(
+            "{pattern:?} matches {}, and must match once",
+            plural(n, "time")
+        ),
     }
 }
 
@@ -716,27 +705,6 @@ fn lost(at: &str, token: &str, cause: &JsonPointerCause) -> String {
     }
 }
 
-fn unequal(position: Option<&CsvPosition>, expected: Count, got: Count) -> String {
-    let (subject, at) = position.map_or_else(
-        || ("a CSV record".into(), String::new()),
-        |CsvPosition { byte, line, record }| {
-            (
-                format!("line {line}"),
-                format!(" (byte {byte}, record {record})"),
-            )
-        },
-    );
-    format!(
-        "{subject} has {}, but the header has {}{at}",
-        plural(got.to_u64(), "field"),
-        plural(expected.to_u64(), "field")
-    )
-}
-
-fn nonnegative_index_range(minimum: i64, maximum: i64) -> bool {
-    matches!((minimum, maximum), (0, i64::MAX))
-}
-
 /// A group that remains open at a path separator.
 fn opens_a_group(name: &str) -> bool {
     let count = |c| name.matches(c).count();
@@ -807,194 +775,18 @@ impl InvalidFailure {
         }
     }
 
-    fn intrinsic_description(&self) -> String {
-        match (
-            self.operation.as_str(),
-            self.detail.path.as_slice(),
-            &self.detail.cause,
-        ) {
-            (
-                "nth",
-                [Projection::Index(index)],
-                InvalidCause::Range {
-                    value,
-                    minimum,
-                    maximum,
-                },
-            ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
-                format!("list index must be a non-negative Int, got {value}")
-            }
-            (
-                "round",
-                [Projection::Index(index)],
-                InvalidCause::Range {
-                    minimum: 0,
-                    maximum,
-                    value,
-                },
-            ) if index.to_u64() == 1 => {
-                format!("places must be between 0 and {maximum}, got {value}")
-            }
-            (
-                _,
-                [],
-                InvalidCause::Codec(CodecFailure::MatchCount {
-                    kind,
-                    pattern,
-                    matches,
-                }),
-            ) => match (self.operation.as_str(), *kind, matches.to_u64()) {
-                ("re-replace", LiteralOrRegex::Regex, 0) => {
-                    format!("pattern {pattern:?} not found in input")
-                }
-                ("re-replace", LiteralOrRegex::Regex, n) if n > 1 => format!(
-                    "pattern {pattern:?} matches {}; must match exactly once",
-                    plural(n, "time")
-                ),
-                ("string-replace", LiteralOrRegex::Literal, 0) => {
-                    format!("'from' {pattern:?} not found in input")
-                }
-                ("string-replace", LiteralOrRegex::Literal, n) if n > 1 => format!(
-                    "'from' {pattern:?} matches {}; must match exactly once",
-                    plural(n, "time")
-                ),
-                ("re-find-match", LiteralOrRegex::Regex, 0) => {
-                    format!("no match for pattern {pattern:?}")
-                }
-                _ => self.detail.cause.to_string(),
-            },
-            _ => self.detail.cause.to_string(),
-        }
-    }
-
-    fn match_count_advice(&self, kind: LiteralOrRegex, matches: Count) -> Option<String> {
-        let advice = match (self.operation.as_str(), kind, matches.to_u64()) {
-            ("re-replace", LiteralOrRegex::Regex, 0) => {
-                "is the file already updated, or did the pattern get whitespace-mangled?"
-            }
-            ("re-replace", LiteralOrRegex::Regex, n) if n > 1 => {
-                "widen the pattern with surrounding context to disambiguate, or use re-replace-all to replace every match"
-            }
-            ("string-replace", LiteralOrRegex::Literal, 0) => {
-                "did the pattern get whitespace-mangled?"
-            }
-            ("string-replace", LiteralOrRegex::Literal, n) if n > 1 => {
-                "widen the pattern with surrounding context to disambiguate"
-            }
-            _ => return None,
-        };
-        Some(advice.into())
-    }
-
     pub(crate) fn advice(&self) -> Vec<String> {
-        if let InvalidCause::Argv { refused, .. } = &self.detail.cause {
-            return vec![refused.remedy(&self.operation)];
-        }
-        let advice = match (
-            &*self.operation,
-            self.detail.path.as_slice(),
-            &self.detail.cause,
-        ) {
-            (
-                "glob" | "glob-all",
-                [],
-                InvalidCause::Path(PathFailure::Glob {
-                    cause: GlobFailure::Syntax { component, .. },
-                    ..
-                }),
-            ) if opens_a_group(component) => Some(
-                "a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`"
-                    .into(),
-            ),
-            (
-                "glob" | "glob-all",
-                [],
-                InvalidCause::Path(PathFailure::Glob {
-                    cause: GlobFailure::PassesOver(path),
-                    ..
-                }),
-            ) => Some(format!(
-                "to list what is in it, glob and use the matches inside {}, where they are relative \
-                 to it; to name it alone, leave out `glob`; to mean the pattern, put braces round \
-                 its `[…]` or `{{…}}`: `{{[ab]}}`",
-                code(&format!("within [dir: {}] {{ … }}", quote_word(path)))
-            )),
-            ("spawn", [], InvalidCause::TitleRequired) => {
-                Some("spawn \"what it does\" { … }".into())
+        let advice = match (&*self.operation, &self.detail.cause) {
+            (operation, InvalidCause::Argv { refused, .. }) => refused.remedy(operation),
+            ("spawn" | "watch" | "detach", InvalidCause::Empty | InvalidCause::Multiline(_)) => {
+                "say what the work is in a few words, on one line: \"build the docs\"".into()
             }
-            (
-                "spawn" | "watch" | "detach",
-                [],
-                InvalidCause::Empty | InvalidCause::Multiline(_),
-            ) => {
-                Some("say what the work is in a few words, on one line: \"build the docs\"".into())
+            ("bytes-to-string", InvalidCause::Codec(CodecFailure::Utf8 { .. })) => {
+                "`str $bytes` replaces invalid UTF-8 with \u{fffd}".into()
             }
-            (
-                "nth",
-                [Projection::Index(index)],
-                InvalidCause::Range {
-                    minimum, maximum, ..
-                },
-            ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
-                Some("list indices are zero-based integers".into())
-            }
-            (
-                "ints-to-bytes",
-                [Projection::Index(_)],
-                InvalidCause::Range {
-                    minimum: 0,
-                    maximum: 255,
-                    ..
-                },
-            ) => Some("bytes must be Int values in range 0..255".into()),
-            (
-                "round",
-                [Projection::Index(index)],
-                InvalidCause::Range {
-                    minimum: 0,
-                    maximum: 308,
-                    ..
-                },
-            ) if index.to_u64() == 1 => Some("0 rounds to a whole number, 2 to hundredths".into()),
-            ("int", [], InvalidCause::NonIntegral(_)) => {
-                Some("convert with floor, which returns an Int".into())
-            }
-            (
-                "int",
-                [],
-                InvalidCause::Number {
-                    target: IntOrFloat::Int,
-                    why: NumberFault::Syntax | NumberFault::OutOfRange,
-                    ..
-                },
-            ) => Some("expected a whole-number string, e.g. int '42'".into()),
-            (
-                "float",
-                [],
-                InvalidCause::Number {
-                    target: IntOrFloat::Float,
-                    why: NumberFault::Syntax,
-                    ..
-                },
-            ) => Some("expected a numeric string, e.g. float '3.14'".into()),
-            (_, _, InvalidCause::Codec(CodecFailure::Utf8 { subject, .. })) => match subject {
-                Utf8Subject::CapturedOutput => {
-                    Some("to keep it as bytes, pipe it: `… | from-bytes`".into())
-                }
-                Utf8Subject::Input if self.operation == "bytes-to-string" => {
-                    Some("`str $bytes` replaces invalid UTF-8 with \u{fffd}".into())
-                }
-                Utf8Subject::Input | Utf8Subject::Line(_) => {
-                    Some("use from-bytes to keep raw bytes".into())
-                }
-                Utf8Subject::Path(_) => None,
-            },
-            (_, [], InvalidCause::Codec(CodecFailure::MatchCount { kind, matches, .. })) => {
-                self.match_count_advice(*kind, *matches)
-            }
-            _ => None,
+            (_, cause) => return cause.advice(),
         };
-        advice.map_or_else(|| self.detail.cause.advice(), |advice| vec![advice])
+        vec![advice]
     }
 }
 
@@ -1006,6 +798,25 @@ impl InvalidCause {
                 "to send standard error there too, write `2>&1` in place of its own redirect"
                     .into(),
             ],
+            Self::TitleRequired => vec!["spawn \"what it does\" { … }".into()],
+            Self::Path(PathFailure::Glob { cause: GlobFailure::Syntax { component, .. }, .. })
+                if opens_a_group(component) =>
+            {
+                vec!["a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`".into()]
+            }
+            Self::Path(PathFailure::Glob { cause: GlobFailure::PassesOver(path), .. }) => vec![format!(
+                "to list what is in it, glob and use the matches inside {}, where they are relative \
+                 to it; to name it alone, leave out `glob`; to mean the pattern, put braces round \
+                 its `[…]` or `{{…}}`: `{{[ab]}}`",
+                code(&format!("within [dir: {}] {{ … }}", quote_word(path)))
+            )],
+            Self::NonIntegral(_) => vec!["convert with floor, which returns an Int".into()],
+            Self::Number { target: IntOrFloat::Int, .. } => {
+                vec!["expected a whole-number string, e.g. int '42'".into()]
+            }
+            Self::Number { why: NumberFault::Syntax, .. } => {
+                vec!["expected a numeric string, e.g. float '3.14'".into()]
+            }
             Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
             Self::PackageName(_) => vec![
                 "find the name with `apt search WORD`; the only options taken are `-y`, `-q`, `-qq` and `--no-install-recommends`, and none is needed"
@@ -1084,9 +895,26 @@ impl GrantFailure {
 impl CodecFailure {
     fn advice(&self) -> Vec<String> {
         match self {
+            Self::Utf8 { subject: Utf8Subject::CapturedOutput, .. } => {
+                vec!["to keep it as bytes, pipe it: `… | from-bytes`".into()]
+            }
+            Self::Utf8 { subject: Utf8Subject::Input | Utf8Subject::Line(_), .. } => {
+                vec!["use from-bytes to keep raw bytes".into()]
+            }
             Self::CsvMissingColumn { .. } => {
                 vec!["name only columns that every row has, or give every row every column".into()]
             }
+            Self::MatchCount { matches, .. } if matches.to_u64() == 0 => {
+                vec!["was its whitespace mangled, or is the text already changed?".into()]
+            }
+            Self::MatchCount { .. } => vec![
+                "widen it with the text around it until it matches once; `re-replace-all` replaces every match"
+                    .into(),
+            ],
+            Self::ReplacementGroup(_) => vec![
+                "write `$$` for a dollar sign, and `${1}` where a letter or digit follows the group"
+                    .into(),
+            ],
             _ => Vec::new(),
         }
     }
@@ -1194,53 +1022,6 @@ mod tests {
         ] {
             assert_eq!(cause.to_string(), description);
         }
-    }
-
-    #[test]
-    fn a_numeric_remedy_is_given_only_at_its_own_operand() {
-        const BYTES: &str = "bytes must be Int values in range 0..255";
-        for (operation, index, cause, description, advice) in [
-            (
-                "nth",
-                0,
-                range(0, i64::MAX, -1),
-                "nth: element 0: list index must be a non-negative Int, got -1",
-                "list indices are zero-based integers",
-            ),
-            (
-                "round",
-                1,
-                range(0, 308, 309),
-                "round: element 1: places must be between 0 and 308, got 309",
-                "0 rounds to a whole number, 2 to hundredths",
-            ),
-            (
-                "ints-to-bytes",
-                7,
-                range(0, 255, 256),
-                "ints-to-bytes: element 7: 256 is outside 0..=255",
-                BYTES,
-            ),
-        ] {
-            let at = |operation, index: u64| invalid(operation, cause.clone()).index(index.into());
-            check(&at(operation, index), description, &[advice]);
-            let mut elsewhere = vec![
-                at("other", index),
-                invalid(operation, cause.clone()),
-                invalid(operation, cause.clone()).field("x"),
-            ];
-            if operation != "ints-to-bytes" {
-                elsewhere.push(at(operation, 1 - index));
-            }
-            for failure in elsewhere {
-                assert_eq!(failure.advice(), [] as [String; 0], "{failure:?}");
-            }
-        }
-        check(
-            &invalid("round", range(0, 17, 18)).index(1u64.into()),
-            "round: element 1: places must be between 0 and 17, got 18",
-            &[],
-        );
     }
 
     #[test]

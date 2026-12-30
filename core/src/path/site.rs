@@ -29,6 +29,8 @@ pub(in crate::path) enum Silent {
     OwnTreeRegion,
     /// Lexical parent of a spelling.
     SpelledParent,
+    /// A listed name as characters, for a glob to match.
+    GlobName,
     /// Last name of a spelling.
     SpelledName,
     /// Lexical parent, with `.` for an empty parent.

@@ -2,18 +2,17 @@
 
 use crate::data::Finite;
 use crate::error::Error;
-use crate::fact::{
-    CodecFailure, IntOrFloat, InvalidCause, LiteralOrRegex, NumberFault, Projection,
-};
+use crate::fact::{CodecFailure, IntOrFloat, InvalidCause, NumberFault, Projection};
 use crate::shell::runtime::{Settled, Value, View};
 use crate::ty::Kind;
 
 use super::util::{line_list, read_lines, regex_failure};
+use std::sync::LazyLock;
 
-/// `args[at]`, a count or a position.
-pub(super) fn as_index(args: &[Value], operation: &str, at: usize) -> Settled<usize> {
-    let index = args[at].expect_in(operation, 0, i64::MAX);
-    index.map_err(|error| error.at(Projection::Index(at.into())).into())
+/// The count or position `arg`, which `operation` calls `which`.
+pub(super) fn as_index(arg: &Value, which: &str, operation: &str) -> Settled<usize> {
+    let index = arg.expect_in(operation, 0, i64::MAX);
+    index.map_err(|error| error.at(Projection::Field(which.into())).into())
 }
 
 pub(super) fn builtin_upper(args: &[Value]) -> Settled<Value> {
@@ -42,8 +41,8 @@ pub(super) fn builtin_join(args: &[Value]) -> Settled<Value> {
 
 pub(super) fn builtin_slice(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("slice")?;
-    let start = as_index(args, "slice", 1)?;
-    let length = as_index(args, "slice", 2)?;
+    let start = as_index(&args[1], "start", "slice")?;
+    let length = as_index(&args[2], "count", "slice")?;
     Ok(Value::string(
         s.chars().skip(start).take(length).collect::<String>(),
     ))
@@ -66,23 +65,15 @@ pub(super) fn builtin_chars(args: &[Value]) -> Settled<Value> {
 pub(super) fn builtin_posix_split(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("posix-split")?;
     // shlex signals every malformed shape as a bare `None`, so one message covers all.
-    let parts = shlex::split(s).ok_or_else(|| {
-        Error::invalid("posix-split", InvalidCause::Codec(CodecFailure::PosixSplit))
-    })?;
+    let parts =
+        shlex::split(s).ok_or_else(|| Error::invalid("posix-split", CodecFailure::PosixSplit))?;
     Ok(Value::list(parts.into_iter().map(Value::string).collect()))
 }
 
 pub(super) fn builtin_posix_quote(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("posix-quote")?;
-    let quoted = shlex::try_quote(s).map_err(|error| {
-        Error::invalid(
-            "posix-quote",
-            InvalidCause::Codec(match error {
-                shlex::QuoteError::Nul => CodecFailure::PosixQuoteNul,
-                other => CodecFailure::PosixQuoteUnclassified(other.to_string()),
-            }),
-        )
-    })?;
+    let quoted = shlex::try_quote(s)
+        .map_err(|_| Error::invalid("posix-quote", CodecFailure::PosixQuoteNul))?;
     Ok(Value::string(quoted))
 }
 
@@ -105,13 +96,8 @@ pub(super) fn builtin_re_quote(args: &[Value]) -> Settled<Value> {
 }
 
 fn compile_regex(ctx: &str, pattern: &str) -> Settled<regex::Regex> {
-    regex::Regex::new(pattern).map_err(|e| {
-        Error::invalid(
-            ctx,
-            InvalidCause::Codec(CodecFailure::Regex(regex_failure(pattern, &e))),
-        )
-        .into()
-    })
+    regex::Regex::new(pattern)
+        .map_err(|e| Error::invalid(ctx, CodecFailure::Regex(regex_failure(pattern, &e))).into())
 }
 
 /// Compile `args[0]`, hand the regex to `f`.
@@ -124,20 +110,36 @@ fn with_regex(
     f(&re, args)
 }
 
+/// `text`, unless a `$` in it names a group `re` lacks, where the regex crate would write nothing.
+fn replacement<'a>(op: &str, re: &regex::Regex, text: &'a str) -> Settled<&'a str> {
+    // The `$`s as the regex crate reads them: `$$`, `${name}`, `$name`; any other is itself.
+    static DOLLAR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\$(?:\$|\{([^}]*)\}|([0-9A-Za-z_]+))").expect("a literal pattern")
+    });
+    let lacks = |name: &&str| match name.parse::<usize>() {
+        Ok(number) => number >= re.captures_len(),
+        Err(_) => !re.capture_names().flatten().any(|group| group == *name),
+    };
+    let names = DOLLAR
+        .captures_iter(text)
+        .filter_map(|dollar| dollar.get(1).or_else(|| dollar.get(2)));
+    match names.map(|name| name.as_str()).find(lacks) {
+        Some(name) => Err(Error::invalid(op, CodecFailure::ReplacementGroup(name.into())).into()),
+        None => Ok(text),
+    }
+}
+
 /// Errors unless the pattern matches exactly once, like its literal counterpart
 /// [`builtin_string_replace`]; [`builtin_replace_all`] is the every-match variant.
 pub(super) fn builtin_replace(args: &[Value]) -> Settled<Value> {
     with_regex("re-replace", args, |re, args| {
+        let with = replacement("re-replace", re, args[1].as_str("re-replace")?)?;
         let input = args[2].as_str("re-replace")?;
         let matches = re.find_iter(input).count();
         if matches != 1 {
-            return Err(
-                match_count("re-replace", LiteralOrRegex::Regex, re.as_str(), matches).into(),
-            );
+            return Err(match_count("re-replace", re.as_str(), matches).into());
         }
-        Ok(Value::string(
-            re.replace(input, args[1].as_str("re-replace")?),
-        ))
+        Ok(Value::string(re.replace(input, with)))
     })
 }
 
@@ -176,25 +178,20 @@ pub(crate) fn builtin_string_replace(args: &[Value]) -> Settled<Value> {
     let to = args[1].as_str("string-replace")?;
     let input = args[2].as_str("string-replace")?;
     if from.is_empty() {
-        return Err(Error::invalid(
-            "string-replace",
-            InvalidCause::Codec(CodecFailure::EmptyReplacementPattern),
-        )
-        .into());
+        return Err(Error::invalid("string-replace", CodecFailure::EmptyReplacementPattern).into());
     }
     let matches = occurrence_starts(input, from).len();
     if matches != 1 {
-        return Err(match_count("string-replace", LiteralOrRegex::Literal, from, matches).into());
+        return Err(match_count("string-replace", from, matches).into());
     }
     Ok(Value::string(input.replacen(from, to, 1)))
 }
 
 pub(super) fn builtin_replace_all(args: &[Value]) -> Settled<Value> {
     with_regex("re-replace-all", args, |re, args| {
+        let with = replacement("re-replace-all", re, args[1].as_str("re-replace-all")?)?;
         let input = args[2].as_str("re-replace-all")?;
-        Ok(Value::string(
-            re.replace_all(input, args[1].as_str("re-replace-all")?),
-        ))
+        Ok(Value::string(re.replace_all(input, with)))
     })
 }
 
@@ -217,7 +214,7 @@ pub(super) fn builtin_find_match(args: &[Value]) -> Settled<Value> {
         let input = args[1].as_str("re-find-match")?;
         match re.find(input) {
             Some(m) => Ok(Value::string(m.as_str())),
-            None => Err(match_count("re-find-match", LiteralOrRegex::Regex, re.as_str(), 0).into()),
+            None => Err(match_count("re-find-match", re.as_str(), 0).into()),
         }
     })
 }
@@ -262,14 +259,13 @@ fn dedent(s: &str) -> String {
         .join("\n")
 }
 
-fn match_count(operation: &str, kind: LiteralOrRegex, pattern: &str, matches: usize) -> Error {
+fn match_count(operation: &str, pattern: &str, matches: usize) -> Error {
     Error::invalid(
         operation,
-        InvalidCause::Codec(CodecFailure::MatchCount {
-            kind,
+        CodecFailure::MatchCount {
             pattern: pattern.into(),
             matches: matches.into(),
-        }),
+        },
     )
 }
 
@@ -354,9 +350,7 @@ mod tests {
             cause(builtin_string_replace(&args))
         };
         for (from, input, matches) in [("z", "abc", 0usize), ("aa", "aaa", 2)] {
-            let kind = LiteralOrRegex::Literal;
             let count = CodecFailure::MatchCount {
-                kind,
                 pattern: from.into(),
                 matches: matches.into(),
             };

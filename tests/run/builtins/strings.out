@@ -9,6 +9,8 @@ hello al
 b-b-b
 re-replace refused
 re-replace refused
+cost: $5 PRICE PRICE
+re-replace: the replacement names the group `5`, which the pattern does not have
 
 local
 -usr-local-bin

@@ -7,7 +7,7 @@ ok: re-split on a pattern
 ok: nub
 ok: re-find-match
 ok: re-find-matches
-re-find-match: no match for pattern "[0-9]+"
+re-find-match: "[0-9]+" matches nothing in the input
 ok: string-replace
-string-replace: 'from' "o" matches 2 times; must match exactly once
+string-replace: "o" matches 2 times, and must match once
 text edge tests done

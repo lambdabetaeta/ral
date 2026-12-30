@@ -13,7 +13,7 @@ const RANGE_LIMIT: usize = 10_000_000;
 
 /// `nth i xs`: the position read, at a position computed at run time.
 pub(super) fn builtin_nth(args: &[Value]) -> Settled<Value> {
-    let n = super::strings::as_index(args, "nth", 0)?;
+    let n = super::strings::as_index(&args[0], "index", "nth")?;
     Ok(expr::position(&args[1], n)?)
 }
 

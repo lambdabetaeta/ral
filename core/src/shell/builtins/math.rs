@@ -31,7 +31,7 @@ fn to_int(name: &str, args: &[Value], op: fn(f64) -> f64) -> Settled<Value> {
 pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
     let x = float("round", &args[0])?;
     let places = args[1].expect_in("round", 0, MAX_PLACES);
-    let places = places.map_err(|error| error.at(Projection::Index(1usize.into())))?;
+    let places = places.map_err(|error| error.at(Projection::Field("places".into())))?;
     let factor = 10f64.powi(places);
     let scaled = x.get() * factor;
     // From 2^53 on, 10^-places is at most the spacing of Floats at `x`, so `x` is its own rounding.

@@ -39,4 +39,12 @@ if $[$encoded != "a\n1\n"] { fail [status: 1, message: 'to-csv must encode a rec
 
 try { to-csv [a] $[[[a: [k: 1]]]] } { |e| echo $e[message] }
 
+# A quote cut short or out of place is refused, a CRLF file counts its lines once, and a BOM in a name survives.
+try { let _cut = !{to-string "a\n\"cut" | from-csv} } { |e| echo $e[message] }
+try { let _after = !{to-string "a\n\"2\"3" | from-csv} } { |e| echo $e[message] }
+try { let _bare = !{to-string "a\na\"b" | from-csv} } { |e| echo $e[message] }
+try { let _crlf = !{to-string "a,b\r\n1,2\r\n3\r\n" | from-csv} } { |e| echo $e[message] }
+let bom = !{to-csv ["\u{feff}a"] [] | from-csv}
+if $[$bom[columns] != ["\u{feff}a"]] { fail [status: 1, message: 'a BOM in a column name is lost'] }
+
 echo 'csv tests done'

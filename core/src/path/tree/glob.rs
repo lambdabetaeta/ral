@@ -4,7 +4,8 @@
 //! A pattern is lexed as a path is ([`parse_bytes`]).  Its head and the names
 //! before the first wildcard are a path, kept as written and resolved as any
 //! path is: a cwd is never pattern syntax.  Past it,
-//! names are matched as listed, a literal one byte for byte.  A head the
+//! names are matched as listed, a literal one byte for byte, a wildcard
+//! character by character.  A head the
 //! lexer reads whole (exact verbatim, device, malformed) is the pattern
 //! entire.  A name the pattern follows with a separator is a directory: a
 //! trailing one, or one before a `**` that matches nothing, asks for one.
@@ -16,34 +17,26 @@
 use super::{Filter, Walk, WalkEntry, hidden};
 use crate::fact::GlobFailure;
 use crate::path::lex::{names_a_dir, parse_bytes};
+use crate::path::site::Silent;
 use crate::path::{EntryName, Kind, LexicalPath, PathRules, Stat};
-use globset::GlobBuilder;
-use regex::bytes::{Regex, RegexBuilder};
-use regex_syntax::ast::{Ast, parse::Parser};
+use crate::site::site;
+use regex::Regex;
 use std::ffi::OsStr;
 
 enum Step {
     Literal(String),
-    Wild(Wildcard),
+    Wild(Regex),
     /// `**`: zero or more names.
     Any,
 }
 
-struct Wildcard {
-    whole: Regex,
-    /// Those of its alternatives that write a leading dot.
-    dotted: Option<Regex>,
-}
-
-impl Wildcard {
-    fn matches(&self, name: &OsStr, hidden: bool) -> bool {
-        let regex = if hidden {
-            self.dotted.as_ref()
-        } else {
-            Some(&self.whole)
-        };
-        regex.is_some_and(|regex| regex.is_match(name.as_encoded_bytes()))
+/// Whether the wildcard `regex` (see [`translate`]) matches `name`.
+fn wild_matches(regex: &Regex, name: &OsStr, hidden: bool) -> bool {
+    let name = site!(Silent::GlobName, name => to_string_lossy());
+    if !hidden {
+        return regex.is_match(&name);
     }
+    (name.strip_prefix('.')).is_some_and(|rest| regex.is_match(&format!("\0{rest}")))
 }
 
 /// How an entry matches: not at all, by its name, or as a directory, which
@@ -84,7 +77,7 @@ impl Glob {
                 ".." => return Err(GlobFailure::ParentAfterWildcard),
                 _ => {
                     let step = compile(name)?;
-                    if matches!(&step, Step::Wild(wildcard) if !wildcard.matches(name.as_ref(), false))
+                    if matches!(&step, Step::Wild(regex) if !wild_matches(regex, name.as_ref(), false))
                     {
                         unmatched.get_or_insert_with(|| raw[..end].to_owned());
                     }
@@ -155,7 +148,7 @@ impl Glob {
         let taken: Vec<(usize, usize)> = (at.iter())
             .filter_map(|&i| match self.steps.get(i)? {
                 Step::Literal(literal) => (name == literal.as_str()).then_some((i, i + 1)),
-                Step::Wild(m) => m.matches(name, hidden).then_some((i, i + 1)),
+                Step::Wild(regex) => wild_matches(regex, name, hidden).then_some((i, i + 1)),
                 Step::Any => (any && !hidden).then_some((i, i)),
             })
             .collect();
@@ -244,39 +237,87 @@ fn compile(name: &str) -> Result<Step, GlobFailure> {
         component: name.into(),
         detail,
     };
-    let glob = (GlobBuilder::new(name).backslash_escape(false).build())
-        .map_err(|error| refused(error.kind().to_string()))?;
-    let mut ast = (Parser::new().parse(glob.regex())).map_err(|e| refused(e.kind().to_string()))?;
-    let regex = |text: &str| {
-        let built = RegexBuilder::new(text).dot_matches_new_line(true).build();
-        built.map_err(|e| refused(e.to_string()))
-    };
-    Ok(Step::Wild(Wildcard {
-        whole: regex(glob.regex())?,
-        dotted: (keep_dotted(&mut ast).then(|| regex(&ast.to_string()))).transpose()?,
-    }))
+    let text = translate(name).map_err(|detail| refused(detail.into()))?;
+    let regex = Regex::new(&text).map_err(|e| refused(e.to_string()))?;
+    Ok(Step::Wild(regex))
 }
 
-/// Drop from `ast` the alternatives that do not begin by writing a dot:
-/// whether any is left.
-fn keep_dotted(ast: &mut Ast) -> bool {
-    match ast {
-        Ast::Literal(literal) => literal.c == '.',
-        Ast::Group(group) => keep_dotted(&mut group.ast),
-        Ast::Alternation(either) => {
-            either.asts.retain_mut(keep_dotted);
-            !either.asts.is_empty()
+/// One name's wildcard as a regex.  A hidden name is matched with its leading
+/// dot as `\0`: no wildcard takes it, a written `.` does where no `*` stands
+/// before it on its branch.
+fn translate(name: &str) -> Result<String, &'static str> {
+    let (mut regex, mut chars) = (String::from(r"\A"), name.chars());
+    // Per open brace: `starred` at its start, and whether a branch so far was.
+    let (mut starred, mut braces) = (false, Vec::new());
+    while let Some(c) = chars.next() {
+        match c {
+            '?' => regex += r"[^\x00]",
+            '*' => (starred, regex) = (true, regex + r"[^\x00]*"),
+            '.' if !starred => regex += r"[.\x00]",
+            '[' => chars = class(chars.as_str(), &mut regex)?.chars(),
+            '{' => {
+                braces.push((starred, false));
+                regex += "(?:";
+            }
+            ',' if let Some((at_start, any)) = braces.last_mut() => {
+                *any |= starred;
+                starred = *at_start;
+                regex.push('|');
+            }
+            '}' => {
+                starred |= braces.pop().ok_or("`}` closes no `{`; write `[}]`")?.1;
+                regex.push(')');
+            }
+            c => regex += &literal(c),
         }
-        Ast::Concat(concat) => (concat.asts.iter_mut())
-            .find(|ast| !matches!(ast, Ast::Flags(_) | Ast::Assertion(_)))
-            .is_some_and(keep_dotted),
-        _ => false,
+    }
+    if !braces.is_empty() {
+        return Err("`{` is never closed; write `[{]` for the character");
+    }
+    Ok(regex + r"\z")
+}
+
+fn literal(c: char) -> String {
+    regex::escape(c.encode_utf8(&mut [0; 4]))
+}
+
+/// Append the class that `body`, the text past a `[`, opens; the text past
+/// its `]`.  A first `]` is a member.
+fn class<'a>(body: &'a str, regex: &mut String) -> Result<&'a str, &'static str> {
+    let negated = body.strip_prefix(['!', '^']);
+    regex.push_str(if negated.is_some() { "[[^" } else { "[[" });
+    let mut chars = negated.unwrap_or(body).chars();
+    loop {
+        if let Some((name, after)) = (chars.as_str().strip_prefix("[:"))
+            .and_then(|posix| posix.split_once(":]"))
+            .filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            regex.extend(["[:", name, ":]"]);
+            chars = after.chars();
+        } else {
+            let low = (chars.next()).ok_or("`[` is never closed; write `[[]` for the character")?;
+            *regex += &literal(low);
+            let mut ahead = chars.clone();
+            if let (Some('-'), Some(high)) = (ahead.next(), ahead.next())
+                && high != ']'
+            {
+                if high < low {
+                    return Err("a range in `[…]` runs backwards; write its lower end first");
+                }
+                regex.extend(["-", &literal(high)]);
+                chars = ahead;
+            }
+        }
+        if let Some(after) = chars.as_str().strip_prefix(']') {
+            regex.push_str(r"]&&[^\x00]]");
+            return Ok(after);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Glob, GlobFailure, Step, compile};
+    use super::{Glob, GlobFailure, Step, compile, wild_matches};
 
     fn rooted(rest: &str) -> String {
         if cfg!(windows) {
@@ -360,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wildcard_matches_a_leading_dot_that_the_pattern_writes() {
+    fn a_wildcard_matches_characters_and_only_a_written_leading_dot() {
         for (pattern, name, matches) in [
             (".e*", ".env", true),
             (".*", ".env", true),
@@ -376,13 +417,21 @@ mod tests {
             ("*", ".env", false),
             ("?env", ".env", false),
             ("[.]env", ".env", false),
+            ("[[:cntrl:]]env", ".env", false),
             ("{a,b}.env", ".env", false),
+            ("*.env", ".env", false),
+            ("{,a}.env", ".env", true),
+            ("?", "é", true),
+            ("??", "é", false),
+            ("[é]*", "è", false),
+            ("??", "日本", true),
+            ("{,x}b", "b", true),
         ] {
-            let Step::Wild(wildcard) = compile(pattern).unwrap() else {
+            let Step::Wild(regex) = compile(pattern).unwrap() else {
                 panic!("{pattern} is a wildcard")
             };
             assert_eq!(
-                wildcard.matches(name.as_ref(), true),
+                wild_matches(&regex, name.as_ref(), name.starts_with('.')),
                 matches,
                 "{pattern} {name}"
             );

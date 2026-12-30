@@ -1362,7 +1362,7 @@ Codecs make every conversion between values and bytes visible in the source. A d
 
 `from-jsonl` decodes each line as `from-json` does. A blank line (only spaces, tabs and carriage returns) holds no value; a line that is not JSON is an error naming it, and a value of the wrong type is named by its position in the list, as `/1`. `from-json-at tokens` parses the whole document and decodes only the value at the RFC 6901 reference tokens `tokens`: an object member by exact key, an array element by canonical decimal index. A token that does not resolve is an error naming the pointer prefix and the object's keys or the array's length.
 
-**CSV.** Cells stay strings, so a numeric use of a cell fails at the decode, naming the column and the line of the use. A row read by labels is a record, and a row read by computed keys is a map. A duplicate header or a ragged row is an error naming it.
+**CSV.** Cells stay strings, so a numeric use of a cell fails at the decode, naming the column and the line of the use. A row read by labels is a record, and a row read by computed keys is a map. A duplicate header or a ragged row is an error naming it. A record ends at `LF`, `CRLF` or `CR`, and a blank line is passed over. A cell that holds a `"` is quoted whole, with each `"` in it doubled, and only a `,` or the end of the record follows its closing quote; a file that does otherwise is refused, naming the line.
 
 A decoder is a legal pipeline tail:
 
@@ -2674,7 +2674,7 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 `upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match.
 
-Regular expressions use the `re-` prefix. `re-quote s` is the expression for the text `s` itself, to splice into a larger one, `(?x)` included; inside a `[…]` class it stands for the characters of `s`.
+Regular expressions use the `re-` prefix. `re-quote s` is the expression for the text `s` itself, to splice into a larger one, `(?x)` included; inside a `[…]` class it stands for the characters of `s`. In the replacement of `re-replace` and `re-replace-all`, `$1`, `${1}` or `$name` is a group and `$$` a dollar; a group the pattern does not have is an error.
 
 `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values. The prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`. `indent n s` puts `n` spaces before every non-empty line, a lone `CR` counting as empty, and changes nothing else. `repeat` and `indent` fail on a negative count.
 
@@ -2763,7 +2763,7 @@ A relative path is read against the working directory, which is always absolute.
 
 A lookup that meets too many symbolic links discloses its diagnosis only where the grant admits the operation at the link where resolution stopped; otherwise it reports and records a denial. An admitted loop is an error, probes included, not absence.
 
-`glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names.
+`glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names. Names are matched by characters: `?` and `[…]` take one each.
 
 - A name that starts with `.` is matched only where the component writes that dot, as `.env`, `.e*` and `.*` do. A group that opens the component stands for its alternatives, so `{.env,x}` writes one.
 - `*`, `?` and `[…]` never match a leading dot, `[.]env` included, and no wildcard matches `.` or `..`.

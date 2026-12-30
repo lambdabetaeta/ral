@@ -23,6 +23,10 @@ try { re-replace a b 'a-a' } { |e| echo "$e[frame] refused"; return "" }
 # re-replace errors on a missing pattern
 try { re-replace xyz q 'hello' } { |e| echo "$e[frame] refused"; return "" }
 
+# a replacement names only groups the pattern has; `$$` is a dollar
+echo !{re-replace-all '(?<w>PRICE)' '$$5 ${w} $1' 'cost: PRICE'}
+try { re-replace PRICE '$5' 'PRICE'; return () } { |e| echo $e[message] }
+
 # re-split / intercalate
 let parts = re-split '/' '/usr/local/bin'
 echo $parts[0]

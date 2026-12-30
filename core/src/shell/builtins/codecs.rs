@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, CsvPosition, CsvReadFailure, DecodeCause, InvalidCause, InvalidFailure,
-    IoSubject, JsonPointerCause, JsonValueFailure, StandardStream, Utf8Subject, ValueShape,
+    CodecFailure, DecodeCause, InvalidCause, InvalidFailure, IoSubject, JsonPointerCause,
+    JsonValueFailure, StandardStream, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
     MapRef, Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
@@ -52,7 +52,7 @@ pub(super) fn builtin_from_lines(_args: &[Value], shell: &Shell) -> Settled<Valu
 pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
     let bytes = args[0].as_bytes("bytes-to-string")?;
     let text = std::str::from_utf8(bytes).map_err(|cause| {
-        codec(
+        Error::invalid(
             "bytes-to-string",
             CodecFailure::Utf8 {
                 subject: Utf8Subject::Input,
@@ -69,12 +69,7 @@ pub(crate) fn builtin_from_json(
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let text = read_stdin_text("from-json", shell)?;
-    let document = JsonDocument::parse(text.as_bytes())
-        .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
-    let value = user::read(document.root())
-        .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Number(e))))?;
-    site.admitted("from-json", Value::from(value), shell)
+    json_at("from-json", &[], site, shell)
 }
 
 /// The member or element `token` names under `json`, an object member by exact
@@ -127,24 +122,25 @@ pub(crate) fn builtin_from_json_at(
     shell: &mut Shell,
 ) -> Settled<Value> {
     const NAME: &str = "from-json-at";
-    let tokens: Vec<String> = args[0]
-        .as_list(NAME)?
-        .iter()
-        .map(|token| token.as_str(NAME).map(str::to_owned))
-        .collect::<Result<_, _>>()?;
-    let text = read_stdin_text(NAME, shell)?;
-    let document = JsonDocument::parse(text.as_bytes())
-        .map_err(|e| codec(NAME, CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
-    let mut leaf = document.root();
-    let mut at = String::new();
-    for token in &tokens {
-        leaf = step(leaf, token, &at).map_err(|why| codec(NAME, why))?;
+    let tokens = args[0].as_list(NAME)?;
+    let tokens = tokens.iter().map(|token| token.as_str(NAME));
+    json_at(NAME, &tokens.collect::<Result<Vec<_>, _>>()?, site, shell)
+}
+
+/// The value that `tokens` lead to in the document on stdin.
+fn json_at(name: &str, tokens: &[&str], site: &Site, shell: &Shell) -> Settled<Value> {
+    let refused = |cause| Error::invalid(name, CodecFailure::Json(cause));
+    let text = read_stdin_text(name, shell)?;
+    let document =
+        JsonDocument::parse(text.as_bytes()).map_err(|e| refused(JsonValueFailure::Syntax(e)))?;
+    let (mut leaf, mut at) = (document.root(), String::new());
+    for token in tokens {
+        leaf = step(leaf, token, &at).map_err(|why| Error::invalid(name, why))?;
         at.push('/');
         at.push_str(&pointer_token(token));
     }
-    let value = user::read(leaf)
-        .map_err(|e| codec(NAME, CodecFailure::Json(JsonValueFailure::Number(e))))?;
-    site.admitted(NAME, Value::from(value), shell)
+    let value = user::read(leaf).map_err(|e| refused(JsonValueFailure::Number(e)))?;
+    site.admitted(name, Value::from(value), shell)
 }
 
 /// Parse each nonblank input line as a JSON document.
@@ -163,7 +159,7 @@ pub(crate) fn builtin_from_jsonl(
         }
         let n = index + 1;
         let failure = |cause| {
-            codec(
+            Error::invalid(
                 "from-jsonl",
                 CodecFailure::JsonLine {
                     line: n.into(),
@@ -180,10 +176,6 @@ pub(crate) fn builtin_from_jsonl(
     site.admitted("from-jsonl", Value::list(records), shell)
 }
 
-fn codec(operation: &str, cause: CodecFailure) -> Error {
-    Error::invalid(operation, InvalidCause::Codec(cause))
-}
-
 /// CSV cells stay text; the site checks each row's required shape.
 pub(super) fn builtin_from_csv(
     _args: &[Value],
@@ -191,26 +183,26 @@ pub(super) fn builtin_from_csv(
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let bytes = read_stdin_bytes("from-csv", shell)?;
-    let mut rdr = csv::Reader::from_reader(bytes.as_slice());
-    let headers: Vec<String> = rdr
-        .headers()
-        .map_err(|e| codec("from-csv", CodecFailure::CsvRead(csv_failure(&e))))?
-        .iter()
-        .map(str::to_owned)
-        .collect();
+    let text = read_stdin_text("from-csv", shell)?;
+    let mut records = csv_records(&text)
+        .map_err(|e| Error::invalid("from-csv", e))?
+        .into_iter();
+    let headers = records.next().map_or_else(Vec::new, |(_, cells)| cells);
     distinct_columns("from-csv", &headers)?;
-    let mut rows = Vec::new();
-    for record in rdr.records() {
-        let record =
-            record.map_err(|e| codec("from-csv", CodecFailure::CsvRead(csv_failure(&e))))?;
-        // The reader refuses a ragged record, so the zip drops nothing.
-        let fields = headers
-            .iter()
-            .cloned()
-            .zip(record.iter().map(Value::string));
-        rows.push(Value::map(fields));
-    }
+    let rows = records
+        .map(|(line, cells)| {
+            if cells.len() != headers.len() {
+                let ragged = CodecFailure::CsvRagged {
+                    line: line.into(),
+                    expected: headers.len().into(),
+                    got: cells.len().into(),
+                };
+                return Err(Error::invalid("from-csv", ragged));
+            }
+            let cells = cells.into_iter().map(Value::string);
+            Ok(Value::map(headers.iter().cloned().zip(cells)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let columns = Value::list(headers.into_iter().map(Value::string).collect());
     let table = Value::map([
         ("columns".to_owned(), columns),
@@ -222,38 +214,84 @@ pub(super) fn builtin_from_csv(
 fn distinct_columns(operation: &str, columns: &[impl AsRef<str>]) -> Result<(), Error> {
     let mut seen = std::collections::HashSet::with_capacity(columns.len());
     match columns.iter().map(AsRef::as_ref).find(|c| !seen.insert(*c)) {
-        Some(c) => Err(codec(operation, CodecFailure::CsvDuplicateHeader(c.into()))),
+        Some(c) => Err(Error::invalid(
+            operation,
+            CodecFailure::CsvDuplicateHeader(c.into()),
+        )),
         None => Ok(()),
     }
 }
 
-fn csv_position(position: &csv::Position) -> CsvPosition {
-    CsvPosition {
-        byte: position.byte().into(),
-        line: position.line().into(),
-        record: position.record().into(),
+/// The records of `text`, each with the line it begins on. A record ends at LF, CRLF or CR, a blank
+/// line is none, and a BOM before the first is dropped.
+fn csv_records(text: &str) -> Result<Vec<(usize, Vec<String>)>, CodecFailure> {
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut line = 1;
+    let mut records = Vec::new();
+    while !rest.is_empty() {
+        if let Some(after) = after_line_end(rest) {
+            (rest, line) = (after, line + 1);
+            continue;
+        }
+        let start = line;
+        let mut cells = Vec::new();
+        loop {
+            let cell;
+            (cell, rest) = if let Some(quoted) = rest.strip_prefix('"') {
+                quoted_cell(quoted)
+                    .ok_or_else(|| CodecFailure::CsvUnclosedQuote { line: line.into() })?
+            } else {
+                let end = rest.find([',', '"', '\r', '\n']).unwrap_or(rest.len());
+                (rest[..end].to_owned(), &rest[end..])
+            };
+            line += cell.matches(['\r', '\n']).count() - cell.matches("\r\n").count();
+            cells.push(cell);
+            let Some(after) = rest.strip_prefix(',') else {
+                break;
+            };
+            rest = after;
+        }
+        records.push((start, cells));
+        if !rest.is_empty() {
+            rest =
+                after_line_end(rest).ok_or_else(|| CodecFailure::CsvQuote { line: line.into() })?;
+            line += 1;
+        }
+    }
+    Ok(records)
+}
+
+fn after_line_end(text: &str) -> Option<&str> {
+    text.strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix(['\r', '\n']))
+}
+
+/// The cell whose opening quote precedes `rest`, and what follows its closing one.
+fn quoted_cell(mut rest: &str) -> Option<(String, &str)> {
+    let mut cell = String::new();
+    loop {
+        let (text, after) = rest.split_once('"')?;
+        cell.push_str(text);
+        let Some(after) = after.strip_prefix('"') else {
+            return Some((cell, after));
+        };
+        cell.push('"');
+        rest = after;
     }
 }
 
-fn csv_failure(error: &csv::Error) -> CsvReadFailure {
-    match error.kind() {
-        csv::ErrorKind::Io(error) => CsvReadFailure::Io(crate::io::failure(error)),
-        csv::ErrorKind::Utf8 { pos, err } => CsvReadFailure::Utf8 {
-            position: pos.as_ref().map(csv_position),
-            field: err.field().into(),
-            valid_up_to: err.valid_up_to().into(),
-        },
-        csv::ErrorKind::UnequalLengths {
-            pos,
-            expected_len,
-            len,
-        } => CsvReadFailure::UnequalLengths {
-            position: pos.as_ref().map(csv_position),
-            expected: (*expected_len).into(),
-            got: (*len).into(),
-        },
-        _ => CsvReadFailure::Unclassified(error.to_string()),
-    }
+/// One record and its LF, each cell quoted where [`csv_records`] would otherwise not read it back.
+fn csv_line(cells: &[impl AsRef<str>]) -> String {
+    let quoted = |cell: &str| {
+        let blank = cell.is_empty() && cells.len() == 1;
+        if blank || cell.contains([',', '"', '\r', '\n', '\u{feff}']) {
+            format!("\"{}\"", cell.replace('"', "\"\""))
+        } else {
+            cell.to_owned()
+        }
+    };
+    let cells: Vec<_> = cells.iter().map(|cell| quoted(cell.as_ref())).collect();
+    cells.join(",") + "\n"
 }
 
 /// Records and maps share the key-ordered runtime carrier.
@@ -267,20 +305,18 @@ pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value
     distinct_columns("to-csv", &columns)?;
     if columns.is_empty() {
         return match rows.iter().next() {
-            Some(_) => Err(codec("to-csv", CodecFailure::CsvNoColumns).into()),
+            Some(_) => Err(Error::invalid("to-csv", CodecFailure::CsvNoColumns).into()),
             None => Ok(Value::UNIT),
         };
     }
-    let unwritten = |e: csv::Error| codec("to-csv", CodecFailure::CsvRead(csv_failure(&e)));
-    let mut wtr = csv::Writer::from_writer(Vec::new());
-    wtr.write_record(&columns).map_err(unwritten)?;
+    let mut text = csv_line(&columns);
     for (i, row) in rows.iter().enumerate() {
         let map = csv_row(row)?;
         let cells = columns
             .iter()
             .map(|&column| match map.get(column) {
                 Some(value) => csv_cell(value, i, column),
-                None => Err(codec(
+                None => Err(Error::invalid(
                     "to-csv",
                     CodecFailure::CsvMissingColumn {
                         row: i.into(),
@@ -290,15 +326,9 @@ pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value
                 .into()),
             })
             .collect::<Settled<Vec<_>>>()?;
-        wtr.write_record(cells).map_err(unwritten)?;
+        text.push_str(&csv_line(&cells));
     }
-    let bytes = wtr.into_inner().map_err(|e| {
-        codec(
-            "to-csv",
-            CodecFailure::CsvFinalize(crate::io::failure(e.error())),
-        )
-    })?;
-    write_encoded(&bytes, shell)
+    write_encoded(text.as_bytes(), shell)
 }
 
 /// The scheme of `to-csv` leaves open what a row is.
@@ -317,7 +347,7 @@ fn csv_cell(value: &Value, row: usize, key: &str) -> Settled<String> {
     if let Some(text) = value.scalar_text() {
         return Ok(text);
     }
-    Err(codec(
+    Err(Error::invalid(
         "to-csv",
         CodecFailure::CsvCell {
             row: row.into(),
@@ -384,7 +414,7 @@ fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
 }
 
 pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let mut json = value_to_json(&args[0]).map_err(|e| codec("to-json", e))?;
+    let mut json = value_to_json(&args[0]).map_err(|e| Error::invalid("to-json", e))?;
     json.push('\n');
     write_encoded(json.as_bytes(), shell)
 }
@@ -494,17 +524,6 @@ mod tests {
             )
             .into()))
         );
-    }
-
-    #[test]
-    fn csv_locates_a_cell_that_is_not_utf8() {
-        let read = csv::Reader::from_reader(&b"a\n\xff\n"[..]).records().next();
-        let failure = csv_failure(&read.unwrap().unwrap_err());
-        assert!(matches!(
-            failure,
-            CsvReadFailure::Utf8 { field, valid_up_to, position: Some(_) }
-                if field == 0usize.into() && valid_up_to == 0usize.into()
-        ));
     }
 
     #[test]

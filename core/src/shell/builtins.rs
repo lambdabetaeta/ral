@@ -148,10 +148,10 @@ builtin_registry! {
         doc: "re-find-matches <pattern> <s>  — all non-overlapping regex matches as a list.",
         call: |args, _mooring, _shell| strings::builtin_find_matches(args), },
     Replace { names: ["re-replace"], ty: scheme::replace_3,
-        doc: "re-replace <pattern> <repl> <s>  — replace the unique regex match of <pattern> in <s>; error on 0 or >1 matches. $1 etc. backreferences. `re-replace-all` is the one that replaces every match.",
+        doc: "re-replace <pattern> <repl> <s>  — replace the unique regex match of <pattern> in <s>; error on 0 or >1 matches. In <repl>, `$1`, `${1}` or `$name` is a group and `$$` a dollar. `re-replace-all` is the one that replaces every match.",
         call: |args, _mooring, _shell| strings::builtin_replace(args), },
     ReplaceAll { names: ["re-replace-all"], ty: scheme::replace_3,
-        doc: "re-replace-all <pattern> <repl> <s>  — replace every regex match.",
+        doc: "re-replace-all <pattern> <repl> <s>  — replace every regex match. In <repl>, `$1`, `${1}` or `$name` is a group and `$$` a dollar.",
         call: |args, _mooring, _shell| strings::builtin_replace_all(args), },
     ReQuote { names: ["re-quote"], ty: scheme::str_to_str,
         doc: "re-quote <s>  — the regex for the text <s> itself, to splice into a pattern, `(?x)` included; inside a `[…]` class it stands for the characters of <s>.",
@@ -398,7 +398,7 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("from-csv"),
         scheme::from_csv,
-        "from-csv  — decode channel CSV into the record [columns: …, rows: …]: the header's names in the file's order, and the rows, with text cells, checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
+        "from-csv  — decode channel CSV into the record [columns: …, rows: …]: the header's names in the file's order, and the rows, with text cells (a cell that holds a `\"` is quoted whole), checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
         codecs::builtin_from_csv,
     )
     .with_diagnostic(BuiltinDiagnostic::Decoder),
