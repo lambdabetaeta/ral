@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: 752a7818d
+verified_at_commit: 792c40efe
 verified_at_date: 2026-12-30
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteCell, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]
 ---
@@ -16,7 +16,7 @@ Inference must choose two things that change the checked program: whether a `let
 ## Decision
 
 - **One graph.** Value types, computation types, rows and grades are ranked slots in one union-find arena. A rank orders `Weak < Region(n) < Generic`: unification keeps the lower rank and lowers everything reachable, and a failed unification rolls back every slot write ([[invariants/a-failed-equation-leaves-the-graph-clean|a failed equation leaves the graph clean]]).
-- **Union before recursion.** Compound constructors merge their roots before they unify their children, so the equi-recursive types a program writes terminate without pair tables. A value-anchored and a computation-anchored stream are one regular tree and unify by root merging. A cycle must pass through data, checked at a bind and at a merge of two non-data constructors; row spines stay finite.
+- **Union before recursion.** Compound constructors merge their roots before they unify their children, so the equi-recursive types a program writes terminate without pair tables. The exception is a list, map, record or variant that a scheme holds and no use copies: it is compared and never united, so that no use of the scheme leaves its mark on the next, and the pairs compared are remembered for the one equation. A value-anchored and a computation-anchored stream are one regular tree and unify by root merging. A cycle must pass through data, checked at a bind and at a merge of two non-data constructors; row spines stay finite.
 - **A scheme is a graph.** `Scheme` and `Site` share one node-graph representation: free nodes carry `kind`, `deep` and `weak` inline, and cycles are back-edges. `generalize` marks `Generic` every node of a deeper region from which a variable or a grade is reached; `instantiate` copies only the `Generic` subgraph at the current rank and shares the rest; `import_scheme` allocates `weak` nodes at `Weak` and every other node at `Generic`; `snapshot_scheme` closes a scheme through `Graph::new` ([[invariants/schemes-leave-closed|schemes leave closed]]). A free grade stays quantified, weak or not.
 - **A call is split where its head returns.** `M v₁ … vₙ` takes its arguments left to right: an arrow takes one, a producer `F^ε B` with arguments left is bound and forced, `M v₁ … vᵢ to h. (force h) vᵢ₊₁ …`, with `B ≐ U C`, and a head of unknown type is equated with an arrow. Among the arguments checked together, literal blocks come last, so siblings guide a block's parameter types.
 - **One pass builds checked IR.** `Generator` owns `Unifier` and returns each node with its type; there is no inferring phase and no hole. Checking runs through tail positions (`comp_in`, `Expected`): a `let` or sequence hands its expected type to its rest, and each arm of a join meets the join target as soon as it is checked.

@@ -8,6 +8,9 @@
 //! Huet), so equi-recursive cycles — including differently anchored streams —
 //! terminate: a merge removes a class, and a bind a free one, to which it gives
 //! the other's description, so that each variable keeps the span that fixed it.
+//! A list, map, record or variant that a scheme holds and no use copies is not
+//! united: the pair is remembered for the one equation, which ends the same
+//! way, there being finitely many pairs.
 //! Binds and constructor merges
 //! walk the involved structure for cycle, depth, and kind checks. Cycles must
 //! cross data (`List`, `Map`, `Record`, `Variant`); row spines stay finite.
@@ -198,6 +201,11 @@ pub(crate) struct Unifier {
     /// Free grades waiting on a free payload, keyed on its root: if that
     /// payload excludes `Unit`, each watching grade must be `Value`.
     grade_watchers: HashMap<TyId, Vec<GradeId>>,
+    /// Scheme classes that no use copies, which one use must leave as the next
+    /// finds them.  Written by `generalize` alone, outside every transaction.
+    shared: HashSet<AnyId>,
+    /// The pairs with a `shared` side that the equation under way compares.
+    agreed: HashSet<(AnyId, AnyId)>,
     /// Untrailed per-traversal scratch for `check_depth` and `admit`.
     height: HeightScratch,
     data_walk: DataScratch,
@@ -234,6 +242,8 @@ impl Unifier {
             trail: Vec::new(),
             tx_depth: 0,
             grade_watchers: HashMap::new(),
+            shared: HashSet::new(),
+            agreed: HashSet::new(),
             height: HeightScratch::default(),
             data_walk: DataScratch::default(),
             at: None,
@@ -742,8 +752,8 @@ impl Unifier {
 
     fn weak_source(&self, root: AnyId) -> Option<WeakSource> {
         match self.rank_of(root) {
-            Rank::Weak(source) => Some(source.clone()),
-            Rank::Region(_) | Rank::Generic => None,
+            Rank::Weak(source) if !self.shared.contains(&root) => Some(source.clone()),
+            Rank::Weak(_) | Rank::Region(_) | Rank::Generic => None,
         }
     }
 
@@ -796,10 +806,12 @@ impl Unifier {
         }
         for &id in &ids {
             self.set_rank(id, Rank::Region(rank));
+            self.shared.insert(id);
         }
         ids.retain(|&id| self.is_free(id) || matches!(id, AnyId::Grade(_)));
         while let Some(id) = ids.pop() {
             self.set_rank(id, Rank::Generic);
+            self.shared.remove(&id);
             ids.extend(parents.remove(&id).into_iter().flatten());
         }
         tys.iter().map(|&ty| SchemeId(self.root(ty))).collect()
@@ -990,16 +1002,34 @@ impl Unifier {
 
     // --- Unification ---
 
+    /// One equation, as one transaction.
+    fn equation(&mut self, f: impl FnOnce(&mut Self) -> UnifyResult) -> UnifyResult {
+        self.agreed.clear();
+        self.transactional(f)
+    }
+
+    /// Records that `other` and `kept` are to be equal, uniting them unless one
+    /// is `shared`.  False if the equation already compares them.
+    fn agree(&mut self, other: TyId, kept: TyId) -> bool {
+        let pair = (AnyId::from(other), AnyId::from(kept));
+        if self.shared.contains(&pair.0) || self.shared.contains(&pair.1) {
+            self.agreed.insert(pair)
+        } else {
+            self.merge_roots(other, kept);
+            true
+        }
+    }
+
     pub(crate) fn unify_ty(&mut self, a: TyId, b: TyId) -> UnifyResult {
-        self.transactional(|u| u.unify_ty_inner(a, b, 0))
+        self.equation(|u| u.unify_ty_inner(a, b, 0))
     }
 
     pub(crate) fn unify_comp(&mut self, a: CompId, b: CompId) -> UnifyResult {
-        self.transactional(|u| u.unify_comp_inner(a, b, 0))
+        self.equation(|u| u.unify_comp_inner(a, b, 0))
     }
 
     pub(crate) fn unify_row(&mut self, a: RowId, b: RowId) -> UnifyResult {
-        self.transactional(|u| u.unify_row_inner(a, b, 0))
+        self.equation(|u| u.unify_row_inner(a, b, 0))
     }
 
     fn unify_ty_inner(&mut self, a: TyId, b: TyId, depth: u32) -> UnifyResult {
@@ -1047,7 +1077,9 @@ impl Unifier {
                 match (desc_a, desc_b) {
                     (ValDesc::List(a1), ValDesc::List(b1))
                     | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
-                        self.merge_roots(rb, ra);
+                        if !self.agree(rb, ra) {
+                            return Ok(());
+                        }
                         self.unify_ty_inner(a1, b1, depth)
                     }
                     (ValDesc::Handle(ga, ta), ValDesc::Handle(gb, tb)) => {
@@ -1062,7 +1094,9 @@ impl Unifier {
                     }
                     (ValDesc::Record(r1), ValDesc::Record(r2))
                     | (ValDesc::Variant(r1), ValDesc::Variant(r2)) => {
-                        self.merge_roots(rb, ra);
+                        if !self.agree(rb, ra) {
+                            return Ok(());
+                        }
                         self.unify_row_inner(r1, r2, depth)
                     }
                     (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) => {

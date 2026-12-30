@@ -729,3 +729,112 @@ fn a_rejected_equation_does_not_poison_what_follows() {
     );
     assert_eq!(&src[witness.range()], "to-json !{f () > out}");
 }
+
+/// Each report of `src` whole: its labels name the line and text they underline.
+fn reports(src: &str) -> Vec<String> {
+    let whole = |err: TypeError| {
+        let report = err.report();
+        let label = |part: &str, label: ral_core::diagnostic::Label| {
+            let at = label.span.expect("a located label").range();
+            let line = src[..at.start].matches('\n').count() + 1;
+            format!("{part} {line} `{}`: {}", &src[at], label.text)
+        };
+        [
+            Some(format!("{} {}", report.code, report.message)),
+            report.at.map(|at| label("at", at)),
+            report.also.map(|also| label("also", also)),
+            report.hint.map(|hint| format!("help: {hint}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+    };
+    raw_errors(src).into_iter().map(whole).collect()
+}
+
+/// The report of adding one to the record `name`, with any labels and help.
+fn not_a_number(name: &str, line: usize, also: &str) -> String {
+    format!("T0074 `{name}` is a record, but `+` adds numbers\nat {line} `${name}`: a record{also}")
+}
+
+/// What a function did with a shared record is no part of its type, so a later
+/// mistake is told of itself alone.
+#[test]
+fn a_use_leaves_no_mark_on_a_shared_record() {
+    let uses = "let f = { |x| let y = $[$x[a] + 1]; return $x }\nf $r\n$[$r + 1]";
+    for (src, line) in [
+        (format!("let r = $[[a: 1]]\n{uses}"), 4),
+        (
+            format!("let d = echo '1' | from-json\nlet r = $[[a: 1, b: $d]]\n{uses}"),
+            5,
+        ),
+        (
+            format!("let g = {{ |p|\nlet r = $[[a: 1, b: $p]]\n{uses} }}"),
+            5,
+        ),
+        (
+            "let d = echo '1' | from-json\nlet r = $[[a: 1]]\n\
+             let f = { if true { return $d } else { return $r } }\n$[$r + 1]"
+                .to_owned(),
+            4,
+        ),
+    ] {
+        assert_eq!(reports(&src), [not_a_number("r", line, "")], "{src}");
+    }
+}
+
+#[test]
+fn endless_shared_records_of_two_periods_each_keep_their_own_place() {
+    let src = "let a = { |u| let x = a $u; return [next: $x] }\n\
+               let b = { |u| let x = b $u; return [next: [next: $x]] }\n\
+               let x = a ()\nlet y = b ()\n\
+               if true { return $x } else { return $y }\n\
+               if true { return $y } else { return $x }\n\
+               $[$x + 1]\n$[$y + 1]";
+    assert_eq!(
+        reports(src),
+        [
+            not_a_number("x", 7, "\nalso 1 `[next: $x]`: this makes `x` a record"),
+            not_a_number(
+                "y",
+                8,
+                "\nalso 2 `[next: [next: $x]]`: this makes `y` a record"
+            ),
+        ]
+    );
+}
+
+/// What one equation assumed of two shared records, the next does not.
+#[test]
+fn a_wrong_use_of_shared_records_is_refused_each_time() {
+    let met = "if true { return $r } else { return $s }";
+    let src = format!("let r = $[[a: 1]]\nlet s = $[[a: 'x']]\n{met}\n{met}");
+    let report = |line| {
+        format!(
+            "T0011 an `if` returns one type, but its branches return [a: Int] and [a: String]\n\
+             at {line} `$s`: [a: String]\nalso {line} `$r`: [a: Int]"
+        )
+    };
+    assert_eq!(reports(&src), [report(3), report(4)]);
+}
+
+#[test]
+fn a_weak_field_of_a_shared_record_still_names_its_decoder() {
+    let src = "let d = echo '1' | from-json\nlet r = $[[a: 1, b: $d]]\n\
+               let x = $[$r[b] + 1]\nupper $r[b]";
+    assert_eq!(
+        reports(src),
+        [
+            "T0010 `upper` takes text (String) for `s`, but this is an Int\n\
+             at 4 `$r[b]`: an Int\n\
+             also 1 `from-json`: `from-json` left this shape undecided here\n\
+             help: a bare word is text: write a number as `$[5]`, read one from text with \
+             `int` or `float`, and make text of one with `str`\n\
+             this type is shared by every use in its unit, and another use fixed it: what \
+             `from-json` reads has one type for the whole unit, and every value it yields is \
+             checked against that type as it arrives. Write one function per shape, or decode \
+             once and bind the result"
+        ]
+    );
+}
