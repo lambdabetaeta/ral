@@ -126,7 +126,8 @@ fn draft_dir() -> Result<OwnDir, String> {
         .map_err(|e| format!("could not open editor draft directory: {e}"))
 }
 
-/// How long a draft stays that a killed window left, or that could not be read back.
+/// How long a draft stays that a window left which was killed or lost its terminal, or that
+/// could not be read back.
 const DRAFT_LIFETIME: Duration = Duration::from_hours(30 * 24);
 
 fn editor_command() -> Result<EditorCommand, String> {
@@ -170,6 +171,12 @@ impl DraftFile {
     }
 
     fn remove(self) -> Result<(), String> {
+        // An editor's backup or swap file has the draft's name in its own.
+        for name in self.dir.names().unwrap_or_default() {
+            if name != self.name && name.contains(&self.name) {
+                let _ = self.dir.remove(&name);
+            }
+        }
         self.dir.remove(&self.name).map_err(|e| {
             format!(
                 "could not remove secret editor draft at {}: {e}; remove it manually",
@@ -179,7 +186,8 @@ impl DraftFile {
     }
 
     /// Lend the draft to `edit` and, where the editor ended well, read it back.
-    /// Then remove it, however that went, but keep what cannot be read back.
+    /// Then remove it, however that went, but keep what cannot be read back, and
+    /// all where the terminal is lost: the editor may have saved into it.
     fn edit(
         self,
         edit: impl FnOnce(&Self) -> io::Result<Result<(), String>>,
@@ -187,21 +195,16 @@ impl DraftFile {
         let edited = panic::catch_unwind(AssertUnwindSafe(|| {
             edit(&self).map(|ended| ended.map(|()| self.read()))
         }));
-        if let Ok(Ok(Ok(Err(unread)))) = &edited {
+        let kept = |why: String| {
             let path = ral_core::path::shown(self.path());
-            return Ok(Err(format!("{unread}; what you wrote stays in {path}")));
-        }
-        let removed = self.remove();
+            format!("{why}; what you wrote stays in {path}")
+        };
         match edited {
-            Ok(Ok(edited)) => Ok(after_cleanup(edited.flatten(), removed, joined)),
-            Ok(Err(terminal)) => Err(match removed {
-                Ok(()) => terminal,
-                Err(removal) => {
-                    io::Error::new(terminal.kind(), joined(terminal.to_string(), removal))
-                }
-            }),
+            Ok(Ok(Ok(Err(unread)))) => Ok(Err(kept(unread))),
+            Ok(Err(terminal)) => Err(io::Error::new(terminal.kind(), kept(terminal.to_string()))),
+            Ok(Ok(edited)) => Ok(after_cleanup(edited.flatten(), self.remove(), joined)),
             Err(payload) => {
-                if let Err(removal) = removed {
+                if let Err(removal) = self.remove() {
                     ral_core::errln!("{removal}");
                 }
                 panic::resume_unwind(payload)
@@ -360,25 +363,25 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_removed_however_its_edit_ends() {
+    fn a_draft_is_removed_with_its_backups_however_its_edit_ends() {
         type Edit = fn(&DraftFile) -> std::io::Result<Result<(), String>>;
-        let endings: [(Edit, _); 4] = [
+        let endings: [(Edit, _); 3] = [
             (|draft| Ok(draft.read().map(drop)), None),
             (|_| Ok(Err("editor failed".into())), Some("editor failed")),
-            (|_| Err(std::io::Error::other("no tty")), Some("no tty")),
             (|_| panic!("the edit unwinds"), Some("unwound")),
         ];
         for (ending, says) in endings {
-            let (_dir, draft) = draft("editor-ending", "original");
-            let path = draft.path();
+            let (dir, draft) = draft("editor-ending", "original");
+            for backup in [format!("{}~", draft.name), format!(".{}.swp", draft.name)] {
+                dir.replace(&backup, b"text", Visibility::Secret).unwrap();
+            }
             let edit = std::panic::AssertUnwindSafe(|| draft.edit(ending));
             let ended = match std::panic::catch_unwind(edit) {
-                Ok(Ok(edited)) => edited.err(),
-                Ok(Err(terminal)) => Some(terminal.to_string()),
+                Ok(edited) => edited.unwrap().err(),
                 Err(_) => Some("unwound".into()),
             };
             assert_eq!(ended.as_deref(), says);
-            assert!(!path.exists());
+            assert_eq!(dir.names().unwrap(), Vec::<String>::new());
         }
     }
 
@@ -400,16 +403,21 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_that_cannot_be_read_back_is_kept_and_named() {
-        let (_dir, draft) = draft("editor-unread", "original");
-        let path = draft.path();
-        let edited = draft.edit(|draft| {
-            std::fs::write(draft.path(), b"caf\xe9").unwrap();
-            Ok(Ok(()))
-        });
-        let said = edited.unwrap().unwrap_err();
-        assert!(said.ends_with(&ral_core::path::shown(&path)), "{said}");
-        assert_eq!(std::fs::read(path).unwrap(), b"caf\xe9");
+    fn a_draft_that_cannot_be_read_back_or_lost_its_terminal_is_kept_and_named() {
+        for lost in [false, true] {
+            let (_dir, draft) = draft("editor-unread", "original");
+            let path = draft.path();
+            let edited = draft.edit(|draft| {
+                std::fs::write(draft.path(), b"caf\xe9").unwrap();
+                if lost {
+                    return Err(std::io::Error::other("no tty"));
+                }
+                Ok(Ok(()))
+            });
+            let said = edited.map_or_else(|e| e.to_string(), |edited| edited.unwrap_err());
+            assert!(said.ends_with(&ral_core::path::shown(&path)), "{said}");
+            assert_eq!(std::fs::read(path).unwrap(), b"caf\xe9");
+        }
     }
 
     #[cfg(unix)]
