@@ -140,9 +140,7 @@ pub(crate) fn preflight(
             "resume needs a launch for where the run's agents worked",
         ));
     }
-    let open = || replay.forest().iter().filter(|(_, node)| node.is_open());
-    let first_root = open()
-        .find_map(|(id, node)| node.lineage.parent().is_none().then_some(id))
+    let first_root = (replay.forest().open_roots().next())
         .ok_or_else(|| io::Error::other("no open human root to resume"))?;
     let (fleet, first_engine) = Fleet::prepare(
         cfg,
@@ -155,7 +153,7 @@ pub(crate) fn preflight(
     let mut owners = BTreeMap::<AgentId, PreparedAgent>::new();
     let mut outcomes = BTreeMap::new();
     // Ascending ID: a parent comes before its children.
-    for (id, node) in open() {
+    for (id, node) in replay.forest().iter().filter(|(_, node)| node.is_open()) {
         let above = match node.lineage.parent() {
             None => None,
             Some(parent) => match owners.get(&parent) {

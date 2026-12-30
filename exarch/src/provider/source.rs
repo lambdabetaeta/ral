@@ -424,8 +424,6 @@ mod tests {
         assert_eq!(provider.selected(), &saved);
         assert_eq!(provider.account(), &account);
         assert_eq!(account.listing(), None);
-        let catalog = &provider_source.stores().unwrap().catalog;
-        assert_eq!(catalog.cached_endpoints(&saved.model), None);
     }
 
     #[test]

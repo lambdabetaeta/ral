@@ -173,7 +173,9 @@ impl ProviderError {
                         cause,
                     });
                 }
-                if status.is_some_and(|status| status.is_server_error()) {
+                if status.is_some_and(|status| {
+                    status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
+                }) {
                     return Self::Transient { cause, attempts: 1 };
                 }
                 let text = cause.body.as_deref().unwrap_or_default();
@@ -503,8 +505,8 @@ fn documented_status(name: &str) -> Option<u16> {
     })
 }
 
-/// `Transient`'s kind label, shared with the TUI's structured renderer: a 5xx
-/// response is a server failure, anything without a status never got one — a
+/// `Transient`'s kind label, shared with the TUI's structured renderer: a 408 or
+/// 5xx response is a server failure, anything without a status never got one — a
 /// dropped connection, a timeout, a silent stream.
 pub(crate) fn transient_label(status: Option<u16>) -> &'static str {
     if status.is_some() {

@@ -304,10 +304,7 @@ pub(crate) fn admit(
     root: impl Fn(AgentId, &Replay) -> io::Result<()>,
 ) -> io::Result<ResumeEvidence> {
     let replay = &tree.replay;
-    let roots: Vec<_> = replay
-        .open()
-        .filter(|&id| parent_of(replay, id).is_none())
-        .collect();
+    let roots: Vec<_> = replay.forest().open_roots().collect();
     if roots.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -470,11 +467,7 @@ pub(crate) fn plan(
 
     let mut seeds = Vec::new();
     if let Some((kind, text)) = &options.seed {
-        let roots: Vec<_> = draft
-            .replay
-            .open()
-            .filter(|&id| parent_of(&draft.replay, id).is_none())
-            .collect();
+        let roots: Vec<_> = draft.replay.forest().open_roots().collect();
         let wanted = roots.iter().copied().filter(|&id| match kind {
             SeedKind::Prompt => roots.first() == Some(&id),
             SeedKind::Continue => draft.replay.control(id).mail().life() == Life::Interrupted,

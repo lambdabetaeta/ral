@@ -293,7 +293,7 @@ impl Agent {
         let spoke = assistant_message
             .content
             .first_text()
-            .is_some_and(|text| !text.is_empty());
+            .is_some_and(|text| !text.trim().is_empty());
         self.measure(usage, served, sent)?;
         let tool_calls = admit_assistant(&mut assistant_message);
         self.body.log.append_assistant(
@@ -534,6 +534,7 @@ impl Agent {
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
                 Err(ended) => Some(ended),
+                Ok(_) if exchange.is_cancelled() => break,
                 Ok(_) => self
                     .address()
                     .inspect(|view| view.generation() != generation)?
@@ -541,9 +542,6 @@ impl Agent {
             };
             if let Some(why) = lost {
                 self.body.log.quiesce(QuiesceReason::Engine(why))?;
-                break;
-            }
-            if exchange.is_cancelled() {
                 break;
             }
             ran |= tools::dispatch(self, exchange, call)?;

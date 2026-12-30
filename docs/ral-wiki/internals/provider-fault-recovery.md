@@ -1,12 +1,12 @@
 ---
-verified_at_commit: 1077f1371
-verified_at_date: 2026-12-25
+verified_at_commit: aa65c3b6c
+verified_at_date: 2026-12-30
 anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::deferred, retry_with_backoff, PATIENCE, ProviderError::mended_after, ProviderError::Truncated, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
 # Provider fault recovery
 
-**Recovery from a provider failure is read from the error's typed structure, never its text: each fault is a response, a transport failure or terminal, and only a 5xx, a transport failure or a waitable 429 is retried, for ten minutes.** Retry lives below the transcript ([[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]]), so the agent's nudge rules cover model behaviour only. A fault here is a transport outcome that is classified and recovered, not a status that propagates as in [[design/failure|failure]].
+**Recovery from a provider failure is read from the error's typed structure, never its text: each fault is a response, a transport failure or terminal, and only a 408, a 5xx, a transport failure or a waitable 429 is retried, for ten minutes.** Retry lives below the transcript ([[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]]), so the agent's nudge rules cover model behaviour only. A fault here is a transport outcome that is classified and recovered, not a status that propagates as in [[design/failure|failure]].
 
 ## Classification: `Fault`
 
@@ -34,7 +34,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 |---|---|---|
 | `Response` 429 naming a spent quota or credit | `Api` | no |
 | `Response` 429 otherwise | `Refused(Refusal)` | unless `Refusal::deferred` |
-| `Response` 5xx | `Transient` | yes |
+| `Response` 408 or 5xx | `Transient` | yes |
 | `Response` 413, or whose message says so (`too_large`) | `TooLarge` | no |
 | `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is one of `OVERFLOW_NAMES` | `Overflow` | no |
 | `Response` otherwise | `Api` | no |
@@ -90,7 +90,7 @@ Liveness is judged by response bytes, never by decoded model output, so a model 
 
 ## A deferred refusal
 
-A deferred refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`account_reading.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is itself deferred; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`); helpers do not, and their parent meets the same hold on its next request.
+A deferred refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`account_reading.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is itself deferred; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`), which goes, with a line that says so, once an exchange ends in a whole answer; helpers do not, and their parent meets the same hold on its next request.
 
 ## Rendering
 

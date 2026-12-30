@@ -207,21 +207,25 @@ async fn poll_for_code(
     lifetime: Duration,
 ) -> Result<PollSuccess, String> {
     let start = Instant::now();
+    let mut interval = code.interval;
     loop {
         let left = remaining(start, lifetime, EXPIRED, cancel)?;
-        let response = poll_request(client, issuer, code)
+        let sent = poll_request(client, issuer, code)
             .timeout(left.min(Duration::from_secs(30)))
             .send()
-            .await
-            .map_err(|e| format!("device token poll failed: {e}"))?;
-        if pending(response.status()) {
-            let left = remaining(start, lifetime, EXPIRED, cancel)?;
-            super::wait(Duration::from_secs(code.interval).min(left), cancel).await?;
-            continue;
+            .await;
+        match sent {
+            Ok(response) if !pending(response.status()) => {
+                let success = super::json_or_error(response, "device token poll").await?;
+                remaining(start, lifetime, EXPIRED, cancel)?;
+                return Ok(success);
+            }
+            Ok(_) => {}
+            // Unanswered is pending, at a slower pace (RFC 8628, 3.5).
+            Err(_) => interval = interval.saturating_add(5),
         }
-        let success = super::json_or_error(response, "device token poll").await?;
-        remaining(start, lifetime, EXPIRED, cancel)?;
-        return Ok(success);
+        let left = remaining(start, lifetime, EXPIRED, cancel)?;
+        super::wait(Duration::from_secs(interval).min(left), cancel).await?;
     }
 }
 

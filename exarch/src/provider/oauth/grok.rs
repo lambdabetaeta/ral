@@ -197,31 +197,26 @@ async fn poll_for_tokens(
         let left = remaining(start, lifetime, EXPIRED, cancel)?;
         wait(Duration::from_secs(interval).min(left), cancel).await?;
         let timeout = remaining(start, lifetime, EXPIRED, cancel)?.min(REQUEST_TIMEOUT);
-        // One bound covers both sending the request and reading its body.
-        let result = tokio::time::timeout(timeout, async {
-            let response = client
-                .post(token_url)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .timeout(timeout)
-                .form(&[
-                    ("grant_type", DEVICE_GRANT),
-                    ("client_id", CLIENT_ID),
-                    ("device_code", device.code.as_str()),
-                ])
-                .send()
-                .await
-                .map_err(|error| format!("xAI device token request failed: {error}"))?;
-            let status = response.status();
-            let body = response
-                .text()
-                .await
-                .map_err(|error| format!("could not read xAI device token response: {error}"))?;
-            Ok::<_, String>((status, body))
-        })
-        .await;
+        // The request's timeout covers reading its body too.
+        let request = client
+            .post(token_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(timeout)
+            .form(&[
+                ("grant_type", DEVICE_GRANT),
+                ("client_id", CLIENT_ID),
+                ("device_code", device.code.as_str()),
+            ]);
+        let answered = async {
+            let response = request.send().await?;
+            Ok::<_, reqwest::Error>((response.status(), response.text().await?))
+        };
+        // Unanswered is pending, at a slower pace (RFC 8628, 3.5).
+        let Ok((status, body)) = answered.await else {
+            interval = interval.saturating_add(5);
+            continue;
+        };
         remaining(start, lifetime, EXPIRED, cancel)?;
-        let (status, body) =
-            result.map_err(|_| "xAI device token request timed out".to_string())??;
         if status.is_success() {
             let raw = serde_json::from_str(&body)
                 .map_err(|error| format!("could not parse xAI device token response: {error}"))?;
@@ -546,16 +541,32 @@ mod tests {
     #[tokio::test]
     async fn a_pending_code_is_polled_until_the_issuer_grants_it() {
         let pending = json!({"error": "authorization_pending"});
-        let mut peer = Peer::replying([(400, pending), (200, token_json())]).await;
+        let mut peer = Peer::start().await;
+        peer.hang_up();
+        peer.reply(400, &pending.to_string());
+        peer.reply(200, &token_json().to_string());
         let exchanges = std::cell::Cell::new(0);
         let on_phase = |phase| {
             assert!(matches!(phase, LoginPhase::ExchangingCode));
             exchanges.set(exchanges.get() + 1);
         };
-        let token = poll(&peer.url, 0, MINUTE, on_phase, &Arc::default()).await;
+        // Real time for the sockets, then a leap through the slower pace's wait.
+        let hurry = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_millis(100)).await;
+                tokio::time::resume();
+            }
+        };
+        let cancel = Arc::default();
+        let token = tokio::select! {
+            token = poll(&peer.url, 0, MINUTE, on_phase, &cancel) => token,
+            () = hurry => unreachable!(),
+        };
         assert_eq!(token.unwrap().issued, "subject");
         assert_eq!(exchanges.get(), 1);
-        for _ in 0..2 {
+        for _ in 0..3 {
             let form = peer.request().await.form();
             assert_eq!(form["grant_type"], DEVICE_GRANT);
             assert_eq!(form["client_id"], CLIENT_ID);

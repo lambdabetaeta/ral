@@ -325,9 +325,6 @@ pub struct ModelCatalog<S: ModelSource> {
     /// The directory of [`CACHE_FILE`], written only under this lock; `None`
     /// keeps nothing on disk.
     cache: Mutex<Option<OwnDir>>,
-    /// Keyed by `OpenRouter` model id. Memo-only: serving-provider availability
-    /// is volatile and the fetch cheap, so it is refetched, never persisted.
-    endpoints: Mutex<BTreeMap<String, Vec<ProviderEndpoint>>>,
 }
 
 impl<S: ModelSource> ModelCatalog<S> {
@@ -357,7 +354,6 @@ impl<S: ModelSource> ModelCatalog<S> {
         Self {
             source,
             cache: Mutex::default(),
-            endpoints: Mutex::default(),
         }
     }
 
@@ -408,13 +404,7 @@ impl<S: ModelSource> ModelCatalog<S> {
         Ok(models)
     }
 
-    /// `model`'s serving providers if already fetched this session.
-    pub(super) fn cached_endpoints(&self, model: &str) -> Option<Vec<ProviderEndpoint>> {
-        self.endpoints.lock_ignore_poison().get(model).cloned()
-    }
-
-    /// `model`'s serving providers as `account`'s service lists them: as
-    /// fetched, else fetched and kept.
+    /// `model`'s serving providers as `account`'s service lists them now.
     ///
     /// # Errors
     /// The fetch's own reason.
@@ -424,14 +414,7 @@ impl<S: ModelSource> ModelCatalog<S> {
         model: &str,
         admit: &Admission,
     ) -> Result<Vec<ProviderEndpoint>, String> {
-        if let Some(cached) = self.cached_endpoints(model) {
-            return Ok(cached);
-        }
-        let fetched = self.source.endpoints(account, model, admit)?;
-        self.endpoints
-            .lock_ignore_poison()
-            .insert(model.to_string(), fetched.clone());
-        Ok(fetched)
+        self.source.endpoints(account, model, admit)
     }
 }
 

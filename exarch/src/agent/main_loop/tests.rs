@@ -681,6 +681,12 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
     let stands = SessionScope::default();
     agent.record_failure(&limit(), &stands).unwrap();
     assert!(booked(&agent), "as it would for a person");
+
+    for (reply, left) in [(Reply::stopped("half"), true), (Reply::text("back"), false)] {
+        set_provider(&mut agent, claude(Script::new().then(reply)));
+        human_exchange(&mut agent, "go on");
+        assert_eq!(booked(&agent), left);
+    }
 }
 
 #[test]

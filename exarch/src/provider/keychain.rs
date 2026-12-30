@@ -96,16 +96,7 @@ impl Keychain {
     /// keychain, a read-only state directory, a fallback file that cannot be
     /// read and so is not written over — never a bare error code.
     pub fn store(self, id: &str, address: &str, key: &Secret) -> Result<(), String> {
-        let kept = format!("{address}\n{}", key.expose());
-        let Some(entry) = self.entry(id)? else {
-            let _lock = self.lock()?;
-            let mut keys = self.read_fallback()?;
-            keys.insert(id.to_string(), kept);
-            return self.write_fallback(&keys);
-        };
-        entry
-            .set_password(&kept)
-            .map_err(|e| format!("could not keep the {id} key in {OS_VAULT_NAME}: {e}"))
+        self.keep(id, Some(&format!("{address}\n{}", key.expose())))
     }
 
     /// Forget `id`'s key.  Forgetting one that was never kept is not an
@@ -116,20 +107,48 @@ impl Keychain {
     /// give it up, or if the fallback file cannot be read and so is not
     /// written over.
     pub fn forget(self, id: &str) -> Result<(), String> {
-        let Some(entry) = self.entry(id)? else {
-            let _lock = self.lock()?;
-            let mut keys = self.read_fallback()?;
-            if keys.remove(id).is_none() {
-                return Ok(());
-            }
-            return self.write_fallback(&keys);
+        self.keep(id, None)
+    }
+
+    /// Make `kept` the key of `id`, or keep none. A credential manager is changed only once the
+    /// file holds no key for `id`, so that no older one outlives a newer.
+    fn keep(self, id: &str, kept: Option<&str>) -> Result<(), String> {
+        let manager = self.entry(id)?;
+        let _lock = self.lock()?;
+        let mut keys = self.read_fallback()?;
+        let filed = kept.filter(|_| manager.is_none());
+        let old = match filed {
+            Some(key) => keys.insert(id.to_string(), key.to_string()),
+            None => keys.remove(id),
         };
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!(
-                "could not forget the {id} key in {OS_VAULT_NAME}: {e}"
-            )),
+        if filed.is_some() || old.is_some() {
+            self.write_fallback(&keys)?;
         }
+        let Some(entry) = manager else {
+            return Ok(());
+        };
+        self.state()?.sync()?;
+        let (verb, done) = match kept {
+            Some(key) => ("keep", entry.set_password(key)),
+            None => match entry.delete_credential() {
+                Err(keyring::Error::NoEntry) => ("forget", Ok(())),
+                done => ("forget", done),
+            },
+        };
+        done.map_err(|e| {
+            let why = format!("could not {verb} the {id} key in {OS_VAULT_NAME}: {e}");
+            let Some(old) = old else {
+                return why;
+            };
+            keys.insert(id.to_string(), old);
+            match self.write_fallback(&keys) {
+                Ok(()) => why,
+                Err(lost) => format!(
+                    "{why}; and the key that {FALLBACK_FILE} held for it is lost, since it could \
+                     not be put back: {lost}"
+                ),
+            }
+        })
     }
 
     /// This app's entry for `id`, or `None` on a computer with no

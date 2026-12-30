@@ -121,7 +121,7 @@ fn export_standing(
         let name = tree.replay.head(id).started.name.as_str();
         (id, node.lineage, name)
     });
-    let id = select_agent(agent, heads)?;
+    let id = select_agent(agent, tree.replay.forest().open_roots(), heads)?;
     let rendered = rendered(tree.records(id)?)?;
     #[cfg(test)]
     BEFORE_EXPORT_SYNC.with(|before| before.take().map_or(Ok(()), |before| before()))?;
@@ -143,8 +143,14 @@ fn export_standing(
 
 fn select_agent<'a>(
     selector: Option<&str>,
+    mut open_roots: impl Iterator<Item = AgentId>,
     heads: impl Iterator<Item = (AgentId, Lineage, &'a str)> + Clone,
 ) -> io::Result<AgentId> {
+    if selector.is_none()
+        && let (Some(id), None) = (open_roots.next(), open_roots.next())
+    {
+        return Ok(id);
+    }
     let explicit_id = selector.and_then(|s| s.strip_prefix("id:"));
     let number = explicit_id.or(selector).and_then(|s| s.parse::<u64>().ok());
     if explicit_id.is_some() && number.is_none() {

@@ -244,12 +244,10 @@ impl Resume {
     /// Whether each open human root's recorded selection has an account with a credential.
     pub(crate) fn runnable(&self, provider_source: &ProviderSource) -> Result<(), String> {
         let replay = &self.tree.replay;
-        (replay.forest().iter())
-            .filter(|(_, node)| node.is_open() && node.lineage.parent().is_none())
-            .try_for_each(|(id, _)| {
-                let saved = replay.control(id).model().selected();
-                provider_source.account_for(saved).map(drop)
-            })
+        replay.forest().open_roots().try_for_each(|id| {
+            let saved = replay.control(id).model().selected();
+            provider_source.account_for(saved).map(drop)
+        })
     }
 }
 

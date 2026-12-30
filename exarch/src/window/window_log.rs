@@ -96,10 +96,7 @@ impl WindowLog {
     /// Whether `agent` is the one open agent without a parent.
     #[must_use]
     pub fn only_root(&self, agent: AgentId) -> bool {
-        (self.ledger.forest().iter())
-            .filter(|(_, node)| node.is_open() && node.lineage.parent().is_none())
-            .map(|(id, _)| id)
-            .eq([agent])
+        self.ledger.forest().open_roots().eq([agent])
     }
 
     pub(crate) fn name(&self, agent: AgentId) -> Option<&str> {

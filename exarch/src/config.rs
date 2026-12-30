@@ -706,6 +706,14 @@ mod tests {
                 "holds no user name",
             ),
             (
+                "x: [endpoint: 'https://x/?sk-secret', protocol: 'completions']",
+                "no user name, `?` or `#`",
+            ),
+            (
+                "x: [endpoint: 'https://x/#sk-secret', protocol: 'completions']",
+                "no user name, `?` or `#`",
+            ),
+            (
                 "x: [endpoint: 'https://x/', protocol: 'sk-secret']",
                 "unknown protocol; expected",
             ),

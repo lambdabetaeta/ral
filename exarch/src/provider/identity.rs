@@ -359,7 +359,7 @@ impl Service {
     ///
     /// # Errors
     /// A name that is a built-in service's, or whose key would be; an address with
-    /// no `http` scheme, or with a user name. Neither is quoted.
+    /// no `http` scheme, or with a user name, a query or a fragment. None is quoted.
     pub fn declared(
         name: ServiceName,
         endpoint: &str,
@@ -385,10 +385,12 @@ impl Service {
                 matches!(url.scheme(), "http" | "https")
                     && url.username().is_empty()
                     && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
             })
             .ok_or(
                 "'endpoint' must be an address that begins with http:// or https:// and holds no \
-                 user name. What was written is not shown, in case it is a key",
+                 user name, `?` or `#`. What was written is not shown, in case it is a key",
             )?;
         // Paths are joined onto it as text.
         let slash = if endpoint.as_str().ends_with('/') {

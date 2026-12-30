@@ -41,7 +41,14 @@ impl Forest {
 
     /// Whether an agent of the human's is open.
     pub(crate) fn answers(&self) -> bool {
-        (self.iter()).any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
+        self.open_roots().next().is_some()
+    }
+
+    /// The open agents without a parent, ascending.
+    pub(crate) fn open_roots(&self) -> impl Iterator<Item = AgentId> {
+        (self.iter())
+            .filter(|(_, node)| node.is_open() && node.lineage.parent().is_none())
+            .map(|(id, _)| id)
     }
 
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (AgentId, &Node)> + Clone {

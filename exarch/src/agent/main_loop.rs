@@ -231,6 +231,13 @@ impl Agent {
     /// is not followed by another request unasked, nor is exarch's own question.
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
         let ended = self.carry(exchange);
+        if matches!(ended, Ok(Outcome::Complete | Outcome::Replied)) && !self.body.nudges.asking() {
+            let text = "the model answers again, so nothing is resumed at the reset: if work is \
+                        left, say so";
+            let note = vec![Forensic::SystemNote { text: text.into() }.into()];
+            // The emitter's fault tells of a failure.
+            let _ = (self.body.schedules).unschedule(&self.mailbox, RESUME_LABEL, note);
+        }
         self.body.nudges.rest = match ended {
             Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),
             _ => IdleQuestion::Quiet,

@@ -200,6 +200,7 @@ fn a_json_reply_is_judged_by_the_status_its_body_names() {
         (json!({"error": {"code": "503"}}), Some(503), "server error"),
         (json!({"error": {"code": 429}}), Some(429), "rate limited"),
         (json!({"code": 503}), Some(503), "server error"),
+        (json!({"code": 408}), Some(408), "server error"),
         (json!({"error": {"code": 400}}), Some(400), "api error"),
         (json!({"code": 999}), Some(999), "api error"),
         (json!({"error": {"code": 99}}), None, "api error"),
