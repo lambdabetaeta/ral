@@ -13,7 +13,17 @@ Every `ral` call ends with `TURN: N`, the id of its turn. A stretch is `$[[from:
 - A gist may open into 20 turns and gists at most. Over a longer stretch, give gists for its parts in the same list, as above; cut where the work turns.
 - An older gist is covered whole or left alone. The same stretch again replaces its words.
 
-**A gist waits.** It is recorded at once, but your context goes on showing the turns it covers until the context must be sent anew anyway or nears the model's window; then all waiting gists take their places together. So it costs nothing to write ahead: when a piece of work is finished, give its gist along with your next command. When you are told that your context is getting large, give gists for all that is finished.
+**Give gists early and often.** A gist waits: it is recorded at once, but your context goes on showing the turns it covers until the context must be sent anew anyway or nears the model's window; then all waiting gists take their places together. So an early gist costs only its words, and hides nothing that you still need. Do not wait to be told that your context is getting large:
+
+- **When a call fails, begin the very next one with its gist:** what you tried, the error exactly, and what you make of it. Only a failure as short as its gist would be needs none.
+- When a piece of work is finished, begin the next call with its gist. When a failure has been overcome, that gist covers the failed turns too, and says what was wrong.
+
+After two pages of compile errors in turn 71:
+
+    exarch-context `gist [
+      [from: $[71], to: $[71], text: #'cargo test -p cli failed: E0502 at src/cli/parse.rs:88, `opts` still borrowed by the closure at 84; all other errors follow from it. To try: take the name out before the closure.'#],
+    ]
+    sed -n 78,92p src/cli/parse.rs
 
 If you give none, exarch copies opening lines out of the older turns in their place. They tell you less than your own words would.
 
