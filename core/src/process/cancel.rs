@@ -1,7 +1,8 @@
 //! Cooperative structured-concurrency cancellation.
 //!
-//! A scope observes the join of its flag and its ancestors' flags, subject
-//! to cleanup shields. Blocked waits recheck cancellation each [`POLL_SLICE`].
+//! A scope observes the join of its flag and its ancestors' flags, and of the
+//! clocks they read (a time limit, or the signals of this process), subject to
+//! cleanup shields. Blocked waits recheck cancellation each [`POLL_SLICE`].
 //!
 //! Hosts receive ambient requests through [`forward_ambient`] and deliver
 //! them as `Control`. Shutdown persists for future listeners; interrupts
@@ -101,12 +102,14 @@ impl CancelCause {
 
 // ── The ambient causes ─────────────────────────────────────────────────────
 
-/// The process-wide shutdown request, a [`RootCause`]'s encoding.  Absolute
-/// and one-way, so a signal delivered before a host listens still reaches it.
-static REQUESTED_ROOT: AtomicU8 = AtomicU8::new(0);
+/// The strongest cause that ends this process, a [`CancelCause`]'s code.
+/// Absolute and one-way, so a signal delivered before a host listens still
+/// reaches it.
+pub(super) static ENDING: AtomicU8 = AtomicU8::new(0);
 
 /// Interrupts raised so far.  Only its own modification order is load-bearing:
-/// it orders each interrupt against a listener's registration.
+/// it orders each interrupt against a listener's registration or a scope's
+/// making.
 static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 
 /// Interrupts raised so far: a reader tells whether one landed since it looked.
@@ -128,14 +131,14 @@ pub fn request_interrupt() {
 /// listener, whenever it registers.  Async-signal-safe, as
 /// [`request_interrupt`] is.
 pub fn request_root_cancel(cause: RootCause) {
-    REQUESTED_ROOT.fetch_max(cause as u8, Ordering::Release);
+    ENDING.fetch_max(cause as u8, Ordering::Release);
     super::reaper::kick();
 }
 
 /// Clear the shutdown request between tests sharing this process.
 #[cfg(test)]
 pub(crate) fn clear_root_request() {
-    REQUESTED_ROOT.store(0, Ordering::Release);
+    ENDING.store(0, Ordering::Release);
 }
 
 // ── Forwarding the ambient causes ──────────────────────────────────────────
@@ -149,7 +152,6 @@ pub enum Ambient {
 
 impl Ambient {
     /// The cause a scope hearing this records.
-    #[cfg(unix)]
     pub(crate) fn cause(self) -> CancelCause {
         match self {
             Self::Interrupt => CancelCause::Interrupted,
@@ -159,7 +161,6 @@ impl Ambient {
 
     /// Raise this for every listener.  Async-signal-safe, as
     /// [`request_interrupt`] and [`request_root_cancel`] are.
-    #[cfg(unix)]
     pub(crate) fn raise(self) {
         match self {
             Self::Interrupt => request_interrupt(),
@@ -218,7 +219,7 @@ pub fn forward_ambient(
 /// raise arrives here off signal context.
 pub(crate) fn scan_ambient() {
     let interrupts = INTERRUPTS.load(Ordering::Acquire);
-    let root = REQUESTED_ROOT.load(Ordering::Acquire);
+    let root = ENDING.load(Ordering::Acquire);
     for (_, l) in LISTENERS.lock_ignore_poison().iter_mut() {
         if interrupts > l.interrupts_heard {
             l.interrupts_heard = interrupts;
@@ -340,8 +341,18 @@ struct Vertex {
     parent: Option<Arc<Self>>,
     /// `Some(grace)` on a cleanup's node: masked for `grace` from the strike.
     shield: Option<Duration>,
-    /// Past this instant the node is struck with `TimedOut`, as at it.
-    until: Option<Instant>,
+    clock: Option<Clock>,
+}
+
+/// What strikes a node besides its owner.
+#[derive(Debug, Clone, Copy)]
+enum Clock {
+    /// `TimedOut`, from this instant on.
+    Until(Instant),
+    /// The cause in `ENDING`.
+    Process,
+    /// `Interrupted`, once `INTERRUPTS` has passed this count.
+    Interrupts(u64),
 }
 
 /// The joined cause, the outermost node attaining it, and the earliest strike.
@@ -372,10 +383,16 @@ fn struck(node: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
         let at = node.cancelled_at.get();
         hit(cause, *at.expect("a struck node has its instant"))
     });
-    let timed = (node.until)
-        .filter(|&until| now() >= until)
-        .map(|until| hit(CancelCause::TimedOut, until));
-    join(flag, timed)
+    // A signal's instant is that of its first reading, so a shield's grace ends.
+    let read = |cause| hit(cause, *node.cancelled_at.get_or_init(now));
+    let clocked = node.clock.and_then(|clock| match clock {
+        Clock::Until(until) => (now() >= until).then(|| hit(CancelCause::TimedOut, until)),
+        Clock::Process => CancelCause::from_repr(ENDING.load(Ordering::Acquire)).map(read),
+        Clock::Interrupts(seen) => {
+            (INTERRUPTS.load(Ordering::Acquire) > seen).then(|| read(CancelCause::Interrupted))
+        }
+    });
+    join(flag, clocked)
 }
 
 fn now() -> Instant {
@@ -444,14 +461,14 @@ fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
 fn mint(
     parent: Option<&Arc<Vertex>>,
     shield: Option<Duration>,
-    until: Option<Instant>,
+    clock: Option<Clock>,
 ) -> Arc<Vertex> {
     Arc::new(Vertex {
         flag: AtomicU8::new(0),
         cancelled_at: OnceLock::new(),
         parent: parent.cloned(),
         shield,
-        until,
+        clock,
     })
 }
 
@@ -468,8 +485,8 @@ impl Scope {
 
     /// A child that is timed out once `limit` has passed.
     pub fn child_for(&self, limit: Duration) -> ScopeNode {
-        let until = now().checked_add(limit);
-        ScopeNode(Self(mint(Some(&self.0), None, until)))
+        let clock = now().checked_add(limit).map(Clock::Until);
+        ScopeNode(Self(mint(Some(&self.0), None, clock)))
     }
 
     /// A cleanup's scope: masked against every ancestor cause below `Aborted`
@@ -547,6 +564,11 @@ impl SessionScope {
         Self(ScopeNode(Scope(mint(None, None, None))))
     }
 
+    /// The root of all this process does: a signal that ends the process ends it.
+    pub fn of_process() -> Self {
+        Self(ScopeNode(Scope(mint(None, None, Some(Clock::Process)))))
+    }
+
     /// Record `cause` on the root, reaching the foreground run and every
     /// worker at once.
     pub fn cancel(&self, cause: RootCause) {
@@ -565,6 +587,13 @@ impl Default for SessionScope {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A scope of this process that lasts until the next signal to it.
+pub fn until_a_signal() -> ScopeNode {
+    let clock = Clock::Interrupts(INTERRUPTS.load(Ordering::Acquire));
+    let root = SessionScope::of_process();
+    ScopeNode(Scope(mint(Some(&root.0.0.0), None, Some(clock))))
 }
 
 /// Serialize access across tests, recovering the lock after a panic.
@@ -663,7 +692,7 @@ mod tests {
         assert_eq!(worker.cause(), Some(CancelCause::Terminated));
     }
 
-    /// A root cause escalates as the cause it records, so `REQUESTED_ROOT`'s
+    /// A root cause escalates as the cause it records, so `ENDING`'s
     /// `fetch_max` keeps the strongest.
     #[test]
     fn a_root_cause_is_encoded_as_its_cause() {
@@ -784,6 +813,36 @@ mod tests {
         let (parent, node) = pair();
         parent.cancel(CancelCause::Aborted);
         assert_eq!(node.shielded(GRACE).cause(), Some(CancelCause::Aborted));
+    }
+
+    #[test]
+    fn a_scope_until_a_signal_hears_only_what_comes_after_it() {
+        let _serial = REQUEST_SERIAL.lock();
+        clear_root_request();
+        request_interrupt();
+        let scope = until_a_signal();
+        assert_eq!(scope.cause(), None);
+        request_interrupt();
+        assert_eq!(scope.cause(), Some(CancelCause::Interrupted));
+        request_root_cancel(RootCause::Terminated);
+        assert_eq!(until_a_signal().cause(), Some(CancelCause::Terminated));
+        clear_root_request();
+    }
+
+    #[test]
+    fn a_signals_grace_runs_from_its_first_reading() {
+        let _serial = REQUEST_SERIAL.lock();
+        clear_root_request();
+        let _clock = TestClock::enter(Instant::now());
+        let shield = until_a_signal().shielded(GRACE);
+        request_interrupt();
+        TestClock::advance(GRACE);
+        assert_eq!(shield.cause(), None, "first read here");
+        TestClock::advance(GRACE / 2);
+        assert_eq!(shield.cause(), None);
+        TestClock::advance(GRACE / 2);
+        assert_eq!(shield.cause(), Some(CancelCause::Interrupted));
+        clear_root_request();
     }
 
     /// Bounds the wait for what a forwarder is owed.
