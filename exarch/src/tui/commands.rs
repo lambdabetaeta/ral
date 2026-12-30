@@ -264,7 +264,7 @@ fn change_accounts(
                 && app.overlay_gen == opened
             {
                 // It would take the keys of a prompt that is being typed.
-                if app.prompt_state.takes_recall() {
+                if app.prompt_state.is_idle() {
                     open(app, provider_source, ctx.account_store);
                 } else {
                     let ready = "the accounts are read: give the command again to change them";

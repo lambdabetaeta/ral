@@ -95,14 +95,18 @@ impl PromptState {
         (self.history.record(&draft)).map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
     }
 
+    /// Whether nothing is being typed, in the draft or a search.
+    pub(super) fn is_idle(&self) -> bool {
+        self.editor.is_empty() && !self.is_searching() && !self.editor.is_searching()
+    }
+
     /// Whether Up may take the queued prompts back for revision: not over a draft,
     /// so it never discards typed text.
     pub(super) fn takes_recall(&self) -> bool {
-        !(self.is_searching()
-            || self.editor.is_searching()
-            || !self.editor.is_insert_mode()
-            || !(self.editor.is_empty() && self.pictures.is_empty())
-            || self.preparing)
+        self.is_idle()
+            && self.editor.is_insert_mode()
+            && self.pictures.is_empty()
+            && !self.preparing
     }
 
     /// Put messages that came back ahead of the draft, words and pictures.

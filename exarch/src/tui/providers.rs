@@ -780,6 +780,9 @@ mod tests {
                     reread: &|| account_store.restate(Ok(vec![stated.clone()])),
                     ..ctx()
                 };
+                // A command leaves the pictures in the box, where nothing is being typed.
+                let seen = crate::picture::Picture::of(crate::picture::tests::SEEN).unwrap();
+                app.prompt_state.pictures.push(seen);
                 let _ = route_submit("/providers".into(), &mut app, &ctx);
                 let opened = inbox.recv_timeout(crate::tui::app::tests::WAIT).unwrap();
                 opened(&mut app, &ctx);

@@ -20,6 +20,13 @@ fn a_folded_line_keeps_its_indentation() {
     let rows = ["  return a", "  + 👩‍💻👩‍💻 b"];
     assert_eq!(folded(&["  return a + 👩‍💻👩‍💻 b"]), rows);
     assert_eq!(folded(&["  ", "return a + 👩‍💻👩‍💻 b"]), rows);
+    assert_eq!(folded(&["      ab cdef"]), ["      ab", "     cdef"]);
+}
+
+#[test]
+fn a_control_is_spelled_out_but_for_a_line_ending() {
+    let laid = |held: &'static str| text(&wrap_line(&Line::raw(held), 40)[0]);
+    assert_eq!(laid("a\u{1b}b\r"), "a\\u{1B}b");
 }
 
 /// What is cut is a prefix and an `…`, at every width, to nothing at none.

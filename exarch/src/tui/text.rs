@@ -203,10 +203,11 @@ pub(super) fn hang(
 }
 
 /// `line` with a cell for all that it holds: a tab as four blanks, and what else the
-/// screen would drop spelled out.
+/// screen would drop spelled out, but for the `\r` of a line's ending.
 fn inked(line: &Line<'static>) -> Line<'static> {
     let ink = |s: &Span<'static>| {
-        let text = s.content.replace('\t', "    ").replace('\n', " ");
+        let text = s.content.trim_end_matches('\r');
+        let text = text.replace('\t', "    ").replace('\n', " ");
         Span::styled(printable(&text), line.style.patch(s.style))
     };
     line.spans.iter().map(ink).collect()
@@ -215,21 +216,24 @@ fn inked(line: &Line<'static>) -> Line<'static> {
 /// Lay one logical line out as rows no wider than `width`, word-aware and
 /// style-preserving; laying a row out again changes nothing.
 ///
-/// Continuations re-indent to the line's own leading blanks, so a wrapped
-/// prompt echo or code row folds under its content rather than sliding to
-/// column zero.  A word wider than the column is broken between graphemes.
+/// Continuations re-indent to the line's own leading blanks, at most half the
+/// width, so a wrapped prompt echo or code row folds under its content rather
+/// than sliding to column zero.  A word wider than the column is broken between
+/// graphemes.
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let line = inked(line);
     if width == 0 || line.width() <= width {
         return vec![line];
     }
     let text = line.spans.iter().flat_map(|s| s.content.chars());
-    let indent = text.take_while(|&c| c == ' ').count().min(width / 2);
-    let seed = || Vec::from_iter((indent > 0).then(|| Span::raw(" ".repeat(indent))));
+    let blanks = text.take_while(|&c| c == ' ').count();
+    // Room is left for a wide grapheme after the first row's.
+    let (first, indent) = (blanks.min(width.saturating_sub(2)), blanks.min(width / 2));
+    let seed = |n| Vec::from_iter((n > 0).then(|| Span::raw(" ".repeat(n))));
 
     let mut rows: Vec<Line<'static>> = Vec::new();
-    let mut row = seed();
-    let mut col = indent;
+    let mut row = seed(first);
+    let mut col = first;
     // Whether a word has landed on this row: a gap before the first is leading
     // whitespace and is dropped; after it, gaps separate words.
     let mut started = false;
@@ -244,7 +248,7 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
         let gap = std::mem::take(&mut gap);
         // Break before a word that overflows, once this row carries one.
         if started && col + span_run_width(&gap) + span_run_width(&word) > width {
-            rows.push(Line::from(std::mem::replace(&mut row, seed())));
+            rows.push(Line::from(std::mem::replace(&mut row, seed(indent))));
             col = indent;
             started = false;
         }
@@ -255,7 +259,7 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
         for s in word {
             for g in s.content.graphemes(true) {
                 if started && col + g.width() > width {
-                    rows.push(Line::from(std::mem::replace(&mut row, seed())));
+                    rows.push(Line::from(std::mem::replace(&mut row, seed(indent))));
                     col = indent;
                 }
                 push(&mut row, g, s.style);
