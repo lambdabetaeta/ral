@@ -195,9 +195,18 @@ pub(super) fn hang(
     body: Vec<Span<'static>>,
     width: usize,
 ) -> Vec<Line<'static>> {
+    hang_rows(head, width, |w| wrap_line(&Line::from(body), w))
+}
+
+/// As [`hang`], of the rows that `fold` makes for the width left.
+pub(super) fn hang_rows(
+    head: &[Span<'static>],
+    width: usize,
+    fold: impl FnOnce(usize) -> Vec<Line<'static>>,
+) -> Vec<Line<'static>> {
     let indent = span_run_width(head);
     let body_w = width.saturating_sub(indent).max(8);
-    wrap_line(&Line::from(body), body_w)
+    fold(body_w)
         .into_iter()
         .enumerate()
         .map(|(i, row)| {
@@ -231,12 +240,22 @@ fn inked(line: &Line<'static>) -> Line<'static> {
 /// than sliding to column zero.  A word wider than the column is broken between
 /// graphemes.
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    wrap(line, width, false)
+}
+
+/// [`wrap_line`]; with `every_blank`, rows are not re-indented and lose no blank, and those
+/// before a word that wraps go on with it, so that they can be seen.
+pub(super) fn wrap(line: &Line<'static>, width: usize, every_blank: bool) -> Vec<Line<'static>> {
     let line = inked(line);
     if width == 0 || span_run_width(&line.spans) <= width {
         return vec![line];
     }
     let text = line.spans.iter().flat_map(|s| s.content.chars());
-    let blanks = text.take_while(|&c| c == ' ').count();
+    let blanks = if every_blank {
+        0
+    } else {
+        text.take_while(|&c| c == ' ').count()
+    };
     // Room is left for a wide grapheme after the first row's.
     let (first, indent) = (blanks.min(width.saturating_sub(2)), blanks.min(width / 2));
     let seed = |n| Vec::from_iter((n > 0).then(|| Span::raw(" ".repeat(n))));
@@ -250,23 +269,24 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
     // Held until a word follows it, never placed eagerly.
     let mut gap = Vec::new();
 
-    for word in words(&line.spans) {
-        if word.iter().all(|s| s.content.trim().is_empty()) {
+    // The empty last word places the blanks that end the line.
+    let end = every_blank.then(Vec::new);
+    for word in words(&line.spans).into_iter().chain(end) {
+        if !word.is_empty() && word.iter().all(|s| s.content.trim().is_empty()) {
             gap = word;
             continue;
         }
-        let gap = std::mem::take(&mut gap);
+        let mut gap = std::mem::take(&mut gap);
         // Break before a word that overflows, once this row carries one.
         if started && col + span_run_width(&gap) + span_run_width(&word) > width {
             rows.push(Line::from(std::mem::replace(&mut row, seed(indent))));
             col = indent;
             started = false;
         }
-        if started {
-            col += span_run_width(&gap);
-            row.extend(gap);
+        if !started && !every_blank {
+            gap.clear();
         }
-        for s in word {
+        for s in gap.into_iter().chain(word) {
             for g in s.content.graphemes(true) {
                 if started && col + cells(g) > width {
                     rows.push(Line::from(std::mem::replace(&mut row, seed(indent))));

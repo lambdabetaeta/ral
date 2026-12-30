@@ -4,7 +4,7 @@
 use super::dial::Detail;
 use super::gauge::{grain_run, size_bar};
 use super::palette::{Col, LIME_HOT, RED_HOT, SLATE, card_span};
-use super::text::hang;
+use super::text::{hang_rows, wrap};
 use crate::card::{self, Change, Diff, Hunk, Row, Tag};
 use ral_core::shell::runtime::WriteOutcome;
 use ratatui::{
@@ -157,7 +157,7 @@ fn diff_row(gutter: Col, width: usize, number: u32, row: &Row) -> Vec<Line<'stat
         Tag::Add => ('+', LIME_HOT),
     };
     let ink = Style::default().fg(ink);
-    let text = row
+    let text: Vec<_> = row
         .segs
         .iter()
         .filter(|s| !s.text.is_empty())
@@ -177,13 +177,23 @@ fn diff_row(gutter: Col, width: usize, number: u32, row: &Row) -> Vec<Line<'stat
         ),
         Span::styled(format!("{sign} "), ink),
     ];
-    hang(&head, text, width)
+    hang_rows(&head, width, |w| wrap(&Line::from(text), w, true))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tui::text;
+
+    #[test]
+    fn a_blank_at_the_break_of_a_row_is_drawn() {
+        let drawn = |new: &str| -> Vec<String> {
+            let diff = Diff::between("", new);
+            let lines = diff_body("f", &diff, 16, Detail::Full);
+            lines.iter().map(text::text).collect()
+        };
+        assert_ne!(drawn("quarterly final"), drawn("quarterly  final"));
+    }
 
     /// A long change before it does not use up the rows of a short one.
     #[test]

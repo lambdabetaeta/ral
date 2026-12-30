@@ -10,6 +10,7 @@ A row whose end is gone reads as a whole one. The end that is cut is often what 
 
 - **One ruler.** `text::cells` (`exarch/src/tui/text.rs`) adds up the graphemes as ratatui paints them. A string's own width is less where letters join, as in Arabic, so `Line::width` and `Span::width` are banned (`clippy.toml`), and exarch does not have the crate `unicode-width`. The yes to a proposed config change rests on it: `y` counts only once each row was shown whole (`tui/proposal.rs`).
 - `Row::rail` wraps what goes into the transcript.
+- A diff row loses no blank where it wraps (`text::wrap`): those before a word go on with it, so that two lines which differ by one space there are drawn differently.
 - `text::whole` lays the hints under the prompt and on a dialog's frame: as many as stand whole, how to leave first.
 - `overlay::scrolling` gives a dialog's list what is left beside the lines that must stand, one row at the least.
 - `status::rule_line` tries its layouts, the fullest first; state, context and price stay.
