@@ -1,5 +1,5 @@
 ---
-verified_at_commit: aa65c3b6c
+verified_at_commit: 41f6defc5
 verified_at_date: 2026-12-30
 anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::deferred, retry_with_backoff, PATIENCE, ProviderError::mended_after, ProviderError::Truncated, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
@@ -13,10 +13,10 @@ anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, 
 `Fault::of` maps a `genai::Error` to one of three leaves ([[invariants/provider-recovery-reads-types|provider-recovery-reads-types]]):
 
 - `Response { status, headers, body }`: a provider answered. Status and headers are optional; the body is the parsed JSON, with a gateway's relay envelope replaced by the upstream body it carries.
-- `Transport`: a request that never produced a response, or a body that failed mid-flight. Nothing reached the model, so a re-issue can succeed.
+- `Transport`: a request that never produced a response, or a body that failed mid-flight. A re-issue can succeed, though the model may have been at work and its words be billed.
 - `Terminal`: a request built wrong, an auth gap, a contract breach or a parse corruption. Retrying cannot help.
 
-What `Fault::of` does not name is `Terminal`. The match of the wording is exhaustive, so a genai release that adds a variant fails to compile there, and is judged here too.
+What `Fault::of` does not name is `Terminal`. The match of the wording is exhaustive, so a genai release that adds a variant fails to compile there; `Fault::of` itself has a last arm for the rest.
 
 - `HttpError` is a `Response`.
 - `WebModelCall` and `WebAdapterCall` descend into the webc error: a failed status is a `Response` with its headers; a reqwest error goes to the reqwest rule; a 2xx whose body is not the JSON genai required is `Terminal`.
@@ -68,7 +68,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. On Linux and macOS its clock stands while the machine sleeps, so a sleeping laptop spends nothing.
 - `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
 - A stop ends the wait within 50 ms.
-- When retries run out, the last failure is reported as a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
+- When retries run out, the last failure is reported, a `Transient` with the number of attempts (a refusal waited out stays `Refused`), and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
 - Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is made anew for each attempt, for the reader that its credential makes ([[invariants/a-request-is-made-for-its-reader|a-request-is-made-for-its-reader]]).
 
 ## Liveness follows response bytes
@@ -76,7 +76,8 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 Liveness is judged by response bytes, never by decoded model output, so a model may stay semantically silent while the transport proves life, for an hour at most.
 
 - genai owns the clock: `STREAM_HEADER_TIMEOUT` (3 min, connect to headers) and `STREAM_READ_TIMEOUT` (10 min, per raw body chunk, SSE comment lines included) are set on every request. exarch adds one of its own, `SILENCE`: a service that has sent nothing for an hour but signs of life (`ping`, `keepalive`) or errors is given up (`ProviderError::silent`), a `Transient`. Where nothing failed before it the request is made once more; after an earlier failure `PATIENCE` is over, and the run ends. The longest silent thinking seen is 100 seconds.
-- Dead peers are evicted by HTTP/2 PING and TCP keepalives in about 45 s, so the read bound only judges a live server gone quiet.
+- Dead peers are evicted by TCP keepalives in about 75 s, so the read bound only judges a live server gone quiet. exarch speaks HTTP/1.1 alone.
+- An answer that is no stream (a listing, upstreams, a meter) has 30 s, its body included (`fetch_json`); a sign-in's requests have the same or less.
 - reqwest's `READ_TIMEOUT` backstops every client that shares it, held 30 s above the stream read bound so genai's named timeout wins and classifies as `Transport`.
 
 ## A stream that breaks
@@ -91,7 +92,7 @@ Liveness is judged by response bytes, never by decoded model output, so a model 
 
 ## A deferred refusal
 
-A deferred refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`account_reading.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is itself deferred; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`), which goes, with a line that says so, once an exchange ends in a whole answer; helpers do not, and their parent meets the same hold on its next request.
+A deferred refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`account_reading.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is itself deferred; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or another account starts unheld; the same account signed in again does not. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`), which goes, with a line that says so, once an exchange ends in a whole answer; helpers do not, and their parent meets the same hold on its next request.
 
 ## Rendering
 

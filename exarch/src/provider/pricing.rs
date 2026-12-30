@@ -27,17 +27,15 @@ const CACHE_FILE: &str = "catalog.json";
 /// How long the kept catalog is served without asking again.
 const TTL: Duration = Duration::from_hours(24);
 
-/// Dollars per *token*, not the per-million figures the vendors publish.  A
-/// `0.0` cache rate means the catalog carried none, and `dollars` bills those
-/// tokens at `input` instead.
-#[derive(Clone, Copy, Default, Debug)]
+/// Dollars per *token*, not the per-million figures the vendors publish.
+#[derive(Clone, Copy, Debug)]
 pub struct ModelPricing {
     pub input: f64,
     pub output: f64,
-    pub cache_read: f64,
-    pub cache_write: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
     /// For an entry that lives an hour.
-    pub cache_write_1h: f64,
+    pub cache_write_1h: Option<f64>,
 }
 
 impl ModelPricing {
@@ -64,22 +62,10 @@ impl ModelPricing {
         let uncached_input = input
             .saturating_sub(cache_creation)
             .saturating_sub(cache_read);
-        let cw = if self.cache_write > 0.0 {
-            self.cache_write
-        } else {
-            self.input
-        };
+        let cw = self.cache_write.unwrap_or(self.input);
         // Twice the input rate is what Anthropic asks.
-        let hour = if self.cache_write_1h > 0.0 {
-            self.cache_write_1h
-        } else {
-            self.input * 2.0
-        };
-        let cr = if self.cache_read > 0.0 {
-            self.cache_read
-        } else {
-            self.input
-        };
+        let hour = self.cache_write_1h.unwrap_or(self.input * 2.0);
+        let cr = self.cache_read.unwrap_or(self.input);
         #[allow(
             clippy::cast_precision_loss,
             reason = "token counts are bounded far below 2^52; f64 represents them exactly"
@@ -144,12 +130,17 @@ impl ModelCaps {
     }
 }
 
-/// Prices and caps ride one payload, so one cell holds both maps: two cells
-/// would fetch twice, and could tear with only one of them populated.
-///
-/// While it is empty every lookup is `None`: `Usage::parts` prints `—` for cost
-/// and the status line drops its ctx segment.
-static CATALOG: OnceLock<Snapshot> = OnceLock::new();
+/// What the catalog says of one model. One without both base rates has no
+/// price: a free one states `0`.
+#[derive(Clone)]
+struct Listed {
+    price: Option<ModelPricing>,
+    caps: ModelCaps,
+}
+
+/// One cell, so that prices and abilities are fetched once and together. Until
+/// it is set, only `DeepSeek`'s own prices are known.
+static CATALOG: OnceLock<HashMap<String, Listed>> = OnceLock::new();
 static ASKED: OnceCell<()> = OnceCell::const_new();
 
 /// Count the catalog as asked for, so that this process never fetches it.
@@ -166,7 +157,7 @@ pub(super) async fn asked(dir: Option<&OwnDir>) {
 
 async fn ask(dir: Option<&OwnDir>) {
     if let Some(models) = current(dir, async { fetch().await.ok() }).await {
-        let _ = CATALOG.set(build_snapshot(models));
+        let _ = CATALOG.set(indexed(models));
     }
 }
 
@@ -258,17 +249,17 @@ fn deepseek_price(model: &str) -> Option<ModelPricing> {
     Some(ModelPricing {
         input: rates.input * per_token,
         output: rates.output * per_token,
-        cache_read: rates.cache_read * per_token,
+        cache_read: Some(rates.cache_read * per_token),
         // No cache-write charge: a cache miss is plain input.
-        cache_write: 0.0,
-        cache_write_1h: 0.0,
+        cache_write: None,
+        cache_write_1h: None,
     })
 }
 
 /// What `model` costs where `prices` are stated; `None` if they don't say, or
 /// before the catalog is there.
 pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
-    let catalog = || CATALOG.get()?.prices.get(model).copied();
+    let catalog = || CATALOG.get()?.get(model)?.price;
     match prices {
         Prices::Catalog => catalog(),
         Prices::DeepSeek => deepseek_price(model).or_else(catalog),
@@ -279,17 +270,11 @@ pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
 /// Capabilities for `model`, cloned out of the catalog; none known on a miss —
 /// an unlisted model, or a call before the catalog loads.
 ///
-/// A native id is not a miss: `add_bare_aliases` bridges it to the
+/// A native id is not a miss: [`add_short_names`] bridges it to the
 /// OR-fronted entry for the same model, which carries the same card.
 pub fn caps_or_default(model: &str) -> ModelCaps {
-    let listed = CATALOG.get().and_then(|catalog| catalog.caps.get(model));
-    listed.cloned().unwrap_or_default()
-}
-
-#[derive(Default)]
-struct Snapshot {
-    prices: HashMap<String, ModelPricing>,
-    caps: HashMap<String, ModelCaps>,
+    let listed = CATALOG.get().and_then(|catalog| catalog.get(model));
+    listed.map_or_default(|listed| listed.caps.clone())
 }
 
 async fn fetch() -> Result<Vec<ModelEntry>, reqwest::Error> {
@@ -302,104 +287,59 @@ async fn fetch() -> Result<Vec<ModelEntry>, reqwest::Error> {
     Ok(resp.data)
 }
 
-fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
-    let mut prices = HashMap::with_capacity(data.len());
-    let mut caps = HashMap::with_capacity(data.len());
-    for entry in data {
-        let Pricing {
-            prompt,
-            completion,
-            input_cache_read,
-            input_cache_write,
-            input_cache_write_1h,
-        } = entry.pricing;
-        let cache_rate = |rate: Option<String>| rate.as_deref().and_then(parse_price);
-        // Without both base rates the model is a miss, for a free one states `0`.
-        if let (Some(input), Some(output)) = (parse_price(&prompt), parse_price(&completion)) {
-            let rates = ModelPricing {
+impl From<ModelEntry> for Listed {
+    fn from(entry: ModelEntry) -> Self {
+        let card = entry.pricing;
+        let cached = |rate: Option<String>| rate.as_deref().and_then(parse_price);
+        let base = parse_price(&card.prompt).zip(parse_price(&card.completion));
+        Self {
+            price: base.map(|(input, output)| ModelPricing {
                 input,
                 output,
-                cache_read: cache_rate(input_cache_read).unwrap_or_default(),
-                cache_write: cache_rate(input_cache_write).unwrap_or_default(),
-                cache_write_1h: cache_rate(input_cache_write_1h).unwrap_or_default(),
-            };
-            prices.insert(entry.id.clone(), rates);
-        }
-        // Caps outlive a failed pricing parse — the window is still usable.
-        let context_window = entry.context_length;
-        let supported_parameters = entry.supported_parameters.clone();
-        let input_modalities = entry.architecture.input_modalities;
-        let any = context_window.is_some()
-            || !supported_parameters.is_empty()
-            || !input_modalities.is_empty();
-        if any {
-            caps.insert(
-                entry.id,
-                ModelCaps {
-                    context_window,
-                    supported_parameters,
-                    input_modalities,
-                },
-            );
+                cache_read: cached(card.input_cache_read),
+                cache_write: cached(card.input_cache_write),
+                cache_write_1h: cached(card.input_cache_write_1h),
+            }),
+            caps: ModelCaps {
+                context_window: entry.context_length,
+                supported_parameters: entry.supported_parameters,
+                input_modalities: entry.architecture.input_modalities,
+            },
         }
     }
-    add_bare_aliases(&mut prices);
-    add_bare_aliases(&mut caps);
-    Snapshot { prices, caps }
 }
 
-/// Index each entry under its bare suffix too (`inception/mercury-2` →
-/// `mercury-2`), the second spelling `OpenRouter` accepts in requests, and — for
-/// a dotted suffix — under its dash form (`anthropic/claude-opus-4.8` →
-/// `claude-opus-4-8`), the name the native Anthropic provider gives the same
-/// model.  An alias lands only when nothing else can claim its key: the source
-/// suffix must be unique across the catalog, a dash key must not tie any other
-/// alias, and a literal catalog key always wins.  Binding to the wrong
-/// vendor's rate is worse than the miss.
-fn add_bare_aliases<V: Clone>(map: &mut HashMap<String, V>) {
-    let mut suffix_count: HashMap<&str, usize> = HashMap::new();
-    for key in map.keys() {
-        if let Some((_, suffix)) = key.split_once('/') {
-            *suffix_count.entry(suffix).or_default() += 1;
-        }
-    }
-    let unique_suffix = |suffix: &str| suffix_count.get(suffix).copied() == Some(1);
-
-    // Both sources a dash key can come from: every plain bare suffix, and the
-    // normalized form of every dotted one.  A dash key that ties is dropped.
-    let mut dash_count: HashMap<String, usize> = HashMap::new();
-    for key in map.keys() {
-        if let Some((_, suffix)) = key.split_once('/')
-            && unique_suffix(suffix)
-        {
-            *dash_count.entry(suffix.to_string()).or_default() += 1;
-            if suffix.contains('.') {
-                *dash_count.entry(suffix.replace('.', "-")).or_default() += 1;
-            }
-        }
-    }
-
-    let aliases: Vec<(String, V)> = map
-        .iter()
-        .flat_map(|(key, value)| {
-            let suffix = match key.split_once('/') {
-                Some((_, suffix)) if unique_suffix(suffix) => suffix,
-                _ => return Vec::new(),
-            };
-            let mut out = Vec::new();
-            if !map.contains_key(suffix) {
-                out.push((suffix.to_string(), value.clone()));
-            }
-            if suffix.contains('.') {
-                let dash = suffix.replace('.', "-");
-                if dash_count.get(&dash).copied() == Some(1) && !map.contains_key(&dash) {
-                    out.push((dash, value.clone()));
-                }
-            }
-            out
-        })
+fn indexed(data: Vec<ModelEntry>) -> HashMap<String, Listed> {
+    let entries = data.into_iter();
+    let mut catalog = entries
+        .map(|entry| (entry.id.clone(), entry.into()))
         .collect();
-    map.extend(aliases);
+    add_short_names(&mut catalog);
+    catalog
+}
+
+/// Name each entry also by what follows its maker (`inception/mercury-2` →
+/// `mercury-2`), and then by that with dashes for dots (`claude-opus-4-8`, as
+/// Anthropic itself has it), where one entry alone claims the name and none has
+/// it: another maker's rate is worse than a miss.
+fn add_short_names<V: Clone>(map: &mut HashMap<String, V>) {
+    for dot in [".", "-"] {
+        let mut claims: HashMap<String, Vec<&V>> = HashMap::new();
+        for (id, value) in &*map {
+            if let Some((_, name)) = id.split_once('/') {
+                claims
+                    .entry(name.replace('.', dot))
+                    .or_default()
+                    .push(value);
+            }
+        }
+        let sole = |(name, by): (String, Vec<&V>)| match by[..] {
+            [one] if !map.contains_key(&name) => Some((name, one.clone())),
+            _ => None,
+        };
+        let names: Vec<_> = claims.into_iter().filter_map(sole).collect();
+        map.extend(names);
+    }
 }
 
 /// `OpenRouter` posts prices as decimal strings in $/token, and `-1` for a
@@ -499,7 +439,7 @@ mod tests {
                 {"id": "m", "pricing": {"prompt": "1", "completion": "1"}},
             ]});
             let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
-            assert!(CATALOG.set(build_snapshot(listing.data)).is_ok());
+            assert!(CATALOG.set(indexed(listing.data)).is_ok());
             for (account, priced) in [
                 (Account::built_in("anthropic"), true),
                 (Account::declared("local"), false),
@@ -521,57 +461,49 @@ mod tests {
             {"id": "a/silent", "pricing": {"prompt": "1", "completion": "1"}},
         ]});
         let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
-        let caps = build_snapshot(listing.data).caps;
-        let sees = |id| caps.get(id).is_none_or(ModelCaps::sees);
+        let catalog = indexed(listing.data);
+        let sees = |id| catalog.get(id).is_none_or(|listed| listed.caps.sees());
         assert_eq!(
             ["sees", "blind", "a/silent", "unlisted"].map(sees),
             [true, false, true, true]
         );
     }
 
+    /// Else its price could be one maker's and its abilities another's.
     #[test]
-    fn a_listing_yields_each_models_rates() {
+    fn a_name_two_makers_claim_is_neither_ones_though_one_states_no_price() {
         let listing = serde_json::json!({"data": [
-            {"id": "openai/gpt", "pricing": {"prompt": "0.0000005", "completion": "0.0000015"}},
-            {"id": "anthropic/opus", "pricing": {
-                "prompt": "0.000015", "completion": "0.000075",
-                "input_cache_read": "0.0000015", "input_cache_write": "0.00001875"
-            }},
+            {"id": "a/m", "pricing": {"prompt": "1", "completion": "1"}},
+            {"id": "b/m", "pricing": {"prompt": "-1", "completion": "-1"}, "context_length": 5},
         ]});
         let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
-        assert_eq!(listing.data[0].id, "openai/gpt");
-        assert!(listing.data[0].pricing.input_cache_read.is_none());
-        assert!(listing.data[1].pricing.input_cache_read.is_some());
+        assert!(!indexed(listing.data).contains_key("m"));
     }
 
     /// 1000 input tokens, of which 300 wrote the cache, some for an hour, and 500
     /// read it. A rate the listing omits is the input rate, twice it for an hour,
-    /// never nothing.
+    /// never nothing; one stated as `0` is free.
     #[test]
     fn cache_tokens_bill_at_their_own_rate_or_as_input() {
-        for (cache_write, cache_write_1h, cache_read, hourly, expected) in [
+        let stated = |write, hour, read| (Some(write), Some(hour), Some(read));
+        for ((cache_write, cache_write_1h, cache_read), hourly, expected) in [
             (
-                18.75e-6,
-                30e-6,
-                1.5e-6,
+                stated(18.75e-6, 30e-6, 1.5e-6),
                 0,
                 0.003 + 0.005_625 + 0.000_75 + 0.0075,
             ),
             (
-                18.75e-6,
-                31e-6,
-                1.5e-6,
+                stated(18.75e-6, 31e-6, 1.5e-6),
                 300,
                 0.003 + 0.0093 + 0.000_75 + 0.0075,
             ),
             (
-                18.75e-6,
-                0.0,
-                1.5e-6,
+                (Some(18.75e-6), None, Some(1.5e-6)),
                 100,
                 0.003 + 0.00675 + 0.000_75 + 0.0075,
             ),
-            (0.0, 0.0, 0.0, 0, 0.015 + 0.0075),
+            ((None, None, None), 0, 0.015 + 0.0075),
+            (stated(0.0, 0.0, 0.0), 0, 0.003 + 0.0075),
         ] {
             let pricing = ModelPricing {
                 input: 15e-6,
@@ -601,8 +533,8 @@ mod tests {
                 {"id": "m", "pricing": {"prompt": rate, "completion": "0"}},
             ]});
             let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
-            let snapshot = build_snapshot(listing.data);
-            let priced = snapshot.prices.get("m");
+            let catalog = indexed(listing.data);
+            let priced = catalog.get("m").and_then(|listed| listed.price);
             assert_eq!(
                 priced.and_then(|p| p.dollars(1000, 0, 0, 0, 0)),
                 cost,
@@ -640,13 +572,14 @@ mod tests {
                 &["v/m-1.0", "v/m.1-0"],
                 &[("m-1-0", None), ("m-1.0", Some(0)), ("m.1-0", Some(1))],
             ),
+            (&["a/m-4.5", "b/m-4.5", "c/m.4-5"], &[("m-4-5", None)]),
         ] {
             let rates = listed
                 .iter()
                 .zip(0..)
                 .map(|(id, rate)| ((*id).to_owned(), rate));
             let mut rates: HashMap<String, u32> = rates.collect();
-            add_bare_aliases(&mut rates);
+            add_short_names(&mut rates);
             for (alias, rate) in aliases {
                 assert_eq!(rates.get(*alias).copied(), *rate, "{alias} of {listed:?}");
             }

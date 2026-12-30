@@ -17,7 +17,7 @@ impl ToolSpec {
     }
 }
 
-/// The one tool every agent is offered, by the name its calls are recorded under.
+/// The one tool an agent is offered outside `--chat`, by the name its calls are recorded under.
 pub const RAL_TOOL: &str = "ral";
 
 /// The `ral` tool's argument carrying the script: the one spelling the

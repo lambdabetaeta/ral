@@ -112,11 +112,8 @@ async fn exchange_code(
     code: &str,
     verifier: &str,
 ) -> Result<RawTokens, String> {
-    let response = exchange_request(client, issuer, redirect, code, verifier)
-        .send()
-        .await
-        .map_err(|e| format!("token exchange request failed: {e}"))?;
-    super::json_or_error(response, "token exchange").await
+    let request = exchange_request(client, issuer, redirect, code, verifier);
+    super::json_from(request, "token exchange").await
 }
 
 #[derive(Deserialize)]
@@ -159,11 +156,8 @@ pub(super) async fn device(
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {
-    let response = user_code_request(client, ISSUER)
-        .send()
-        .await
-        .map_err(|e| format!("device code request failed: {e}"))?;
-    let code: UserCode = super::json_or_error(response, "device code request").await?;
+    let request = user_code_request(client, ISSUER);
+    let code: UserCode = super::json_from(request, "device code request").await?;
     on_phase(LoginPhase::AwaitingDevice {
         user_code: code.user_code.clone(),
         url: format!("{ISSUER}/codex/device"),
@@ -216,7 +210,8 @@ async fn poll_for_code(
             .await;
         match sent {
             Ok(response) if !pending(response.status()) => {
-                let success = super::json_or_error(response, "device token poll").await?;
+                let success = crate::provider::json_body(response, &[]).await;
+                let success = success.map_err(|why| format!("device token poll failed: {why}"))?;
                 remaining(start, lifetime, EXPIRED, cancel)?;
                 return Ok(success);
             }

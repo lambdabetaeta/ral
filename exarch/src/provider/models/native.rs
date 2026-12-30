@@ -123,13 +123,6 @@ fn window(value: &Value) -> Option<u64> {
     value.as_u64().filter(|&n| n > 0)
 }
 
-fn catalog<'a>(body: &'a Value, key: &str) -> Result<&'a [Value], String> {
-    body.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .ok_or_else(|| format!("invalid model listing: `{key}` must be an array"))
-}
-
 fn id_of(entry: &Value, key: &str) -> Result<String, String> {
     entry
         .get(key)
@@ -151,36 +144,34 @@ fn record_cursor(cursor: Option<&str>, seen: &mut HashSet<String>) -> Result<(),
     Ok(())
 }
 
-/// One page of Anthropic's `GET /models`, and the `after_id` of the next.
-fn anthropic_page(body: &Value) -> Result<Page, String> {
-    let listed = catalog(body, "data")?
+/// The `data` array of Anthropic's and `OpenAI`'s shapes, a window at `window_at`.
+fn listed(body: &Value, window_at: &str) -> Result<Vec<ListedModel>, String> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .ok_or("invalid model listing: `data` must be an array")?
         .iter()
         .map(|m| {
             Ok(ListedModel {
                 id: id_of(m, "id")?,
-                context_window: window(&m["max_input_tokens"]),
+                context_window: window(&m[window_at]),
             })
         })
-        .collect::<Result<_, String>>()?;
+        .collect()
+}
+
+/// One page of Anthropic's `GET /models`, and the `after_id` of the next.
+fn anthropic_page(body: &Value) -> Result<Page, String> {
+    let models = listed(body, "max_input_tokens")?;
     let has_more = body["has_more"]
         .as_bool()
         .ok_or("invalid model listing: `has_more` must be a boolean")?;
     let next = has_more.then(|| id_of(body, "last_id")).transpose()?;
-    Ok((listed, next))
+    Ok((models, next))
 }
 
 /// The `OpenAI` shape of `GET /models`, which has no paging.
 fn openai_page(body: &Value) -> Result<Page, String> {
-    let listed = catalog(body, "data")?
-        .iter()
-        .map(|m| {
-            Ok(ListedModel {
-                id: id_of(m, "id")?,
-                context_window: window(&m["context_window"]),
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok((listed, None))
+    Ok((listed(body, "context_window")?, None))
 }
 
 /// One page of Gemini's `GET /models`, and the `pageToken` of the next.

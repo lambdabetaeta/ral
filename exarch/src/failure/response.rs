@@ -35,9 +35,14 @@ pub(crate) fn error_object(body: &Value) -> Option<&Map<String, Value>> {
         .or_else(|| body.as_object())
 }
 
-/// The provider's own error message.
+/// The provider's own error message: `error_description` is OAuth's, `detail` that of `FastAPI`, and
+/// xAI and most issuers write `error` as text.
 pub(crate) fn message(body: &Value) -> Option<&str> {
-    error_object(body)?.get("message")?.as_str()
+    let told = error_object(body)?;
+    ["message", "error_description", "detail", "error"]
+        .iter()
+        .filter_map(|field| told.get(*field)?.as_str())
+        .find(|text| !text.trim().is_empty())
 }
 
 /// A gateway's relay envelope, replaced by the upstream body it carries.
@@ -100,7 +105,7 @@ pub(crate) fn detail(body: &str) -> String {
     let trimmed = body.trim();
     let parsed = serde_json::from_str::<Value>(body).ok().map(unwrap_relay);
     let detail = match parsed.as_ref().and_then(message) {
-        Some(message) if !message.trim().is_empty() => message,
+        Some(message) => message,
         _ if trimmed.starts_with('<') => "the endpoint returned a web page, not an error message",
         _ if trimmed.is_empty() => "the endpoint sent no detail",
         _ if parsed.is_some() => "the endpoint returned JSON without an error message",

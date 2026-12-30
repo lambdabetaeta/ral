@@ -7,8 +7,8 @@ mod tests;
 use super::store::{LOCK_FILE, TOKEN_FILE, read_at, write_all_at};
 use super::{OAuthToken, RefreshError, account_id, refresh};
 use crate::failure::{
-    CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
-    RecordingFailure, RefreshFailure, RefreshOutcome,
+    CredentialCause, CredentialFailure, CredentialStoreOperation, RecordingFailure, RefreshFailure,
+    RefreshOutcome,
 };
 use crate::file_lock::FileLock;
 use crate::provider::credential::Secret;
@@ -234,11 +234,7 @@ impl CredentialHandle {
         let login = self.0.state.lock_ignore_poison().credential.token().login();
         CredentialFailure {
             account: self.0.id.as_str().to_owned(),
-            service: match login {
-                super::Login::Chatgpt => CredentialService::Chatgpt,
-                super::Login::Codex => CredentialService::Codex,
-                super::Login::Grok => CredentialService::Grok,
-            },
+            service: login.service().name.as_str().to_owned(),
             cause,
         }
     }

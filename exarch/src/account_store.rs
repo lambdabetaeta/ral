@@ -208,7 +208,7 @@ impl AccountStore {
         self.keychain.read(&address, &address)?.transpose()
     }
 
-    /// Declare the server at `address` and keep the token that `ask` gives for it.
+    /// Keep the token that `ask` gives for the server at `address`, and declare it.
     pub(crate) fn save_mcp_token(
         &self,
         address: &Address,
@@ -222,12 +222,18 @@ impl AccountStore {
                 "the token for {id} is shorter than 8 bytes: was the whole of it entered?"
             ));
         }
-        // First, so that no token is kept whose server is listed nowhere.
-        self.rekeep(|kept| {
+        // First, so that no server is listed for a token that the vault refused.
+        self.keychain.store(&id, &id, &token)?;
+        let listed = self.rekeep(|kept| {
             kept.mcp.insert(address.clone());
             Ok(())
-        })?;
-        self.keychain.store(&id, &id, &token)
+        });
+        listed.map_err(|why| {
+            format!(
+                "the token for {id} is saved, but its server is not listed: {why}. `exarch login {id}` \
+                 again lists it, `exarch logout {id}` forgets the token"
+            )
+        })
     }
 
     /// Forget the token for `address`; where the vault refuses, the server stays listed.
@@ -585,9 +591,15 @@ mod tests {
                 assert!(!refusal.contains("1234567"), "{refusal}");
                 assert_eq!(account_store.mcp_servers(), Ok([].into()));
                 let here = at("http://127.0.0.1:1/mcp");
-                account_store
-                    .save_mcp_token(&here, || Ok("a-long-token".into()))
-                    .unwrap();
+                let save = || account_store.save_mcp_token(&here, || Ok("a-long-token".into()));
+                save().unwrap();
+                account_store.forget_mcp_token(&here).unwrap();
+                std::fs::write(kept_at(account_store), "{").unwrap();
+                let unlisted = save().unwrap_err();
+                assert!(unlisted.contains("exarch login") && unlisted.contains("exarch logout"));
+                std::fs::remove_file(kept_at(account_store)).unwrap();
+                save().unwrap();
+                assert_eq!(account_store.mcp_servers(), Ok([here.clone()].into()));
                 let kept_here = account_store.mcp_token(&here);
                 assert_eq!(kept_here, Ok(Some("a-long-token".into())));
                 account_store.forget_mcp_token(&here).unwrap();
@@ -609,9 +621,10 @@ mod tests {
                 std::fs::write(account_store.keys(), edited).unwrap();
                 let refusal = account_store.mcp_token(&own).unwrap_err();
                 assert!(!refusal.contains("the-token"), "{refusal}");
-                // A vault that refuses leaves it listed.
+                // A vault that refuses leaves it listed, and lists no other.
                 std::fs::write(account_store.keys(), "{").unwrap();
                 assert!(account_store.forget_mcp_token(&own).is_err());
+                assert!(save().is_err());
                 assert_eq!(account_store.mcp_servers(), Ok([own.clone()].into()));
                 std::fs::write(account_store.keys(), kept).unwrap();
                 account_store.forget_mcp_token(&own).unwrap();

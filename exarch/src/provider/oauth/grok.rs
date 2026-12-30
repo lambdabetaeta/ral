@@ -29,8 +29,8 @@
 // SOFTWARE.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshResponse, Revocation, cancelled, json_or_error,
-    jwt_payload, remaining, revoke_at, wait,
+    Grant, LoginPhase, OAuthToken, RefreshResponse, Revocation, cancelled, json_from, jwt_payload,
+    remaining, revoke_at, wait,
 };
 use crate::failure::RefreshFailure;
 use crate::failure::response;
@@ -166,7 +166,7 @@ pub(super) async fn device(
 }
 
 async fn request_device_code(client: &Client, url: &str) -> Result<DeviceCode, String> {
-    let response = client
+    let request = client
         .post(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .timeout(REQUEST_TIMEOUT)
@@ -174,11 +174,8 @@ async fn request_device_code(client: &Client, url: &str) -> Result<DeviceCode, S
             ("client_id", CLIENT_ID),
             ("scope", SCOPE),
             ("referrer", "exarch"),
-        ])
-        .send()
-        .await
-        .map_err(|error| format!("xAI device authorization request failed: {error}"))?;
-    json_or_error::<DeviceResponse>(response, "xAI device authorization")
+        ]);
+    json_from::<DeviceResponse>(request, "xAI device authorization")
         .await?
         .validate()
 }
@@ -232,8 +229,6 @@ async fn poll_for_tokens(
 #[derive(Deserialize)]
 struct PollError {
     error: String,
-    #[serde(rename = "error_description")]
-    _description: Option<String>,
     interval: Option<u64>,
 }
 
@@ -254,7 +249,9 @@ fn poll_interval(status: StatusCode, body: &str, previous: u64) -> Result<u64, S
         "slow_down" => Ok(previous
             .saturating_add(5)
             .max(error.interval.unwrap_or_default())),
-        "access_denied" | "authorization_denied" => Err(DENIED.to_string()),
+        "access_denied" | "authorization_denied" => {
+            Err(format!("{DENIED} ({})", response::detail(body)))
+        }
         "expired_token" => Err(EXPIRED.to_string()),
         _ => Err(failure()),
     }
@@ -459,12 +456,20 @@ mod tests {
             (r#"{"error":"slow_down","interval":40}"#, 5, Ok(40)),
             (r#"{"error":"slow_down","interval":2}"#, 5, Ok(10)),
             (r#"{"error":"slow_down"}"#, u64::MAX, Ok(u64::MAX)),
-            (r#"{"error":"access_denied"}"#, 5, Err(DENIED)),
-            (r#"{"error":"authorization_denied"}"#, 5, Err(DENIED)),
-            (r#"{"error":"expired_token"}"#, 5, Err(EXPIRED)),
+            (
+                r#"{"error":"access_denied"}"#,
+                5,
+                Err(format!("{DENIED} (access_denied)")),
+            ),
+            (
+                r#"{"error":"authorization_denied","error_description":"Not in your organisation"}"#,
+                5,
+                Err(format!("{DENIED} (Not in your organisation)")),
+            ),
+            (r#"{"error":"expired_token"}"#, 5, Err(EXPIRED.to_owned())),
         ] {
             let read = poll_interval(StatusCode::BAD_REQUEST, body, previous);
-            assert_eq!(read, next.map_err(str::to_owned), "{body}");
+            assert_eq!(read, next, "{body}");
         }
         for (status, body) in [
             (StatusCode::BAD_REQUEST, "not json"),
@@ -588,7 +593,7 @@ mod tests {
             let peer = Peer::replying([first, granted()]).await;
             let finished = |_| panic!("nothing was granted");
             let ended = poll(&peer.url, interval, left, finished, &Arc::default()).await;
-            assert_eq!(ended.unwrap_err(), error);
+            assert!(ended.unwrap_err().starts_with(error));
             assert_eq!(peer.waiting(), requests);
         }
     }

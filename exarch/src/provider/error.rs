@@ -548,12 +548,8 @@ fn detail(cause: &ServiceFailure) -> String {
 /// The kind label, suffixed with the provider's own JSON message when the body
 /// carries one: `rate limited: Weekly usage limit reached…`.
 fn with_body_message(kind: &str, body: Option<&serde_json::Value>) -> String {
-    match body
-        .and_then(response::message)
-        .map(response::summary)
-        .filter(|message| !message.is_empty())
-    {
-        Some(message) => format!("{kind}: {message}"),
+    match body.and_then(response::message) {
+        Some(message) => format!("{kind}: {}", response::summary(message)),
         None => kind.to_string(),
     }
 }

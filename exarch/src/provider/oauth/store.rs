@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 pub(in crate::provider) const TOKEN_FILE: &str = "oauth.json";
 pub(in crate::provider) const LOCK_FILE: &str = "oauth.lock";
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct RawStore {
     host: Option<String>,
     accounts: BTreeMap<String, RawStoredToken>,
@@ -147,10 +147,6 @@ pub(super) fn read_at(state: &OwnDir) -> Result<(Option<String>, Vec<OAuthToken>
         })
         .collect();
     Ok((store.host, tokens))
-}
-
-pub(super) fn load_all_at(state: &OwnDir) -> Vec<OAuthToken> {
-    read_at(state).map_or_else(|_| Vec::new(), |(_, tokens)| tokens)
 }
 
 pub(super) fn write_all_at(

@@ -154,6 +154,8 @@ fn a_refusals_detail_is_bounded_and_redacted() {
     ));
     let preview = "x".repeat(200);
     assert_eq!(told, format!("{preview}… (code \"nested\")"));
-    assert_eq!(refused(" <html>"), "HTML response");
-    assert_eq!(refused("  "), "empty response");
+    let told = refused(r#"{"error":"invalid_grant","error_description":"It was revoked"}"#);
+    assert_eq!(told, "It was revoked (code \"invalid_grant\")");
+    assert_eq!(refused(r#"{"error":"invalid_grant"}"#), "invalid_grant");
+    assert_eq!(refused("  "), "the endpoint sent no detail");
 }

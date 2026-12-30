@@ -8,7 +8,7 @@ use exarch::app::EXARCH;
 use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Service, ServiceName};
 use exarch::provider::models::{
-    ListedModel, ListingNeed, ModelCatalog, ModelSource, ProviderEndpoint,
+    ListedModel, ListingNeed, ModelCatalog, ModelSource, ProviderEndpoint, resolve_model_provider,
 };
 use exarch::provider::{Account, Admission, unrecorded};
 use std::slice;
@@ -112,14 +112,24 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let session = launch(slice::from_ref(&later));
             assert_eq!(later.listing(), Some(listed()), "shown however old");
 
-            // Offline it still answers for a model that it names, and for no other.
+            // Offline the old list answers, but not for a model that it lacks.
             let offline = FakeSource(Arc::default(), true);
-            let offline = ModelCatalog::new(offline, EXARCH, slice::from_ref(&later));
+            let both = [later.clone(), account("far")];
+            let offline = ModelCatalog::new(offline, EXARCH, &both);
             let need = |need| offline.listing(&later, need, &unrecorded());
-            assert_eq!(need(ListingNeed::Containing("model-a")), Ok(listed()));
-            for other in [ListingNeed::AnyFresh, ListingNeed::Containing("model-c")] {
-                assert_eq!(need(other), Err("offline".into()));
-            }
+            assert_eq!(need(ListingNeed::AnyFresh), Ok(listed()));
+            assert_eq!(
+                need(ListingNeed::Containing("model-c")),
+                Err("offline".into())
+            );
+            let lists =
+                |of: &Account, need: ListingNeed<'_>| offline.listing(of, need, &unrecorded());
+            let shared = resolve_model_provider("model-a", &both, lists, "say which");
+            let shared = shared.unwrap_err();
+            assert!(
+                shared.contains("near") && shared.contains("far"),
+                "{shared}"
+            );
             assert_eq!(
                 session.listing(&later, ListingNeed::AnyFresh, &unrecorded()),
                 Ok(listed())

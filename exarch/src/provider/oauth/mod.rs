@@ -14,10 +14,10 @@ mod session;
 pub(super) mod store;
 pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
-use store::{load_all_at, read_at, state};
+use store::{read_at, state};
 
-use crate::failure::response::error_object;
-use crate::failure::{RefreshFailure, RefreshTokenField};
+use crate::failure::{RefreshFailure, RefreshTokenField, response};
+use crate::provider::EXECUTOR;
 use crate::provider::credential::{Secret, redacted};
 use crate::provider::error::worded;
 use crate::provider::identity::{self, Account, AccountId, Login};
@@ -215,13 +215,6 @@ impl LoginPhase {
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("could not start runtime: {e}"))
-}
-
 fn validate_method(login: Login, method: Method) -> Result<(), String> {
     let offered = methods(login);
     if offered.contains(&method) {
@@ -253,8 +246,8 @@ fn check_renewal(sign_in: &SignIn, new: &OAuthToken) -> Result<(), String> {
 /// Run one interactive flow and persist only a completed, uncancelled login.
 ///
 /// # Errors
-/// Unsupported methods and already-cancelled requests fail before any runtime,
-/// network or state access. Flow, renewal and persistence failures are errors.
+/// Unsupported methods and already-cancelled requests fail before any network
+/// or state access. Flow, renewal and persistence failures are errors.
 pub fn login_flow(
     sign_in: &SignIn,
     on_phase: impl Fn(LoginPhase),
@@ -262,18 +255,21 @@ pub fn login_flow(
 ) -> Result<(CredentialHandle, bool), String> {
     validate_method(sign_in.login(), sign_in.method())?;
     cancelled(cancel)?;
-    let rt = runtime()?;
     let client = http_client()?;
     let token = match (sign_in.login(), sign_in.method()) {
         (Login::Chatgpt, Method::Browser) => {
             let host = host_id()?;
-            rt.block_on(chatgpt::sign_in(&client, &host, sign_in, on_phase, cancel))
+            EXECUTOR.block_on(chatgpt::sign_in(&client, &host, sign_in, on_phase, cancel))
         }
-        (Login::Codex, Method::Browser) => rt.block_on(codex::browser(&client, on_phase, cancel)),
-        (Login::Codex, Method::Device) => rt.block_on(codex::device(&client, on_phase, cancel)),
-        (Login::Grok, Method::Device) => rt.block_on(grok::device(&client, on_phase, cancel)),
+        (Login::Codex, Method::Browser) => {
+            EXECUTOR.block_on(codex::browser(&client, on_phase, cancel))
+        }
+        (Login::Codex, Method::Device) => {
+            EXECUTOR.block_on(codex::device(&client, on_phase, cancel))
+        }
+        (Login::Grok, Method::Device) => EXECUTOR.block_on(grok::device(&client, on_phase, cancel)),
         (Login::Chatgpt, Method::Device) | (Login::Grok, Method::Browser) => {
-            unreachable!("unsupported methods were rejected before runtime construction")
+            unreachable!("unsupported methods were rejected above")
         }
     }?;
     // HTTP exchange does not poll the flag. A late cancellation must not save.
@@ -300,7 +296,7 @@ pub fn login(service: Login, account: Option<String>, device: bool) -> Result<()
     validate_method(service, method)?;
     let sign_in = match account {
         None => SignIn::New(service, method),
-        Some(name) => SignIn::Renew(renewal_target(&load_all(), service, &name)?, method),
+        Some(name) => SignIn::Renew(renewal_target(&stored()?, service, &name)?, method),
     };
     let (token, replaced) = login_flow(
         &sign_in,
@@ -316,7 +312,8 @@ pub fn login(service: Login, account: Option<String>, device: bool) -> Result<()
     } else {
         "Signed in to"
     };
-    let named = identity::label(&to_account(&token.snapshot()), &accounts());
+    let among = accounts().unwrap_or_default();
+    let named = identity::label(&to_account(&token.snapshot()), &among);
     ral_core::errln!("{verb} {named}.");
     Ok(())
 }
@@ -424,17 +421,10 @@ pub(crate) enum Revocation {
 
 /// Blocking network operation: never invoke it from a UI thread.
 pub(crate) fn revoke_blocking(token: &OAuthToken) -> Result<Revocation, String> {
-    if matches!(&token.grant, Grant::Codex { .. }) {
-        return Ok(Revocation::LocalOnly);
-    }
-    runtime()?.block_on(revoke(token))
-}
-
-async fn revoke(token: &OAuthToken) -> Result<Revocation, String> {
     match &token.grant {
-        Grant::Chatgpt { client_id, .. } => chatgpt::revoke(token, client_id).await,
+        Grant::Chatgpt { client_id, .. } => EXECUTOR.block_on(chatgpt::revoke(token, client_id)),
         Grant::Codex { .. } => Ok(Revocation::LocalOnly),
-        Grant::Grok => grok::revoke(token).await,
+        Grant::Grok => EXECUTOR.block_on(grok::revoke(token)),
     }
 }
 
@@ -458,14 +448,21 @@ fn joined_labels(tokens: &[OAuthToken]) -> String {
     identity::roster(&tokens.iter().map(to_account).collect::<Vec<_>>())
 }
 
-/// Queries offer no accounts when the store cannot be read. Writers do not
-/// use this forgiving path, so they can never replace an unreadable store.
-pub fn load_all() -> Vec<OAuthToken> {
-    state().map_or_else(|_| Vec::new(), |state| load_all_at(&state))
+/// The sign-ins as the store has them.
+///
+/// # Errors
+/// The store cannot be read.
+pub fn stored() -> Result<Vec<OAuthToken>, String> {
+    let read = state().and_then(|state| read_at(&state));
+    read.map(|(_, tokens)| tokens).map_err(|e| e.to_string())
 }
 
-pub fn accounts() -> Vec<Account> {
-    load_all().iter().map(to_account).collect()
+/// The accounts of [`stored`].
+///
+/// # Errors
+/// As that.
+pub fn accounts() -> Result<Vec<Account>, String> {
+    Ok(stored()?.iter().map(to_account).collect())
 }
 
 /// Seed an isolated credential fixture.
@@ -727,15 +724,10 @@ pub(super) async fn revoke_at(
         revocation_endpoint: String,
     }
     let client = http_client()?;
-    let discovery = client
-        .get(discovery_url)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("discovery request failed: {e}"))?;
+    let discovery = client.get(discovery_url).timeout(Duration::from_secs(10));
     let Discovery {
         revocation_endpoint,
-    } = json_or_error(discovery, "discovery").await?;
+    } = json_from(discovery, "discovery").await?;
     let resp = client
         .post(revocation_endpoint)
         .timeout(Duration::from_secs(10))
@@ -746,7 +738,7 @@ pub(super) async fn revoke_at(
         ])
         .send()
         .await
-        .map_err(|e| format!("request failed: {e}"))?;
+        .map_err(|e| format!("request failed: {}", worded(&e).message))?;
     let status = resp.status();
     if status.is_success() {
         Ok(Revocation::AtIssuer)
@@ -764,17 +756,19 @@ pub(super) fn refresh_failure(
 ) -> RefreshFailure {
     let (failed, detail, code) = match body {
         Ok(body) => {
-            // On one line, or the preview of a reply without a message is its brace.
-            let body = serde_json::from_str::<serde_json::Value>(&body)
-                .map_or(body, |value| value.to_string());
             let id_token = match &current.grant {
                 Grant::Chatgpt { id_token, .. } => Some(id_token),
                 Grant::Codex { .. } | Grant::Grok => None,
             };
             let held = [&current.access_token, &current.refresh_token];
             let held: Vec<_> = held.into_iter().chain(id_token).collect();
-            let (detail, code) = refusal_detail(&redacted(&body, &held));
-            ("refused the credential refresh", detail, code)
+            let body = redacted(&body, &held);
+            let detail = response::detail(&body);
+            (
+                "refused the credential refresh",
+                detail,
+                refusal_code(&body),
+            )
         }
         Err(error) => (READ_REPLY, worded(&error).message, None),
     };
@@ -791,6 +785,7 @@ pub(super) fn refresh_failure(
             )
         });
     let status = status.as_u16();
+    let code = code.filter(|code| *code != detail);
     let code = code.map_or_else(String::new, |code| format!(" (code {code:?})"));
     let failure = refresh_call(current, failed, &format!("HTTP {status}: {detail}{code}"));
     if expired {
@@ -800,41 +795,13 @@ pub(super) fn refresh_failure(
     }
 }
 
-/// The reply's text, capped, and its error code.
-fn refusal_detail(body: &str) -> (String, Option<String>) {
-    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let code = [
-        json.get("error").filter(|e| e.is_string()),
-        json.pointer("/error/code"),
-        json.get("error_code"),
-        json.get("code"),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|code| code.as_str())
-    .map(str::to_owned);
-    let message = error_object(&json)
-        .and_then(|error| error.get("message"))
-        .and_then(serde_json::Value::as_str);
-    let html = body.trim().starts_with('<');
-    let text = message.or_else(|| {
-        body.lines()
-            .map(str::trim)
-            .find(|line| !html && !line.is_empty())
-    });
-    let Some(text) = text else {
-        let detail = if html {
-            "HTML response"
-        } else {
-            "empty response"
-        };
-        return (detail.into(), code);
-    };
-    let (preview, cut) = match text.char_indices().nth(200) {
-        Some((end, _)) => (&text[..end], "…"),
-        None => (text, ""),
-    };
-    (format!("{preview}{cut}"), code)
+/// The error code that a refusal's `body` gives.
+fn refusal_code(body: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    ["/error", "/error/code", "/error_code", "/code"]
+        .iter()
+        .find_map(|at| json.pointer(at)?.as_str())
+        .map(response::summary)
 }
 
 pub(super) fn http_client() -> Result<reqwest::Client, String> {
@@ -850,12 +817,13 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
-pub(super) async fn json_or_error<T: DeserializeOwned>(
-    resp: reqwest::Response,
+/// The decoded reply to `request`, which is made for `action`.
+async fn json_from<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
     action: &str,
 ) -> Result<T, String> {
-    let body = crate::provider::json_body(resp, &[]).await;
-    body.map_err(|e| format!("{action} failed: {e}"))
+    let reply = crate::provider::sent_json(request, &[]).await;
+    reply.map_err(|why| format!("{action} failed: {why}"))
 }
 
 pub(super) fn pkce() -> (String, String) {
@@ -923,7 +891,7 @@ pub(super) async fn wait(duration: Duration, cancel: &Arc<AtomicBool>) -> Result
 mod tests {
     use super::store::{RawStore, RawStoredToken, TOKEN_FILE};
     use super::*;
-    use crate::provider::fixture::{Peer, client, token};
+    use crate::provider::fixture::{Peer, client, deaf, token};
     use ral_core::fact::{DecodeCause, DecodeFailure, JsonInputFailure, Projection};
     use ral_core::own::TestDir;
     use serde_json::{Value, json};
@@ -931,6 +899,10 @@ mod tests {
 
     fn store() -> TestDir {
         OwnDir::for_test("oauth").unwrap()
+    }
+
+    fn load_all_at(state: &OwnDir) -> Vec<OAuthToken> {
+        read_at(state).unwrap().1
     }
 
     #[test]
@@ -966,7 +938,7 @@ mod tests {
             login_flow(&sign_in, |_| panic!("no phase"), &cancel).unwrap_err()
         };
         // Inside a runtime, a flow that reached `block_on` would panic.
-        runtime().unwrap().block_on(async {
+        EXECUTOR.block_on(async {
             assert_eq!(
                 refused(Login::Chatgpt, Method::Device),
                 "ChatGPT signs in through a browser, not a device code"
@@ -1193,7 +1165,7 @@ mod tests {
                 let revoke = |_: &[_]| panic!("revoked an account still stored");
                 assert!(logout_at(&state, Some("bad".into()), all, revoke).is_err());
             }
-            assert_eq!(load_all_at(&state), []);
+            assert!(read_at(&state).is_err());
             assert_eq!(std::fs::read_to_string(file).unwrap(), text);
         }
     }
@@ -1258,6 +1230,15 @@ mod tests {
             let form = form.map(|(key, value)| (key.to_owned(), value.to_owned()));
             assert_eq!(revocation.form(), BTreeMap::from(form));
         }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_reaches_nobody_says_why() {
+        let (_held, unheard) = deaf();
+        let request = client().get(format!("http://{unheard}"));
+        let why = json_from::<Value>(request, "discovery").await.unwrap_err();
+        let refusal = tokio::net::TcpStream::connect(unheard).await.unwrap_err();
+        assert!(why.starts_with("discovery failed: ") && why.contains(&refusal.to_string()));
     }
 
     #[tokio::test(start_paused = true)]

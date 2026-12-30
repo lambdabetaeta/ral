@@ -19,7 +19,7 @@ mod skill;
 pub use agent::{Cause, Status};
 pub(crate) use board::BoardFailure;
 pub use context::{ContextFailure, GistFault, InvertedTurnSpan, TurnSpan};
-pub use credential::{CredentialCause, CredentialFailure, CredentialService};
+pub use credential::{CredentialCause, CredentialFailure};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, PlaceFailure, ReapRefusal};
 pub use recording::RecordingFailure;
 pub use response::ServiceFailure;

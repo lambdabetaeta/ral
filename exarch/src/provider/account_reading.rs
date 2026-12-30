@@ -84,7 +84,8 @@ impl Credential {
         });
         if due {
             let credential = Arc::clone(self);
-            std::thread::spawn(move || {
+            // Refused a thread, this reading is left out until the next is due.
+            let _ = std::thread::Builder::new().spawn(move || {
                 let started = Instant::now();
                 if let Ok(reading) = read(&credential) {
                     credential.land(started, reading);

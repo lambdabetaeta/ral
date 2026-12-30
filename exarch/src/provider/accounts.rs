@@ -72,21 +72,17 @@ pub fn entries(store: &CredentialStore) -> Vec<AccountRow> {
 
 fn entry(account: &Account, available: &[Account]) -> AccountRow {
     let (env, saved) = account.tails();
-    let login = match &account.service.auth {
-        Auth::OAuth(login) => Some(*login),
-        Auth::Key(_) => None,
-    };
-    let (source, env_var) = match &account.service.auth {
-        Auth::OAuth(_) => (CredentialSource::SignedIn, None),
-        Auth::Key(var) => (
-            match (&env, &saved) {
+    let (login, source, env_var) = match &account.service.auth {
+        Auth::OAuth(login) => (Some(*login), CredentialSource::SignedIn, None),
+        Auth::Key(var) => {
+            let source = match (&env, &saved) {
                 (Some(_), _) => CredentialSource::Environment,
                 (None, Some(_)) => CredentialSource::Vault,
                 (None, None) if account.service.key_optional => CredentialSource::Keyless,
                 (None, None) => CredentialSource::None,
-            },
-            Some(var.clone()),
-        ),
+            };
+            (None, source, Some(var.clone()))
+        }
     };
     let withdrawable = identity::built_in(&account.service.name).is_none();
     let protocol = withdrawable
@@ -145,7 +141,7 @@ pub fn checked_key(label: &str, key: &str) -> Result<Secret, String> {
         return Err(format!("No key was typed for {label}: paste it first?"));
     }
     Secret::key(key).ok_or_else(|| {
-        format!("That {label} key carries a line break: was more than the key copied?")
+        format!("That {label} key carries a control character, such as a line break: was more than the key copied?")
     })
 }
 

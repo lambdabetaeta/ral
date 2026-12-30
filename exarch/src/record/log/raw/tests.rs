@@ -6,8 +6,8 @@ use crate::card::{self, Card, Change, Diff, Field, FieldVal, FileDiff, Hunk, Mar
 use crate::card::{RawBytes, Readout};
 use crate::card::{Row, Seg, Tag};
 use crate::failure::{
-    CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
-    RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
+    CredentialCause, CredentialFailure, CredentialStoreOperation, RecordingFailure, RefreshFailure,
+    RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
 use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
@@ -603,7 +603,7 @@ fn provider_errors() -> Vec<ProviderError> {
     .chain(credential_causes().into_iter().map(|cause| {
         ProviderError::Credential(CredentialFailure {
             account: "a".into(),
-            service: CredentialService::Codex,
+            service: "codex".into(),
             cause,
         })
     }))

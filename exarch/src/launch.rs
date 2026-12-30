@@ -112,7 +112,7 @@ pub(crate) fn dispatch(
             }
             cli::Command::Logout { account, all } => provider::oauth::logout(account, all),
             cli::Command::Accounts => {
-                let accounts = provider::oauth::accounts();
+                let accounts = provider::oauth::accounts()?;
                 for account in &accounts {
                     ral_core::outln!("{}", provider::identity::label(account, &accounts));
                 }

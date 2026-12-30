@@ -30,7 +30,7 @@ use crate::app::App;
 /// conversations and builds a provider source for each.
 ///
 /// Lock discipline: the store is locked briefly, never across a network call, a
-/// vault call, a picker frame, or a machine boot. Under its lock only an
+/// vault call, or a picker frame. Under its lock only an
 /// account's access and then its sign-in's state are taken; under the catalog's
 /// cache lock, an account's access alone. A credential's account reading is a leaf,
 /// locked for one call and never with either. A UI thread must never hold the
@@ -250,14 +250,6 @@ impl ProviderSource {
     /// Serve `scripts` in order.
     pub fn scripted(scripts: impl IntoIterator<Item = Script>) -> Self {
         Self::Scripted(Mutex::new(scripts.into_iter().collect()))
-    }
-
-    /// Every account this session can authenticate as.
-    pub fn available(&self) -> Vec<Account> {
-        match self {
-            Self::Live(stores) => stores.store.lock_ignore_poison().available(),
-            Self::Scripted(_) => Vec::new(),
-        }
     }
 
     /// The choice `named` names on this session's accounts. A scripted session has

@@ -25,7 +25,7 @@ use super::genai_request::{digest, tool_defs};
 use super::identity::is_claude;
 use super::{ModelProtocol, Provider, ReplyAuthor, Toolset};
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
+use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart, Tool};
 use serde_json::Value;
 
 /// Who reads a request, and so writes its reply under `label`.
@@ -34,6 +34,8 @@ pub(crate) struct Reader {
     sees: bool,
     /// Its service refuses a reply that says nothing of reasoning (`DeepSeek`).
     wants_reasoning: bool,
+    /// What `label.tools` is the digest of.
+    pub(crate) tools: Vec<Tool>,
 }
 
 impl Provider {
@@ -52,6 +54,7 @@ impl Provider {
             },
             sees: self.selected.sees,
             wants_reasoning: service.model_protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek),
+            tools,
         }
     }
 }

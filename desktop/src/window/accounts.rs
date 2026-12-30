@@ -160,10 +160,9 @@ pub(crate) fn sign_in(
     let method = method.map_or_else(|| oauth::methods(login)[0], Into::into);
     let sign_in = match account {
         None => oauth::SignIn::New(login, method),
-        Some(id) => oauth::SignIn::Renew(
-            oauth::renewal_by_id(&oauth::load_all(), login, &id)?,
-            method,
-        ),
+        Some(id) => {
+            oauth::SignIn::Renew(oauth::renewal_by_id(&oauth::stored()?, login, &id)?, method)
+        }
     };
 
     let cancel = {

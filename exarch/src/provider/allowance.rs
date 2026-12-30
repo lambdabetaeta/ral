@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 pub struct Allowance {
     pub scope: Scope,
     pub used: Consumption,
-    /// Absolute. A provider reporting a *relative* reset is converted at
-    /// parse, not at render: a reading may sit on a channel between the two,
-    /// and a relative figure would quietly age.
+    /// An instant: a reading may wait on a channel, where a relative figure would age.
     pub resets_at: Option<Timestamp>,
 }
 
@@ -92,7 +90,7 @@ pub enum BudgetReset {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Consumption {
-    /// A proportion, `0.0..=1.0`. The denominator is undisclosed, not one.
+    /// The share used, over 1 once overspent. The denominator is undisclosed, not one.
     Fraction(f64),
     /// Money spent and its cap, in cents, so that the figures stay exact.
     Spent { cents: u64, cap: Option<u64> },

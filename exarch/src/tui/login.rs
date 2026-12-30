@@ -94,7 +94,7 @@ pub(super) struct LoginOverlay {
 impl LoginOverlay {
     /// Per login, a new-account row then its accounts, sorted.
     pub(super) fn new(back: bool) -> Self {
-        Self::with_tokens(&oauth::load_all(), back)
+        Self::with_tokens(&oauth::stored().unwrap_or_default(), back)
     }
 
     fn with_tokens(tokens: &[OAuthToken], back: bool) -> Self {

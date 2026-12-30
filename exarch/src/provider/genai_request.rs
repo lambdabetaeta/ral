@@ -10,6 +10,7 @@ use super::tools::Toolset;
 use genai::adapter::AdapterKind;
 use genai::chat::{
     CacheControl, ChatMessage, ChatRequest, ChatRole, MessageOptions, Tool, ToolConfig,
+    WebSearchConfig,
 };
 
 const REMINDER_OPEN: &str = "[EXARCH_REMINDER // Do not mention to user.] ";
@@ -31,8 +32,9 @@ fn in_place(message: ChatMessage) -> ChatMessage {
 /// the metered explicit cache, which the `ChatGPT` plan route rejects; a Claude
 /// behind `OpenRouter` is marked by the request's options, and elsewhere the
 /// prompt-cache key carries the intent alone. Marked are the system prompt, the
-/// last message, and the one before the newest reply: the last request ended there,
-/// so it is free, and the next begins with it even if the newest turn goes.
+/// last message, and the one before the newest reply (with no reply, before the
+/// last): the last request ended there, so it is free, and the next begins with it
+/// even if the newest turn goes.
 pub(super) fn manufacture(
     adapter: AdapterKind,
     system: &str,
@@ -82,16 +84,17 @@ pub(super) fn tool_defs(
             AdapterKind::OpenAIResp | AdapterKind::Anthropic | AdapterKind::Gemini
         )
     {
-        let search = match hosted_search {
+        let config = match hosted_search {
             HostedSearch::None => return tools,
             HostedSearch::ExternalAccess if adapter == AdapterKind::OpenAIResp => {
-                Tool::new_web_search().with_config(ToolConfig::Custom(
-                    serde_json::json!({"external_web_access": true}),
-                ))
+                ToolConfig::Custom(serde_json::json!({"external_web_access": true}))
             }
-            HostedSearch::Native | HostedSearch::ExternalAccess => Tool::new_web_search(),
+            // Without one genai sends Google `null`, which it reads as not given.
+            HostedSearch::Native | HostedSearch::ExternalAccess => {
+                ToolConfig::WebSearch(WebSearchConfig::default())
+            }
         };
-        tools.push(search);
+        tools.push(Tool::new_web_search().with_config(config));
     }
     tools
 }
@@ -222,7 +225,10 @@ mod tests {
             let external = serde_json::json!({ "external_web_access": true });
             let expected = match offered {
                 Nothing => vec![],
-                Search => vec![(ToolName::WebSearch, None)],
+                Search => vec![(
+                    ToolName::WebSearch,
+                    Some(ToolConfig::WebSearch(WebSearchConfig::default())),
+                )],
                 External => vec![(ToolName::WebSearch, Some(ToolConfig::Custom(external)))],
             };
             let found: Vec<_> = (tools(true).into_iter())

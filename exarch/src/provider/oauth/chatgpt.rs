@@ -1,7 +1,7 @@
 //! `OpenAI`'s devday token-sharing protocol, retaining its issued-client flow.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, Revocation, SignIn, json_or_error, jwt_payload,
+    Grant, LoginPhase, OAuthToken, Revocation, SignIn, json_from, jwt_payload,
     loopback::BrowserSignIn, revoke_at,
 };
 use crate::provider::credential::Secret;
@@ -144,20 +144,15 @@ async fn exchange_code(
     code: &str,
     verifier: &str,
 ) -> Result<RawTokens, String> {
-    let resp = client
-        .post(TOKEN_URL)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("code_verifier", verifier),
-            ("redirect_uri", redirect_uri),
-            ("client_id", client_id),
-            ("resource", RESOURCE),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("token exchange request failed: {e}"))?;
-    json_or_error(resp, "token exchange").await
+    let request = client.post(TOKEN_URL).form(&[
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("code_verifier", verifier),
+        ("redirect_uri", redirect_uri),
+        ("client_id", client_id),
+        ("resource", RESOURCE),
+    ]);
+    json_from(request, "token exchange").await
 }
 
 /// The unverified payload arrives directly from the issuer over TLS; it is

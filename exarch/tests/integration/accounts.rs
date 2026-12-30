@@ -114,6 +114,9 @@ fn the_credentials_of_an_earlier_version_are_moved_into_their_folder() {
     assert!(!list().contains("warning"));
     assert_eq!(said("oauth.json").as_deref(), Some("{}"));
     assert_eq!(said("credentials/oauth.json").as_deref(), Some(old));
+    std::fs::write(state.join("credentials/oauth.json"), "{").unwrap();
+    let told = list();
+    assert!(told.contains("oauth.json") && !told.contains("No accounts"));
 }
 
 /// Its command began before there was one, and runs on while one is made and replaced.

@@ -4,13 +4,14 @@
 //! list from their service's address ([`native`]), the `ChatGPT` and Codex
 //! sign-ins from their plan's catalog. A listing carries each model's context
 //! window when the response reports one. The listing is the authority on which
-//! models an account serves: a model it does not name is never run on that
-//! account. It is kept on the credential that was told it.
+//! models an account serves: a model it does not name is not newly chosen on
+//! that account, though a resumed run keeps its own. It is kept on the
+//! credential that was told it.
 //!
 //! All network I/O sits behind [`ModelSource`], so tests drive the resolution
 //! logic against a fake; the unit tests here take [`ModelCatalog::memo_only`],
-//! and `tests/model_cache.rs` drives the disk cache and its staleness path
-//! against a real `XDG_STATE_HOME`.
+//! and `tests/integration/model_cache.rs` drives the disk cache and its
+//! staleness path against a real `XDG_STATE_HOME`.
 
 use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
@@ -92,7 +93,7 @@ pub trait ModelSource {
     /// `account`'s full model list.
     ///
     /// # Errors
-    /// Returns `Err` saying why the fetch failed, never which account.
+    /// Returns `Err` saying why the fetch failed.
     fn list(
         &self,
         account: &Account,
@@ -358,8 +359,8 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 
     /// `account`'s listing: as its credential was told if that is fresh and will
-    /// do for `need`, else [`Self::fetch`]ed. A model that it was told of before
-    /// is not lost because the service cannot be asked now.
+    /// do for `need`, else [`Self::fetch`]ed. One that will do is served however
+    /// old when the service cannot be asked now.
     ///
     /// # Errors
     /// Why there is none to be had: no credential, or the fetch's own reason.
@@ -369,13 +370,10 @@ impl<S: ModelSource> ModelCatalog<S> {
         need: ListingNeed<'_>,
         admit: &Admission,
     ) -> Result<Vec<ListedModel>, String> {
-        let kept = account.kept().filter(|kept| need.accepts(&kept.models));
-        match kept {
+        match account.kept().filter(|kept| need.accepts(&kept.models)) {
             Some(kept) if kept.is_fresh(TTL) => Ok(kept.models),
-            Some(kept) if matches!(need, ListingNeed::Containing(_)) => {
-                Ok(self.fetch(account, admit).unwrap_or(kept.models))
-            }
-            _ => self.fetch(account, admit),
+            Some(kept) => Ok(self.fetch(account, admit).unwrap_or(kept.models)),
+            None => self.fetch(account, admit),
         }
     }
 
@@ -516,8 +514,7 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
             identity::roster(available)
         )),
         many => Err(format!(
-            "'{name}' names {} signed-in accounts ({}): pass the account id instead \
-             (`--provider <id>`) to say which",
+            "'{name}' names {} signed-in accounts: pass one of these exactly as shown: {}",
             many.len(),
             many.iter()
                 .map(|account| identity::label(account, available))
@@ -732,7 +729,7 @@ mod tests {
         );
         for (name, refusal) in [
             ("same@work", "names 2 signed-in accounts"),
-            ("openai-chatgpt", "account id"),
+            ("openai-chatgpt", "exactly as shown"),
             ("anthropic", "not available"),
             // The service's former name.
             ("chatgpt:a", "not available"),

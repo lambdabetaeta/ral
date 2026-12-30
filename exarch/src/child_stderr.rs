@@ -29,7 +29,12 @@ impl StderrCapture {
         let draining = std::thread::Builder::new().spawn(move || {
             let _open: mpsc::Sender<()> = open;
             let mut buffer = [0; ROOM];
-            while let Ok(n @ 1..) = stderr.read(&mut buffer) {
+            loop {
+                let n = match stderr.read(&mut buffer) {
+                    Ok(n @ 1..) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                };
                 let mut kept = kept.lock_ignore_poison();
                 kept.extend_from_slice(&buffer[..n]);
                 let excess = kept.len().saturating_sub(ROOM);

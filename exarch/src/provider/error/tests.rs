@@ -356,6 +356,16 @@ fn body_detail_preserves_ui_only_snippet_behavior() {
         ),
         (r#"{"message":"model not found"}"#, "model not found"),
         (
+            r#"{"code":"not-found","error":"no such model"}"#,
+            "no such model",
+        ),
+        (r#"{"error":"a_code","error_description":"why"}"#, "why"),
+        (r#"{"error":{"message":" ","detail":"why"}}"#, "why"),
+        (
+            r#"{"detail":[{"msg":"why"}]}"#,
+            "the endpoint returned JSON without an error message",
+        ),
+        (
             "<!DOCTYPE html><html>reply</html>",
             "the endpoint returned a web page, not an error message",
         ),

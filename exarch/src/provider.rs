@@ -98,7 +98,10 @@ pub fn unrecorded() -> Admission {
     Arc::new(|_| Ok(()))
 }
 
-/// Admit, send and decode one request for JSON, `secrets` being what it carries.
+/// How long a service has for an answer that is no stream, its body included.
+const ERRAND: Duration = Duration::from_secs(30);
+
+/// Admit `request`, and then as [`sent_json`].
 ///
 /// # Errors
 /// A sentence saying what went wrong; the caller says what was asked, and for whom.
@@ -108,6 +111,17 @@ async fn fetch_json<T: DeserializeOwned>(
     admit: &Admission,
 ) -> Result<T, String> {
     admit(Submission::Errand).map_err(|why| why.to_string())?;
+    sent_json(request.timeout(ERRAND), secrets).await
+}
+
+/// Send `request`, `secrets` being what it carries, and decode its reply.
+///
+/// # Errors
+/// As [`fetch_json`].
+async fn sent_json<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    secrets: &[&Secret],
+) -> Result<T, String> {
     let response = request
         .send()
         .await
@@ -467,6 +481,22 @@ mod tests {
             .unwrap_err();
         let refusal = tokio::net::TcpStream::connect(unbound).await.unwrap_err();
         assert!(why.contains(&refusal.to_string()), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_service_that_says_nothing_is_given_up() {
+        let mut peer = Peer::start().await;
+        let request = client().get(&peer.url);
+        let admit = unrecorded();
+        let (answer, ()) = tokio::join!(
+            fetch_json::<serde_json::Value>(request, &[], &admit),
+            async {
+                peer.request().await;
+                tokio::time::pause();
+            }
+        );
+        let why = answer.unwrap_err();
+        assert!(why.contains("timed out"), "{why}");
     }
 
     #[tokio::test]

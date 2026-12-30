@@ -4,24 +4,15 @@ use ral_core::data::datum::as_datum;
 use ral_core::fact::{IoCause, JsonInputFailure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use strum::IntoStaticStr;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-#[error("{} account {account:?}: {cause}", <&str>::from(*.service))]
+#[error("{service} account {account:?}: {cause}")]
 #[serde(deny_unknown_fields)]
 pub struct CredentialFailure {
     pub account: String,
-    pub service: CredentialService,
+    pub service: String,
     pub cause: CredentialCause,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, Serialize, Deserialize)]
-#[strum(serialize_all = "kebab-case")]
-#[serde(rename_all = "snake_case")]
-pub enum CredentialService {
-    Chatgpt,
-    Codex,
-    Grok,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -157,7 +148,7 @@ impl CredentialFailure {
     }
 
     pub(crate) fn advice(&self) -> Vec<String> {
-        let service = <&str>::from(self.service);
+        let service = &self.service;
         if self.expired_or_revoked() {
             vec![format!(
                 "the {service} login for {:?} has expired or been revoked; use account {:?} on {service} to sign in again",

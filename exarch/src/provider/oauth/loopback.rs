@@ -116,10 +116,8 @@ fn open_with(opener: &str, url: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Ok(browser) = ral_core::process::spawn(&mut cmd) {
-        // To reap it.
-        let _ = std::thread::Builder::new().spawn(move || ral_core::process::wait(browser));
-    }
+    // The thread reaps what it starts; refused one, nothing is started.
+    let _ = std::thread::Builder::new().spawn(move || ral_core::process::status(&mut cmd));
 }
 
 #[cfg(target_os = "windows")]

@@ -42,12 +42,16 @@ where
 {
     let (landing, landed) = mpsc::channel();
     for account in accounts {
-        let (catalog, account, landing) = (Arc::clone(catalog), account.clone(), landing.clone());
-        thread::spawn(move || {
+        let (catalog, account, answer) = (Arc::clone(catalog), account.clone(), landing.clone());
+        let id = account.id.clone();
+        // A send fails only where nobody waits any more.
+        let asked = thread::Builder::new().spawn(move || {
             let fetched = catalog.fetch(&account, &unrecorded());
-            // Fails only where nobody waits any more.
-            let _ = landing.send((account.id, fetched));
+            let _ = answer.send((account.id, fetched));
         });
+        if let Err(why) = asked {
+            let _ = landing.send((id, Err(format!("no thread to ask with: {why}"))));
+        }
     }
     landed.into_iter()
 }

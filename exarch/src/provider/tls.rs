@@ -38,14 +38,7 @@ pub(crate) fn config() -> rustls::ClientConfig {
     .with_no_client_auth()
 }
 
-/// PING interval and PONG deadline for HTTP/2. Without them a black-holed
-/// connection — TCP open, bytes silently dropped by a NAT or LB — sits in
-/// reqwest's pool looking healthy, and every retry is dealt onto that same dead
-/// socket, spending the whole budget on back-to-back idle stalls. The probes
-/// evict it in ~45s, so the next attempt dials fresh.
-const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
-const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
-/// The same dead-peer detection for HTTP/1.1, which h2 PINGs do not reach.
+/// TCP's probes find a dead peer on a silent connection.
 const TCP_KEEP_ALIVE: Duration = Duration::from_secs(30);
 
 /// Every client's settings: bound to [`config`], it neither follows redirects
@@ -58,10 +51,7 @@ pub(crate) fn client(direct: bool) -> reqwest::Client {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .read_timeout(READ_TIMEOUT)
-        .tcp_keepalive(TCP_KEEP_ALIVE)
-        .http2_keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)
-        .http2_keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT)
-        .http2_keep_alive_while_idle(true);
+        .tcp_keepalive(TCP_KEEP_ALIVE);
     let settings = if direct {
         settings.no_proxy()
     } else {

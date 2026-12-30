@@ -2,7 +2,7 @@
 
 use super::allowance;
 use super::credential::Kind;
-use super::genai_request::{manufacture, tool_defs};
+use super::genai_request::manufacture;
 use super::identity::{Auth, is_claude};
 use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
@@ -178,12 +178,6 @@ impl Provider {
         let service = &self.account.service;
         let billing = service.billing;
         let adapter = service.model_protocol.adapter_for_model(model);
-        let tools = tool_defs(
-            adapter,
-            service.hosted_search,
-            request.tools,
-            request.search,
-        );
         let mark = self.cache_mark(request.lasting);
         let options = complete_options(
             request.cache_key,
@@ -222,7 +216,7 @@ impl Provider {
                 adapter,
                 request.system,
                 (request.transcript)(&reader),
-                &tools,
+                &reader.tools,
                 mark.as_ref(),
             );
             let frames = Arc::new(Frames::of(model));
