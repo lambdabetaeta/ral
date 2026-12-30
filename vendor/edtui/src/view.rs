@@ -264,6 +264,10 @@ impl Widget for EditorView<'_, '_> {
 
         // Store the coordinates of the current editor.
         // Use content_main (not main) so mouse events are calculated relative to text area.
+        // LOCAL PATCH: a grown view is filled from the top again, down to the cursor.
+        if content_main.height > self.state.view.screen_area.height {
+            (self.state.view.viewport.y, self.state.view.wrapped_row_offset) = (0, 0);
+        }
         self.state.view.set_screen_area(content_main);
 
         // Update the view offset. Requires the screen size and the position

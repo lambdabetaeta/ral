@@ -65,6 +65,9 @@ storage and vi operation counts still use Unicode scalar columns. The host
 provides grapheme-aware insert-mode movement, selection and deletion using
 native edit transactions.
 
+`view.rs`: a view that grew since its last render starts from the top again,
+so that no line stays above a box which has room for it.
+
 ## Clipboard
 
 The `arboard` feature, its dependency and `clipboard/arboard.rs` are removed;
