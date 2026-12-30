@@ -68,13 +68,13 @@ pub(super) fn display(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unicode_width::UnicodeWidthStr;
+    use crate::tui::text::cells;
 
     #[test]
     fn display_stays_within_budget_and_emits_no_controls() {
         for budget in 0..10 {
             let shown = display("界e\u{301}👨‍👩‍👧‍👦tail", budget);
-            assert!(shown.width() <= budget);
+            assert!(cells(&shown) <= budget);
         }
         assert!(!display("\n\t\u{1b}", 3).chars().any(char::is_control));
     }

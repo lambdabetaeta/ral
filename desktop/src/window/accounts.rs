@@ -175,7 +175,8 @@ pub(crate) fn sign_in(
         cancel
     };
 
-    std::thread::spawn(move || {
+    let flag = Arc::clone(&cancel);
+    let sign = move || {
         let stepping = app.clone();
         let outcome = oauth::login_flow(
             &sign_in,
@@ -200,9 +201,12 @@ pub(crate) fn sign_in(
         let done =
             admitted.unwrap_or_else(|reason| crate::page::messages::SignInDone::Failed { reason });
         let _ = app.emit(crate::page::ipc::SIGN_IN_DONE, done);
-    });
-
-    Ok(())
+    };
+    let spawned = std::thread::Builder::new().spawn(sign);
+    spawned.map(drop).map_err(|why| {
+        release(&state, &flag);
+        format!("The sign-in cannot begin, for want of a thread: {why}")
+    })
 }
 
 #[tauri::command]
@@ -234,7 +238,8 @@ pub(crate) fn refresh_menu_now(app: &AppHandle, stores: &ProviderStores) {
 
 pub(crate) fn refresh_menu_async(app: &AppHandle, stores: ProviderStores) {
     let app = app.clone();
-    std::thread::spawn(move || refresh_menu_now(&app, &stores));
+    // A menu that cannot be refreshed stays as it is.
+    drop(std::thread::Builder::new().spawn(move || refresh_menu_now(&app, &stores)));
 }
 
 #[cfg(test)]

@@ -287,16 +287,17 @@ impl Hub {
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
         thread::scope(|scope| {
-            let reader = scope.spawn(move || {
-                let _left = left;
-                self.obey(number, &window, input, &lines)
-            });
-            let _certifier = scope.spawn(move || {
+            // The certifier first: a reader left alone would hold the scope open.
+            thread::Builder::new().spawn_scoped(scope, move || {
                 for line in certify {
                     // A failed sync fails the run, and each root's fault says why.
                     drop(self.directory.certify(line));
                 }
-            });
+            })?;
+            let reader = thread::Builder::new().spawn_scoped(scope, move || {
+                let _left = left;
+                self.obey(number, &window, input, &lines)
+            })?;
             self.tell(number, told, log, output)?;
             reader.join().unwrap_or_else(|panic| resume_unwind(panic))
         })

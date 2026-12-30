@@ -37,8 +37,7 @@ pub use self::motion::{
 };
 use self::search::StartSearch;
 pub use self::search::{
-    AppendCharToSearch, FindFirst, FindNext, FindPrevious, RemoveCharFromSearch,
-    SelectCurrentSearch, StopSearch,
+    AppendCharToSearch, FindNext, FindPrevious, RemoveCharFromSearch, StopSearch,
 };
 pub use self::select::{
     DeleteInnerBetween, DeleteInnerBigWord, DeleteInnerWord, SelectInnerBetween,
@@ -119,10 +118,8 @@ pub enum Action {
     Composed(Composed),
     StartSearch(StartSearch),
     StopSearch(StopSearch),
-    FindFirst(FindFirst),
     FindNext(FindNext),
     FindPrevious(FindPrevious),
-    SelectCurrentSearch(SelectCurrentSearch),
     AppendCharToSearch(AppendCharToSearch),
     RemoveCharFromSearch(RemoveCharFromSearch),
     #[cfg(feature = "system-editor")]

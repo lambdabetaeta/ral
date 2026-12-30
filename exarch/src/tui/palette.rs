@@ -1,12 +1,12 @@
 //! Colour and width constants shared by the line-builders ([`super::line`])
 //! and the sibling render modules, kept apart so they read as one table.
 
+use super::text::cells;
 use crate::card::{Role, Span as CardSpan};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
-use unicode_width::UnicodeWidthStr;
 
 // ── Color palette ────────────────────────────────────────────────────────────
 
@@ -129,7 +129,7 @@ impl Col {
     /// Widened to fit `cell` too — measuring on from a declared floor, or over
     /// rows that are not in one collection.
     pub(super) fn seeing(self, cell: &str) -> Self {
-        Self(self.0.max(UnicodeWidthStr::width(cell)))
+        Self(self.0.max(cells(cell)))
     }
 
     /// `cell` flush left in the column — words, which read from the left.
@@ -143,7 +143,7 @@ impl Col {
     }
 
     fn air(self, cell: &str) -> String {
-        " ".repeat(self.0.saturating_sub(UnicodeWidthStr::width(cell)))
+        " ".repeat(self.0.saturating_sub(cells(cell)))
     }
 }
 

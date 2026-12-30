@@ -251,24 +251,21 @@ pub(crate) fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A [`Card`] as one line — the digest the periodic nudge shows the model of
-/// its pinned state, where the TUI's framed rendering is out of reach.
+/// A [`Card`] as one line — the digest of pinned state that the model is shown
+/// when the pins change, where the TUI's framed rendering is out of reach.
 pub(crate) fn summary_line(card: &Card) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for mark in card.marks() {
-        let part = match mark {
-            Mark::Text { spans } => one_spaced(
-                &spans
-                    .iter()
-                    .map(|s| {
-                        if s.role == Role::Strong {
-                            format!("{}: ", s.text)
-                        } else {
-                            s.text.clone()
-                        }
-                    })
-                    .collect::<String>(),
-            ),
+    let parts: Vec<String> = (card.marks().iter())
+        .map(|mark| match mark {
+            Mark::Text { spans } => spans
+                .iter()
+                .map(|s| {
+                    if s.role == Role::Strong {
+                        format!("{}: ", s.text)
+                    } else {
+                        s.text.clone()
+                    }
+                })
+                .collect(),
             Mark::Measure(m) => format!("{} {}", m.label, m.readout.plain()),
             Mark::Fields { rows } => rows
                 .iter()
@@ -276,13 +273,10 @@ pub(crate) fn summary_line(card: &Card) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
             Mark::Diff(file) => format!("diff {}", file.path),
-            Mark::Raw { bytes } => one_spaced(&String::from_utf8_lossy(&bytes.0)),
-        };
-        if !part.is_empty() {
-            parts.push(part);
-        }
-    }
-    parts.join(" ")
+            Mark::Raw { bytes } => String::from_utf8_lossy(&bytes.0).into_owned(),
+        })
+        .collect();
+    one_spaced(&parts.join(" "))
 }
 
 #[cfg(test)]

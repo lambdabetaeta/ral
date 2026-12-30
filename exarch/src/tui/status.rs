@@ -5,13 +5,13 @@
 use super::line::usage_text;
 use super::palette::{self, CYAN, Col, PURPLE, SLATE};
 use super::rail;
+use super::text::{cells, span_run_width};
 use crate::provider::Usage;
 use crate::record::AgentState;
 use crate::window::Vitals;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use std::time::Duration;
-use unicode_width::UnicodeWidthStr;
 
 /// The agent's state, how long it has stood, and the model text that has
 /// arrived since — the status line's whole datum, read off the run's vitals at
@@ -100,7 +100,7 @@ pub(super) fn rule_line(
         if timing.is_some() {
             SEP.to_string()
         } else {
-            Col::wide(UnicodeWidthStr::width(SEP)).left("")
+            Col::wide(cells(SEP)).left("")
         },
         Style::default().fg(SLATE),
     ));
@@ -144,13 +144,13 @@ pub(super) fn rule_line(
         ));
     }
 
-    let left_w: usize = spans.iter().map(Span::width).sum();
+    let left_w: usize = span_run_width(&spans);
     // The usage block is right-aligned, so the space before it is elastic.  It
     // still takes the separator every other field takes, or a narrow terminal
     // that squeezes that space to nothing runs the scroll reading into the counts.
     let mut right = vec![Span::styled(SEP, Style::default().fg(SLATE))];
     right.extend(usage_text(usage));
-    let rw: usize = right.iter().map(Span::width).sum();
+    let rw: usize = span_run_width(&right);
     let gap = width.saturating_sub(left_w + rw);
     if gap > 0 {
         spans.push(Span::styled(" ".repeat(gap), Style::default().fg(SLATE)));

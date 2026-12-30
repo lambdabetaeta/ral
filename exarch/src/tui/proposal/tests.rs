@@ -85,7 +85,8 @@ fn yes_waits_for_the_last_line_and_answers_once() {
     tap(&mut app, KeyCode::Enter);
     ctrl_o(&mut app);
     assert!(app.overlay.is_none(), "nothing to open");
-    propose(&mut app, &root, "why\u{1b}[2J\nnot");
+    let joined = "لا ".repeat(40);
+    propose(&mut app, &root, &format!("{joined}why\u{1b}[2J\nnot"));
     assert!(app.overlay.is_none(), "it never opens by itself");
     assert!(announced(&app));
 
@@ -104,7 +105,8 @@ fn yes_waits_for_the_last_line_and_answers_once() {
     tap(&mut app, KeyCode::End);
     let shown = screen(&mut app);
     assert!(shown.contains("y yes · n no · d discuss"));
-    assert!(shown.contains("\"why\\u{1B}[2J\\nnot\""), "{shown}");
+    assert!(shown.contains("why\\u{1B}[2J\\nnot\""), "{shown}");
+    assert_eq!(shown.matches("لا").count(), 40, "{shown}");
     press(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
     assert!(app.overlay.is_some());
     tap(&mut app, KeyCode::Char('y'));

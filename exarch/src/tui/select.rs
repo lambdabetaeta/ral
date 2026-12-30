@@ -11,10 +11,10 @@
 use super::palette::RAIL_W;
 use super::row::Row;
 use super::scrollback::RowPos;
+use super::text::cells;
 use ratatui::{style::Modifier, text::Span};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// A buffer cell: a transcript row and a text-area column (0 = left edge).
 /// The derived order is row-major, so `min`/`max` sort a selection.
@@ -38,7 +38,7 @@ fn selected(row: &Row, a: u16, b: u16) -> Range<usize> {
         if cell >= hi {
             return from.min(i)..i;
         }
-        cell += glyph.width();
+        cell += cells(glyph);
         if cell > lo {
             from = from.min(i);
         }

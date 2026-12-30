@@ -18,12 +18,12 @@ use crate::actions::{
     ChangeInnerBetween, ChangeInnerBigWord, ChangeInnerWord, ChangeSelection, ChangeTillForward,
     ChangeWord, CopyLine, CopySelection, DeleteChar, DeleteFindForward, DeleteInnerBetween,
     DeleteInnerBigWord, DeleteInnerWord, DeleteLine, DeleteSelection, DeleteTillForward, Execute,
-    FindFirst, FindForward, FindNext, FindPrevious, InsertChar, InsertNewline,
+    FindForward, FindNext, FindPrevious, InsertChar, InsertNewline,
     JoinLineWithLineBelow, LineBreak, MoveBackward, MoveDown, MoveForward, MoveHalfPageUp,
     MoveParagraphBackward, MoveParagraphForward, MoveToEndOfLine, MoveToFirst,
     MoveToMatchinBracket, MoveToStartOfLine, MoveUp, MoveWordBackward, MoveWordForward,
     MoveWordForwardToEndOfWord, Paste, PasteBefore, Redo, RemoveChar, RemoveCharFromSearch,
-    RepeatLastChange, ReplaceChar, SelectCurrentSearch, SelectInnerBetween, SelectInnerWord, SelectLine,
+    RepeatLastChange, ReplaceChar, SelectInnerBetween, SelectInnerWord, SelectLine,
     StopSearch, SwitchMode, TillForward, Undo,
 };
 use crate::events::KeyInput;
@@ -218,10 +218,10 @@ fn vim_keybindings() -> HashMap<KeyEventRegister, Action> {
             KeyEventRegister::n(vec![KeyInput::new('/')]),
             StartSearch.chain(SwitchMode(EditorMode::Search)).into(),
         ),
-        // Trigger initial search
+        // Leave the search at the match. LOCAL PATCH
         (
             KeyEventRegister::s(vec![KeyInput::new(KeyCode::Enter)]),
-            FindFirst.chain(SwitchMode(EditorMode::Normal)).into(),
+            SwitchMode(EditorMode::Normal).into(),
         ),
         // Find next
         (
@@ -908,9 +908,7 @@ fn emacs_keybindings() -> HashMap<KeyEventRegister, Action> {
         ),
         (
             KeyEventRegister::s(vec![KeyInput::new(KeyCode::Enter)]),
-            SelectCurrentSearch
-                .chain(SwitchMode(EditorMode::Insert))
-                .into(),
+            SwitchMode(EditorMode::Insert).into(), // LOCAL PATCH
         ),
         (
             KeyEventRegister::s(vec![KeyInput::ctrl('g')]),

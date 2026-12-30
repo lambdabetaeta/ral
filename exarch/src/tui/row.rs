@@ -9,10 +9,9 @@
 //! [`super::render`] and `super::export`.
 
 use super::palette::{GHOST, RAIL_W, content_w};
-use super::text::{self, is_blank, wrap_line};
+use super::text::{self, cells, is_blank, span_run_width, wrap_line};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 /// A blank margin, borrowed rather than allocated — the common case by far.
 const BLANK: &str = "  ";
@@ -31,7 +30,7 @@ impl Row {
     /// else.  A gutter of any other width would shear every column downstream.
     pub(super) fn new(gutter: Span<'static>, content: Line<'static>) -> Self {
         debug_assert_eq!(
-            UnicodeWidthStr::width(gutter.content.as_ref()),
+            cells(&gutter.content),
             RAIL_W,
             "a gutter must be exactly RAIL_W columns"
         );
@@ -111,7 +110,7 @@ impl Row {
 
     /// Screen width including the margin — what a pointer hit-test measures.
     pub(super) fn width(&self) -> usize {
-        RAIL_W + self.content.width()
+        RAIL_W + span_run_width(&self.content.spans)
     }
 
     /// Light the margin: the hovered block's one mark.

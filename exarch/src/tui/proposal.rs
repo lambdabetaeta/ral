@@ -4,7 +4,7 @@ use super::app::{App, Input, Overlay};
 use super::dial::Detail;
 use super::diff::diff_body;
 use super::overlay::{self, Anchor};
-use super::text::{hang, wrap_line};
+use super::text::{hang, span_run_width, wrap_line};
 use crate::card::Diff;
 use crate::record::{AgentId, Proposal};
 use crate::window::Window;
@@ -94,7 +94,7 @@ impl ProposalOverlay {
         let height = lines.len().min(overlay::body_height(frame));
         let at = self.at.min(lines.len() - height);
         (self.at, self.page) = (at, height);
-        let fits = |l: &Line| l.width() <= usize::from(width);
+        let fits = |l: &Line| span_run_width(&l.spans) <= usize::from(width);
         let whole = height > 0 && lines.iter().all(fits) && self.diff.cut() == 0;
         self.seen |= whole && at + height == lines.len();
         let hint = if proposal.is_none() {

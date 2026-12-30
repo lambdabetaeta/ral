@@ -2,6 +2,7 @@
 // Codex is licensed under Apache-2.0; this adaptation preserves that attribution.
 
 use super::{EditMode, PromptEditor};
+use crate::tui::paste_burst::text_char;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use edtui::{EditorState, Index2};
 use std::ops::Range;
@@ -151,7 +152,7 @@ impl PromptEditor {
         if !self.is_insert_mode() {
             return false;
         }
-        use KeyCode::{Backspace, Char, Delete, End, Enter, Home, Left, Right, Tab};
+        use KeyCode::{Backspace, Char, Delete, End, Enter, Home, Left, Right};
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let alt = key.modifiers == KeyModifiers::ALT;
         let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
@@ -229,12 +230,11 @@ impl PromptEditor {
                 self.replace_selection_or_cursor("\n");
                 return true;
             }
-            Char(ch) if plain && self.state.selection.is_some() => {
+            Char(_)
+                if self.state.selection.is_some()
+                    && let Some(ch) = text_char(key) =>
+            {
                 self.replace_selection_or_cursor(&ch.to_string());
-                return true;
-            }
-            Tab if plain && self.state.selection.is_some() => {
-                self.replace_selection_or_cursor("\t");
                 return true;
             }
             _ => return false,

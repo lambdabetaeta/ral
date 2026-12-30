@@ -1,6 +1,16 @@
-use crate::EditorState;
+// LOCAL PATCH: every move searches the text anew from a position.
+use crate::{state::search::SearchState, EditorState};
 
 use super::Execute;
+
+/// Moves to the first match from where the search began, else to the first of
+/// all; with none, back to where it began.
+fn seek(state: &mut EditorState) {
+    let matches = state.search.matches(&state.lines);
+    let from = state.search.start_cursor;
+    let found = matches.iter().find(|&&at| at >= from).or(matches.first());
+    state.cursor = found.copied().unwrap_or(from);
+}
 
 /// Command to append a single character to the search buffer and trigger a search.
 #[derive(Clone, Debug, Copy)]
@@ -10,11 +20,8 @@ impl Execute for AppendCharToSearch {
     /// Executes the command, appending the specified character to the search buffer
     /// and triggering a search based on the updated buffer.
     fn execute(&mut self, state: &mut EditorState) {
-        state.search.push_char(self.0);
-        state.search.trigger_search(&state.lines);
-        if let Some(index) = state.search.first() {
-            state.cursor = *index;
-        }
+        state.search.pattern.push(self.0);
+        seek(state);
     }
 }
 
@@ -26,23 +33,8 @@ impl Execute for RemoveCharFromSearch {
     /// Executes the command, removing the last character from the search buffer
     /// and triggering a search based on the updated buffer.
     fn execute(&mut self, state: &mut EditorState) {
-        state.search.remove_char();
-        state.search.trigger_search(&state.lines);
-    }
-}
-
-/// Command to find the first match of the search pattern behind the last cursor position.
-#[derive(Clone, Debug)]
-pub struct FindFirst;
-
-impl Execute for FindFirst {
-    /// Executes the command, finding the first match of the search pattern behind
-    /// the last cursor position and setting the cursor to the found match.
-    /// Switches to normal mode.
-    fn execute(&mut self, state: &mut EditorState) {
-        if let Some(index) = state.search.first() {
-            state.cursor = *index;
-        }
+        state.search.pattern.pop();
+        seek(state);
     }
 }
 
@@ -54,8 +46,10 @@ impl Execute for FindNext {
     /// Executes the command, finding the next search match and updating the cursor position.
     /// Switches to normal mode.
     fn execute(&mut self, state: &mut EditorState) {
-        if let Some(index) = state.search.next() {
-            state.cursor = *index;
+        let matches = state.search.matches(&state.lines);
+        let after = matches.iter().find(|&&at| at > state.cursor);
+        if let Some(&at) = after.or(matches.first()) {
+            state.cursor = at;
         }
     }
 }
@@ -68,22 +62,10 @@ impl Execute for FindPrevious {
     /// Executes the command, finding the previous search match and updating the cursor position.
     /// Switches to normal mode.
     fn execute(&mut self, state: &mut EditorState) {
-        if let Some(index) = state.search.previous() {
-            state.cursor = *index;
-        }
-    }
-}
-
-/// Command to select the currently active search match without advancing.
-#[derive(Clone, Debug)]
-pub struct SelectCurrentSearch;
-
-impl Execute for SelectCurrentSearch {
-    /// Executes the command by moving the cursor to the currently selected
-    /// search match, if one exists.
-    fn execute(&mut self, state: &mut EditorState) {
-        if let Some(index) = state.search.current() {
-            state.cursor = *index;
+        let matches = state.search.matches(&state.lines);
+        let before = matches.iter().rev().find(|&&at| at < state.cursor);
+        if let Some(&at) = before.or(matches.last()) {
+            state.cursor = at;
         }
     }
 }
@@ -95,7 +77,10 @@ pub struct StartSearch;
 impl Execute for StartSearch {
     /// Executes the command, starting the search state.
     fn execute(&mut self, state: &mut EditorState) {
-        state.search.start(state.cursor);
+        state.search = SearchState {
+            start_cursor: state.cursor,
+            pattern: String::new(),
+        };
     }
 }
 /// Command to clear the search state.
@@ -105,7 +90,7 @@ pub struct StopSearch;
 impl Execute for StopSearch {
     /// Executes the command, clearing the search state.
     fn execute(&mut self, state: &mut EditorState) {
-        state.search.clear();
+        state.search.pattern.clear();
         state.cursor = state.search.start_cursor;
     }
 }

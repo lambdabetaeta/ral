@@ -15,7 +15,7 @@ use super::palette::{
 };
 use super::rail::{self, RailKind};
 use super::status::{ctx_ramp, scroll_text, wait_bar};
-use super::text;
+use super::text::{self, span_run_width};
 
 const ART: &str = include_str!("../../data/banner.txt");
 const EAGLE: &str = include_str!("../../data/eagle.txt");
@@ -37,7 +37,7 @@ pub(super) fn opening(card: &Card, width: u16) -> Vec<Line<'static>> {
             line::bold(e.to_string(), BANNER_GOLD),
         ])
     }));
-    let art_w = lines.iter().map(Line::width).max().unwrap_or_default();
+    let art_w = lines.iter().map(|l| span_run_width(&l.spans)).max().unwrap_or_default();
     let card_w = u16::try_from(art_w).unwrap_or(u16::MAX).min(width);
     lines.extend(line::render_filled_card(card, card_w));
     lines

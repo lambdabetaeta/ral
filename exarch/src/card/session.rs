@@ -5,7 +5,7 @@ use crate::SessionInfo;
 use ral_core::path::shown_at_home;
 use std::path::PathBuf;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("RAL_VERSION");
 
 /// The startup metadata matrix.  Hue is spent only where it names something:
 /// paths carry Path, a `dangerous` profile alarms, quantities stay plain ink.
@@ -56,10 +56,12 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
     // Under `dangerous` neither file's grant holds.
     let held = (s.sandbox.base != "dangerous" && !s.config.is_empty())
         .then(|| join_paths(s.config.iter().map(|read| &read.path)));
+    // The warning takes a line of its own, clear of the paths.
+    let newline = if held.is_some() { "\n" } else { "" };
     let config: Vec<_> = (held
         .map(|paths| CardSpan::new(Role::Path, paths))
         .into_iter())
-    .chain(s.differs.clone().map(CardSpan::plain))
+    .chain((s.differs.as_ref()).map(|why| CardSpan::plain(format!("{newline}{why}"))))
     .collect();
     if !config.is_empty() {
         rows.push(meta_field("config", config));
@@ -70,7 +72,7 @@ pub(crate) fn session_card(s: &SessionInfo<'_>, not_given: &[String]) -> Card {
         reason = "byte count of system prompt; display only"
     )]
     let system_size = s.system_size as f64;
-    let sz = format!("{:.1} kB", system_size / 1024.0);
+    let sz = format!("{:.1} KiB", system_size / 1024.0);
     let mut sys_val = vec![CardSpan::plain(sz), CardSpan::new(Role::Muted, " · ")];
     if s.system_files.is_empty() {
         sys_val.push(CardSpan::new(Role::Muted, "default"));

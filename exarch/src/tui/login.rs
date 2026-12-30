@@ -22,7 +22,6 @@ use ratatui::widgets::Paragraph;
 use std::iter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use unicode_width::UnicodeWidthStr;
 
 /// Wide enough for an email-handled account beside every method column.
 const BODY_W: u16 = 80;
@@ -336,9 +335,9 @@ impl LoginOverlay {
     fn layout(&self, width: usize) -> (Col, &'static [Method]) {
         let methods: usize = Method::ALL
             .iter()
-            .map(|m| GAP.width() + m.noun().width())
+            .map(|m| text::cells(GAP) + text::cells(m.noun()))
             .sum();
-        let room = width.saturating_sub(INDENT.width() + MARKER.cells() + LABEL.cells());
+        let room = width.saturating_sub(text::cells(INDENT) + MARKER.cells() + LABEL.cells());
         let widest = Col::of(self.rows.iter().map(Row::label));
         if widest.cells() + methods <= room {
             (widest, &Method::ALL)
@@ -378,7 +377,7 @@ impl LoginOverlay {
             spans.push(Span::raw(GAP));
             let cell = method.noun();
             spans.push(if !offered.contains(&method) {
-                Span::raw(" ".repeat(cell.width()))
+                Span::raw(" ".repeat(text::cells(cell)))
             } else if chosen == Some(method) {
                 Span::styled(cell, HOT)
             } else {
@@ -453,7 +452,7 @@ impl LoginOverlay {
 /// a long value clipping at the bezel and reading as a shorter one.
 fn field(label: &str, text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
     let head = [Span::styled(format!("{INDENT}{}", LABEL.left(label)), DIM)];
-    if width < head[0].width() + 8 {
+    if width < text::cells(&head[0].content) + 8 {
         // Stack the label when its fixed column would leave no readable value.
         // Keep the same Unicode-aware fold, without clipping code characters.
         let mut rows = vec![Line::styled(label.to_string(), DIM)];
@@ -702,7 +701,7 @@ mod tests {
         let code = "界".repeat(40);
         for width in [40, 12] {
             let lines = field("code", &code, DIM, width);
-            assert!(lines.iter().all(|line| line.width() <= width));
+            assert!(lines.iter().all(|line| text::span_run_width(&line.spans) <= width));
             assert_eq!(text(&lines).matches('界').count(), 40);
         }
     }

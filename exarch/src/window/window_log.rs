@@ -3,7 +3,7 @@
 use crate::provider::Usage;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId,
-    Proposal, Record, Sender, Transcript, UserMessage, listed, said,
+    Proposal, Record, Sender, UserMessage, listed, said,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -11,8 +11,8 @@ use std::time::Duration;
 
 struct WindowAgent {
     name: String,
-    /// The stamp of its birth, then of its latest exchange.
-    worked: u64,
+    /// The stamp of its latest line.
+    last: u64,
 }
 
 pub struct WindowLog {
@@ -46,29 +46,21 @@ impl WindowLog {
 
     fn note(&mut self, commit: &Commit) {
         let (agent, at) = (commit.agent(), commit.at_unix_ms());
-        let has = |wanted: fn(&Record) -> bool| {
-            commit.records().iter().any(|record| wanted(record.value()))
-        };
-        if let Some(name) = commit
+        let born = commit
             .records()
             .iter()
             .find_map(|record| match record.value() {
                 Record::Control(Control::SessionStarted { started, .. }) => Some(&started.name),
                 _ => None,
-            })
-        {
+            });
+        if let Some(name) = born {
             let head = WindowAgent {
                 name: name.clone(),
-                worked: at,
+                last: at,
             };
             drop(self.heads.insert(agent, head));
-        }
-        // Match the live state: an exarch opening or accepted prompt counts, not steering.
-        let exchange = has(|row| matches!(row, Record::Control(Control::JobOpened)))
-            || has(|row| matches!(row, Record::Control(Control::Taken { .. })))
-                && has(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { .. })));
-        if exchange && let Some(head) = self.heads.get_mut(&agent) {
-            head.worked = at;
+        } else if let Some(head) = self.heads.get_mut(&agent) {
+            head.last = at;
         }
     }
 
@@ -178,10 +170,10 @@ impl WindowLog {
         })
     }
 
-    /// Since its latest exchange, at the run's time `now`.
+    /// Since its latest line, at the run's time `now`.
     pub(crate) fn idle(&self, agent: AgentId, now: u64) -> Duration {
         self.heads.get(&agent).map_or(Duration::ZERO, |head| {
-            Duration::from_millis(now.saturating_sub(head.worked))
+            Duration::from_millis(now.saturating_sub(head.last))
         })
     }
 

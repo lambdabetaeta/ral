@@ -232,6 +232,9 @@ disallowed-methods = [
     { path = "std::sync::Condvar::wait_timeout_while", reason = "No helper yet, on the same terms as wait_while above." },
     { path = "std::sync::Mutex::into_inner", reason = "Use crate::sync::LockExt::into_inner_ignore_poison — into_inner consumes the mutex, so the caller is its sole owner: poison can only record a panic that already finished, and there is no live writer left to tear anything." },
     { path = "std::sync::RwLock::into_inner", reason = "No helper yet: no site needs one. Add into_inner_ignore_poison to RwLockExt rather than reaching past the policy." },
+    # The painter adds up graphemes, and where letters join a string measures less.
+    { path = "ratatui_core::text::line::Line::width", reason = "Use exarch's tui::text::span_run_width, which counts the columns that the painter gives." },
+    { path = "ratatui_core::text::span::Span::width", reason = "Use exarch's tui::text::cells, which counts the columns that the painter gives." },
 ]
 
 # The shell's own output goes through `outln!` / `errln!` (crate::io::terminal),

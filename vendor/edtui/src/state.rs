@@ -2,7 +2,7 @@
 //! LOCAL PATCH: native transactional history and repeatable custom insert edits.
 pub mod highlight;
 pub mod mode;
-mod search;
+pub(crate) mod search;
 pub mod selection;
 mod undo;
 mod view;
@@ -199,6 +199,15 @@ impl EditorState {
         self.clip = Clipboard::new(clipboard);
     }
 
+    /// The match at the cursor, for the view to light.
+    pub(crate) fn search_selection(&self) -> Option<Selection> {
+        let at = self.cursor;
+        self.search.matches(&self.lines).contains(&at).then(|| {
+            let last = at.col + self.search.pattern.chars().count() - 1;
+            Selection::new(at, Index2::new(at.row, last))
+        })
+    }
+
     /// Returns the current search pattern.
     #[must_use]
     pub fn search_pattern(&self) -> String {
@@ -353,6 +362,39 @@ mod tests {
         let pos = state.cursor_screen_position().unwrap();
         assert_eq!(pos.x, 3);
         assert_eq!(pos.y, 2);
+    }
+
+    #[test]
+    fn test_search_after_the_text_shrank() {
+        use crate::actions::{search::StartSearch, AppendCharToSearch, AppendNewline, FindNext};
+
+        let mut state = EditorState::new(Lines::from("a\nx\nx"));
+        state.execute(StartSearch);
+        state.execute(AppendCharToSearch('x'));
+        state.lines = Lines::from("a");
+        state.cursor = Index2::new(0, 0);
+        state.execute(FindNext);
+        state.execute(AppendNewline(1));
+
+        assert_eq!(state.lines, Lines::from("a\n"));
+    }
+
+    #[test]
+    fn test_search_backspace_and_lit_width() {
+        use crate::actions::{search::StartSearch, AppendCharToSearch, RemoveCharFromSearch};
+
+        let mut state = EditorState::new(Lines::from("ax ab λόγος"));
+        state.execute(StartSearch);
+        state.execute(AppendCharToSearch('a'));
+        state.execute(AppendCharToSearch('b'));
+        state.execute(RemoveCharFromSearch);
+        assert_eq!(state.cursor, Index2::new(0, 0));
+        assert_eq!(state.search_selection().map(|lit| lit.start), Some(state.cursor));
+
+        state.execute(StartSearch);
+        "λόγος".chars().for_each(|c| state.execute(AppendCharToSearch(c)));
+        let lit = state.search_selection().expect("a match at the cursor");
+        assert_eq!(lit.end.col - lit.start.col + 1, 5);
     }
 
     #[test]

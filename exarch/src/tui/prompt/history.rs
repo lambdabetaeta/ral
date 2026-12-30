@@ -43,6 +43,10 @@ impl History {
         })
     }
 
+    pub(super) fn is_stored(&self) -> bool {
+        self.store.is_some()
+    }
+
     pub(super) fn entries(&self) -> &[String] {
         &self.entries
     }

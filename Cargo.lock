@@ -1943,7 +1943,6 @@ dependencies = [
  "two-face",
  "uds_windows",
  "unicode-segmentation",
- "unicode-width",
  "uuid",
  "vm-manager",
  "webpki-roots",
@@ -7890,7 +7889,7 @@ dependencies = [
 [[package]]
 name = "tui-math"
 version = "0.1.1"
-source = "git+https://github.com/lambdabetaeta/tui-math?rev=96ec5fe3cc0fd03298e75534dc69dcb6d57636fb#96ec5fe3cc0fd03298e75534dc69dcb6d57636fb"
+source = "git+https://github.com/lambdabetaeta/tui-math?rev=726c01e15788a9d32ddb1bb771f79622abe3d856#726c01e15788a9d32ddb1bb771f79622abe3d856"
 dependencies = [
  "latex2mathml",
  "once_cell",

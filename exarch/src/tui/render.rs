@@ -32,6 +32,7 @@ use super::scrollback::{RowPos, Scrollback};
 use super::select::highlight_range;
 use super::status::{StateSpan, rule_line};
 use super::terminal::Term;
+use super::text::{cells, clip, whole};
 
 const PROMPT_PAD_H: u16 = 1;
 /// The matrix is a navigable window, not a second transcript.  Eight rows
@@ -275,34 +276,25 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
                 );
             }
         }
+        // The path leads, so a narrow footer cuts what follows it.
+        let said = gesture.toast().map_or_else(String::new, |toast| match toast {
+            Toast::Copied(n) => format!("[{n} characters copied]"),
+            Toast::Reply(n) => format!("[copied the latest reply: {n} lines]"),
+            Toast::Tail(n, Some(file)) => format!("[all in {file}; last {n} bytes copied]"),
+            Toast::Tail(n, None) => {
+                format!("[too long: last {n} bytes copied, the whole not saved]")
+            }
+            Toast::CopyFailed => "[copy failed]".to_owned(),
+        });
+        let said = clip(&said, s.footer.width.into());
+        let room = usize::from(s.footer.width) - cells(&said);
         let footer = prompt_status.map_or_else(
-            || footer_hint(navigating, leaves),
-            |status| Line::from(Span::styled(status, Style::default().fg(SLATE))),
+            || footer_hint(navigating, leaves, room),
+            |status| Line::from(Span::styled(clip(&status, room), Style::default().fg(SLATE))),
         );
         f.render_widget(Paragraph::new(footer), s.footer);
-        if let Some(toast) = gesture.toast() {
-            // The path leads, so a narrow footer cuts what follows it.
-            let msg = match toast {
-                Toast::Copied(n) => format!("[{n} characters copied]"),
-                Toast::Reply(n) => format!("[copied the latest reply: {n} lines]"),
-                Toast::Tail(n, Some(file)) => {
-                    format!("[all in {file}; last {n} bytes copied]")
-                }
-                Toast::Tail(n, None) => {
-                    format!("[too long: last {n} bytes copied, the whole not saved]")
-                }
-                Toast::CopyFailed => "[copy failed]".to_owned(),
-            };
-            let w = u16::try_from(msg.len())
-                .unwrap_or(u16::MAX)
-                .min(s.footer.width);
-            let r = Rect {
-                x: s.footer.right() - w,
-                width: w,
-                ..s.footer
-            };
-            f.render_widget(Paragraph::new(msg).style(Style::default().fg(LIME_HOT)), r);
-        }
+        let said = Line::styled(said, Style::default().fg(LIME_HOT)).right_aligned();
+        f.render_widget(Paragraph::new(said), s.footer);
         // Last, so the overlay floats over every strip already painted.
         match overlay {
             Some(Overlay::Picker(p, _)) => p.render(f, area),
@@ -477,16 +469,18 @@ fn prompt_block(border: Style) -> Block<'static> {
         .padding(Padding::horizontal(PROMPT_PAD_H))
 }
 
-fn footer_hint(navigating: bool, leaves: bool) -> Line<'static> {
+/// How to leave comes first, since a narrow screen keeps only the first few.
+fn footer_hint(navigating: bool, leaves: bool, width: usize) -> Line<'static> {
     let st = Style::default()
         .fg(SLATE)
         .add_modifier(Modifier::DIM | Modifier::ITALIC);
-    let hint = if navigating {
-        " ↑↓ select | Enter attach | Esc leave "
+    let hints: &[_] = if navigating {
+        &["Esc leave", "↑↓ select", "Enter attach"]
     } else if leaves {
-        " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /detach to leave | /quit to end "
+        &["/detach to leave", "/quit to end", "Tab agents", "Ctrl-C copy/cancel", "drag copy (⇧ native)", "Ctrl-G editor"]
     } else {
-        " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /quit to leave "
+        &["/quit to leave", "Tab agents", "Ctrl-C copy/cancel", "drag copy (⇧ native)", "Ctrl-G editor"]
     };
-    Line::from(Span::styled(hint, st))
+    let hint = whole(hints, " | ", width.saturating_sub(2));
+    Line::from(Span::styled(format!(" {hint}"), st))
 }

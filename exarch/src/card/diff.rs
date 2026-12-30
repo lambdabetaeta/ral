@@ -194,6 +194,12 @@ fn row(change: &InlineChange<'_, str>) -> Row {
     if segs.last().is_some_and(|s| s.text.is_empty()) {
         segs.pop();
     }
+    if change.missing_newline() && change.tag() != ChangeTag::Equal {
+        segs.push(Seg {
+            emph: false,
+            text: " (no newline at the end)".into(),
+        });
+    }
     let tag = match change.tag() {
         ChangeTag::Equal => Tag::Context,
         ChangeTag::Delete => Tag::Del,
@@ -216,6 +222,9 @@ mod tests {
         assert_eq!(find(Tag::Context).text(), "alpha");
         assert_eq!(find(Tag::Del).text(), "the quick brown fox");
         assert_eq!(find(Tag::Add).text(), "the quick red fox");
+        let last = Diff::between("x", "x\n");
+        assert_eq!(last.hunks[0].rows[0].text(), "x (no newline at the end)");
+        assert_eq!(last.hunks[0].rows[1].text(), "x");
     }
 
     /// Lines inserted above a hunk shift its new side, not its old.

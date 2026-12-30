@@ -94,7 +94,7 @@ mod tests {
             ("#X", "board: 22 a @b", "older: /board #X before 3"),
             ("before 2", "board: 1 a, private @b", "[2J"),
             ("#x before 3", "board: 2 a @b", "[2J"),
-            ("1", "board: 1 a, private @b\n [2J", "[2J ()"),
+            ("1", "board: 1 a, private @b [2J", "[2J ()"),
             ("99", "there is no post 99", "may read"),
             ("17 before 3", FORMS, FORMS),
         ] {

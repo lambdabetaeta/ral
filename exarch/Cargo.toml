@@ -50,11 +50,10 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # `default-features = false` takes the renderer alone, leaving the crate's own
 # ratatui behind so this tree keeps one; the fork carries that feature split,
 # offered upstream to decisiongraph/tui-math. Drop the fork once it lands.
-tui-math = { git = "https://github.com/lambdabetaeta/tui-math", rev = "96ec5fe3cc0fd03298e75534dc69dcb6d57636fb", default-features = false }
+tui-math = { git = "https://github.com/lambdabetaeta/tui-math", rev = "726c01e15788a9d32ddb1bb771f79622abe3d856", default-features = false }
 syntect      = { version = "5.3", default-features = false, features = ["default-fancy"] }
 two-face     = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 os_info    = { version = "3", default-features = false }
-unicode-width = "0.2"
 unicode-segmentation = "1"
 edtui = { path = "../vendor/edtui", default-features = false, features = ["mouse-support"] }
 edtui-jagged = "0.1"

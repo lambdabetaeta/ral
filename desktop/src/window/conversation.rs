@@ -254,7 +254,7 @@ fn converse(
     };
     let (page, incoming) = mpsc::channel();
     let handle = Handle {
-        attempt,
+        attempt: attempt.clone(),
         page: page.clone(),
     };
     let superseded = slot.lock_ignore_poison().replace(handle);
@@ -262,14 +262,20 @@ fn converse(
         // One that no longer hears is already winding down.
         let _ = old.ask(Request::Leave);
     }
-    std::thread::spawn(move || {
+    let talk = move || {
         let notify = move || drop(page.send(InboxMessage::WindowEvent));
         let publish = |update| emitter.emit(update);
         let begin = || begin(&stores, Box::new(notify));
         let end = attend::converse(begin, desktop, location, &incoming, publish);
         emitter.ended(end, &incoming);
-    });
-    Ok(())
+    };
+    let spawned = std::thread::Builder::new().spawn(talk);
+    spawned.map(drop).map_err(|why| {
+        let _ = slot
+            .lock_ignore_poison()
+            .take_if(|held| held.attempt == attempt);
+        format!("The conversation cannot begin, for want of a thread: {why}")
+    })
 }
 
 /// The exarchates that this app began, the last used first. Async: it reads their logs.

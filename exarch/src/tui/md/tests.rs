@@ -11,7 +11,7 @@ fn over_wide_span_keeps_its_tail() {
         .collect();
     for r in &rows {
         assert!(
-            UnicodeWidthStr::width(r.as_str()) <= 40,
+            cells(r) <= 40,
             "no row overruns the terminal: {r:?}"
         );
     }

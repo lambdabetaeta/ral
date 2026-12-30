@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Check, Command, Grep, Read, Worker};
-use ral_core::shell::runtime::{Decision, Observation, Observed};
+use ral_core::shell::runtime::{CommandOrigin, Decision, Observation, Observed};
 use std::collections::BTreeMap;
 
 use super::{Card, Mark, Role, Span};
@@ -57,10 +57,9 @@ pub fn observation_spans(what: &Effect) -> Vec<Span> {
     match what {
         Effect::Read(r) => reads_listing(&[&r.path]).spans(),
         Effect::Command(c) => {
-            let mut spans = exec_listing(&c.argv).spans();
-            let role = if c.status == 0 { Role::Ok } else { Role::Bad };
-            spans.push(Span::plain(" → "));
-            spans.push(Span::new(role, c.status.to_string()));
+            let (listing, outcome) = exec_listing(c);
+            let mut spans = listing.spans();
+            spans.extend([Span::plain(" → "), outcome]);
             spans
         }
         Effect::Grep(g) => greps_listing(&[g]).spans(),
@@ -94,23 +93,29 @@ impl Listing {
     }
 }
 
-/// `$ prog arg…`, one item per argument.
+/// `$ prog arg…`, one item per argument, and what came of it.
 ///
 /// The surfaced `argv` is post-shell — already word-split, quotes consumed — so
 /// each token is re-quoted *only* where the shell would otherwise reparse it,
 /// and the rendered line word-splits back to the exact argv rather than to a
 /// lie. `try_quote`'s sole error is an interior nul, which no real argv carries.
-pub(crate) fn exec_listing(argv: &[String]) -> Listing {
+pub(crate) fn exec_listing(command: &Command) -> (Listing, Span) {
     let quote = |t: &str| shlex::try_quote(t).map_or_else(|_| t.to_string(), Cow::into_owned);
-    let (prog, args) = match argv.split_first() {
+    let (prog, args) = match command.argv.split_first() {
         Some((prog, args)) => (Span::new(Role::Path, quote(prog)), args),
         None => (Span::plain("(no command)"), &[][..]),
     };
-    Listing {
+    let listing = Listing {
         head: vec![Span::plain("$ "), prog],
         items: args.iter().map(|a| vec![Span::plain(quote(a))]).collect(),
         sep: " ",
-    }
+    };
+    let outcome = match (command.origin, command.status) {
+        (CommandOrigin::Detached, _) => Span::new(Role::Muted, "detached"),
+        (_, 0) => Span::new(Role::Ok, "0"),
+        (_, status) => Span::new(Role::Bad, status.to_string()),
+    };
+    (listing, outcome)
 }
 
 /// `read p1, p2, …`

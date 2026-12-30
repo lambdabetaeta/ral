@@ -19,13 +19,12 @@ use super::dial::Detail;
 use super::gauge;
 use super::highlight::highlight_ral;
 use super::palette::{self, CODE_BG, EFFECT_BG, RED, SLATE};
-use super::text::{self, wash, wrap_line};
+use super::text::{self, cells, span_run_width, wash, wrap_line};
 use crate::card::{self, Effect, Listing, Role, exec_listing, greps_listing, reads_listing};
 use crate::record::Call;
-use ral_core::fact::Grep;
+use ral_core::fact::{Command, Grep};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 /// One call's effects sorted by verb, the one partition both the tally and the
 /// rendered rows read.  The facts are deduped on arrival, so a bucket's length
@@ -33,7 +32,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default)]
 struct Buckets<'a> {
     reads: Vec<&'a str>,
-    execs: Vec<&'a [String]>,
+    execs: Vec<&'a Command>,
     greps: Vec<&'a Grep>,
 }
 
@@ -42,7 +41,7 @@ fn buckets(call: &Call) -> Buckets<'_> {
     for what in call.effects() {
         match what {
             Effect::Read(r) => b.reads.push(&r.path),
-            Effect::Command(c) => b.execs.push(&c.argv),
+            Effect::Command(c) => b.execs.push(c),
             Effect::Grep(g) => b.greps.push(g),
         }
     }
@@ -66,14 +65,26 @@ fn effect_rows(call: &Call, at: Detail, width: usize) -> Vec<Line<'static>> {
     (!reads.is_empty())
         .then(|| reads_listing(&reads))
         .into_iter()
-        .chain(execs.into_iter().map(exec_listing))
+        .chain(execs.into_iter().map(exec_row))
         .chain((!greps.is_empty()).then(|| greps_listing(&greps)))
         .flat_map(|l| listing_rows(&l, at, width))
         .collect()
 }
 
-/// A listing as `head item…`, with no exec ` → status` tail: a run reads as the
-/// commands it ran, and each status rides its own observation.  At `Full` every
+/// A command as a run shows it: what came of it only where it failed or was
+/// detached.  A failed one's `$` is red too, which no folding hides.
+fn exec_row(command: &Command) -> Listing {
+    let (mut listing, outcome) = exec_listing(command);
+    if outcome.role == Role::Bad {
+        listing.head[0].role = Role::Bad;
+    }
+    if outcome.role != Role::Ok {
+        listing.items.push(vec![card::Span::plain("→ "), outcome]);
+    }
+    listing
+}
+
+/// A listing as `head item…`.  At `Full` every
 /// item hangs under the first; at `Summary`, the items that fit one row and a
 /// count of the rest, as a diff shows its peek.
 fn listing_rows(l: &Listing, at: Detail, width: usize) -> Vec<Line<'static>> {
@@ -85,12 +96,12 @@ fn listing_rows(l: &Listing, at: Detail, width: usize) -> Vec<Line<'static>> {
         .map(|i| i.iter().map(palette::card_span).collect())
         .collect();
     let n = items.len();
-    let sep_w = l.sep.width();
-    let head_w: usize = head.iter().map(Span::width).sum();
+    let sep_w = cells(l.sep);
+    let head_w = span_run_width(&head);
     // ends[k]: the row's width carrying the first k items.
     let ends: Vec<usize> = std::iter::once(head_w)
         .chain(items.iter().enumerate().scan(head_w, |w, (i, item)| {
-            *w += (if i > 0 { sep_w } else { 0 }) + item.iter().map(Span::width).sum::<usize>();
+            *w += (if i > 0 { sep_w } else { 0 }) + span_run_width(item);
             Some(*w)
         }))
         .collect();
@@ -102,7 +113,7 @@ fn listing_rows(l: &Listing, at: Detail, width: usize) -> Vec<Line<'static>> {
         let fit = ends.partition_point(|&e| e <= width).saturating_sub(1);
         (0..=fit)
             .rev()
-            .find(|&k| ends[k] + (if k > 0 { sep_w } else { 0 }) + more(k).width() <= width)
+            .find(|&k| ends[k] + (if k > 0 { sep_w } else { 0 }) + cells(&more(k).content) <= width)
             .unwrap_or(0)
     };
     // The count rides as one more item, so it joins on the listing's own separator.
@@ -253,7 +264,7 @@ fn intent_row(call: &Call, width: usize) -> Vec<Line<'static>> {
 /// Lay one intent out as a left text block with its `bars` pinned right, in
 /// content columns: the bars target [`bar_col`] directly.
 fn pinned_intent(intent: &str, bars: &Span<'static>, width: usize) -> Vec<Line<'static>> {
-    let bars_left = (bar_col(width) + 1).saturating_sub(bars.width());
+    let bars_left = (bar_col(width) + 1).saturating_sub(cells(&bars.content));
     let body_w = bars_left.saturating_sub(GAP).max(8);
     // The intent is work-narration, not the answer: SLATE sets it below the
     // model's prose.
@@ -261,7 +272,9 @@ fn pinned_intent(intent: &str, bars: &Span<'static>, width: usize) -> Vec<Line<'
         &Line::from(Span::styled(intent.to_string(), Style::default().fg(SLATE))),
         body_w,
     );
-    let pad = bars_left.saturating_sub(rows[0].width()).max(GAP);
+    let pad = bars_left
+        .saturating_sub(span_run_width(&rows[0].spans))
+        .max(GAP);
     rows[0]
         .spans
         .extend([Span::raw(" ".repeat(pad)), bars.clone()]);
@@ -310,7 +323,7 @@ fn bar(magnitude: Option<u32>) -> Span<'static> {
 /// The columns a row has left once `indent` is paid — the one subtraction
 /// between a body's width and the width its content was laid out at.
 fn inset_w(indent: &str, width: usize) -> usize {
-    width.saturating_sub(UnicodeWidthStr::width(indent)).max(1)
+    width.saturating_sub(cells(indent)).max(1)
 }
 
 /// Inset `body` under `indent` and wash its content into the recessed `bg`
@@ -321,4 +334,23 @@ fn wash_inset(body: Line<'static>, indent: &str, body_w: usize, bg: Color) -> Li
     let mut spans = vec![Span::raw(indent.to_string())];
     spans.extend(wash(body, bg, Some(body_w)).spans);
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ral_core::fact::AuditIo;
+    use ral_core::shell::runtime::CommandOrigin;
+
+    #[test]
+    fn a_failed_program_inside_a_call_says_so() {
+        let shown = |status| {
+            let origin = CommandOrigin::External;
+            let command = Command::new("grep", [], status, origin, AuditIo::default(), None);
+            let rows = listing_rows(&exec_row(&command), Detail::Summary, 80);
+            rows.iter().map(ToString::to_string).collect::<String>()
+        };
+        assert_eq!(shown(0).trim_end(), "$ grep");
+        assert_eq!(shown(1).trim_end(), "$ grep → 1");
+    }
 }

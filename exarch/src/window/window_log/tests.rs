@@ -279,29 +279,17 @@ fn the_fold_says_what_the_live_run_says() {
         side.is_some() && log.at_rest(main_id)
     });
     let side = side.expect("found above");
-    let born = commits
-        .iter()
-        .find(|commit| commit.agent() == side)
-        .map(Commit::at_unix_ms)
-        .unwrap();
-    assert_eq!(log.idle(side, born + 5), Duration::from_millis(5));
+    let last = |commits: &[Commit]| {
+        let own = commits.iter().rfind(|commit| commit.agent() == side);
+        own.unwrap().at_unix_ms()
+    };
+    assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
     assert_eq!(log.parent(side), None);
     submit(side, "hi");
     let (log, commits) = until(&host, |log, commits| {
         answers(commits, side) == 1 && log.at_rest(side)
     });
-    let opened = commits
-        .iter()
-        .rfind(|commit| {
-            commit.agent() == side
-                && commit
-                    .records()
-                    .iter()
-                    .any(|record| matches!(record.value(), Record::Control(Control::JobOpened)))
-        })
-        .map(Commit::at_unix_ms)
-        .unwrap();
-    assert_eq!(log.idle(side, opened + 5), Duration::from_millis(5));
+    assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
     agrees(&run, &live.said());
     rewrite(&host, side, AgentCommand::Close);
     let _ = until(&host, |log, _| !log.is_open(side));

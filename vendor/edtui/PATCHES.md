@@ -38,6 +38,9 @@ the same marker. Upstream README image links refer to omitted resources.
   state or clear it for an external replacement. Undo/redo dispatch is not itself
   captured as an edit.
 - `events/key.rs`: a search takes capitals.
+- `state/search.rs`, `actions/search.rs`, `state.rs`, `view.rs`: a search keeps
+  its pattern and start, never its matches, which each move finds in the text as
+  it is. `FindFirst` and `SelectCurrentSearch` had nothing left to do and go.
 - `actions/delete.rs`: native `r` consumes a pending character argument, like
   find/change operators; `ru` is a replacement, not an undo command.
 

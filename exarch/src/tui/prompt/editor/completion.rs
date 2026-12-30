@@ -6,9 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use super::PromptEditor;
-use crate::tui::palette::SLATE;
-use crate::tui::text::clip;
-use unicode_width::UnicodeWidthStr;
+use crate::tui::palette::{Col, SLATE};
+use crate::tui::text::{cells, clip};
 
 /// The most candidate rows a [`Menu`] shows at once, scrolling within them.  A
 /// host that reserves room for a menu before opening one reserves this many
@@ -57,12 +56,12 @@ impl Menu {
         }
         let name_w = candidates
             .iter()
-            .map(|c| u16::try_from(c.display.width()).unwrap_or(u16::MAX))
+            .map(|c| u16::try_from(cells(&c.display)).unwrap_or(u16::MAX))
             .max()
             .unwrap_or(0);
         let detail_w = candidates
             .iter()
-            .map(|c| u16::try_from(c.detail.width()).unwrap_or(u16::MAX))
+            .map(|c| u16::try_from(cells(c.detail)).unwrap_or(u16::MAX))
             .max()
             .unwrap_or(0);
         Some(Self {
@@ -174,7 +173,5 @@ impl Menu {
 }
 
 fn padded(s: &str, width: usize) -> String {
-    let mut out = clip(s, width);
-    out.push_str(&" ".repeat(width.saturating_sub(out.width())));
-    out
+    Col::wide(width).left(&clip(s, width))
 }

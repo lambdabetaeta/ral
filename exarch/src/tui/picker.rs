@@ -552,7 +552,7 @@ impl Picker {
         let label_width = self
             .rows
             .iter()
-            .map(|row| Span::raw(self.account(row).label.as_str()).width())
+            .map(|row| text::cells(&self.account(row).label))
             .max()
             .unwrap_or(0)
             .min(width / 2);
@@ -578,7 +578,7 @@ impl Picker {
                 );
                 let label = text::elide_middle(&self.account(row).label, label_width);
                 let label = Span::styled(label, style(SLATE));
-                let used = text::span_run_width(&model) + label.width();
+                let used = text::span_run_width(&model) + text::cells(&label.content);
                 let mut spans = model;
                 spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
                 spans.push(label);
@@ -664,7 +664,7 @@ impl Picker {
                         }),
                 )
                 .collect();
-        let room = usize::from(width).saturating_sub(label.width() + 4);
+        let room = usize::from(width).saturating_sub(text::cells(&label.content) + 4);
         if room == 0 {
             return Line::from(label);
         }
@@ -680,7 +680,7 @@ impl Picker {
         let at = active.map_or(0, |i| i + 1);
         let visible = text::window_around(&tags, at, room, DIM);
         let visible = text::truncate_spans(&visible, room);
-        let used: usize = visible.iter().map(Span::width).sum();
+        let used = text::span_run_width(&visible);
         spans.extend(visible);
         spans.push(Span::raw(" ".repeat(room.saturating_sub(used))));
         spans.push(Span::styled(" →", arrow(at < endpoints.len())));

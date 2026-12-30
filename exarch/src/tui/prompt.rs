@@ -5,6 +5,7 @@ mod search;
 pub(super) use history::History;
 
 use super::commands;
+use super::paste_burst::text_char;
 use crate::record::{Picture, UserMessage};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use editor::completion::Menu;
@@ -83,7 +84,7 @@ impl PromptState {
         Some(prompt)
     }
 
-    /// Put an unsent draft into the history, where Up finds it.
+    /// Put an unsent draft into the stored history, where Up finds it.
     ///
     /// # Errors
     /// The history did not take it, with the draft itself.
@@ -92,7 +93,12 @@ impl PromptState {
         if draft.trim().is_empty() {
             return Ok(());
         }
-        (self.history.record(&draft)).map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
+        let kept = if self.history.is_stored() {
+            self.history.record(&draft)
+        } else {
+            Err("No prompt history is open to keep it.".to_owned())
+        };
+        kept.map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
     }
 
     /// Whether nothing is being typed, in the draft or a search.
@@ -299,12 +305,7 @@ impl PromptState {
         } else if plain(KeyCode::Backspace) {
             search.backspace();
             search.restart(history);
-        } else if let KeyCode::Char(c) = key.code
-            && !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-            && !c.is_control()
-        {
+        } else if let Some(c) = text_char(key) {
             search.query.push(c);
             search.restart(history);
         }

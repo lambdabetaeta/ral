@@ -315,7 +315,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     };
     let run = there.start("");
     let listed = there.runs();
-    for word in [&*run, "/home/work", "scripted", "at rest"] {
+    for word in [&*run, "/home/work", "scripted", "ready"] {
         assert!(listed.contains(word), "{word}: {listed}");
     }
 
@@ -325,7 +325,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     soon("command", || {
         there.work().join("begun").exists().then_some(())
     });
-    assert!(there.runs().contains("working for"));
+    assert!(there.runs().contains("evaluating for"));
     one.enter("marmalade");
     there.posted("marmalade", 1);
 

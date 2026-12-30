@@ -48,14 +48,7 @@ impl PromptEditor {
     }
 
     pub(super) fn text(&self) -> String {
-        let mut text = String::new();
-        for (row, line) in self.state.lines.iter_row().enumerate() {
-            if row > 0 {
-                text.push('\n');
-            }
-            text.extend(line);
-        }
-        text
+        self.state.lines.to_string()
     }
 
     #[cfg(test)]
@@ -274,6 +267,9 @@ impl PromptEditor {
 
     pub(super) fn clear_selection(&mut self) {
         self.state.selection = None;
+        if self.state.mode == EditorMode::Visual {
+            self.state.mode = EditorMode::Normal;
+        }
     }
 
     pub(super) fn contains_position(&self, column: u16, row: u16) -> bool {

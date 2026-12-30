@@ -21,11 +21,10 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::{Color as SynColor, FontStyle, Style as SynStyle, Theme};
 use syntect::parsing::SyntaxSet;
 use tui_math::MathRenderer;
-use unicode_width::UnicodeWidthStr;
 
 use super::highlight::highlight_ral;
 use super::palette::{CYAN, LIME, READ_W, SLATE, desaturate, mix};
-use super::text::{is_blank, wrap_line};
+use super::text::{cells, is_blank, span_run_width, wrap_line};
 
 /// Left inset for assistant markdown within content space, holding the model's
 /// voice off the chrome.  On screen it reads as `RAIL_W + MD_INDENT`.
@@ -221,7 +220,7 @@ impl Composer {
                         s
                     }
                 };
-                ctx.marker_w = text.width();
+                ctx.marker_w = cells(&text);
                 ctx.pending = Some(Span::styled(text, Style::default().fg(CYAN)));
             }
             Tag::FootnoteDefinition(name) => {
@@ -581,11 +580,7 @@ fn render_table<'a, I: Iterator<Item = Event<'a>>>(
     }
 
     let nat_w = |row: &[Vec<Span<'static>>], i: usize| -> usize {
-        row.get(i).map_or(0, |c| {
-            c.iter()
-                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                .sum()
-        })
+        row.get(i).map_or(0, |c| span_run_width(c))
     };
     let mut widths: Vec<usize> = (0..n_cols)
         .map(|i| {
@@ -643,7 +638,7 @@ fn render_table_row(
                 spans.push(bar(" │ "));
             }
             let cell = wrapped[i].get(li).unwrap_or(&blank);
-            let cell_w = cell.width();
+            let cell_w = span_run_width(&cell.spans);
             let pad = w.saturating_sub(cell_w);
             let (lp, rp) = match aligns.get(i).copied().unwrap_or(Alignment::Left) {
                 Alignment::Right => (pad, 0),

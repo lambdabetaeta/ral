@@ -162,6 +162,13 @@ fn persistence_failure_is_reportable_without_losing_submission() {
 }
 
 #[test]
+fn a_draft_without_a_store_is_given_back() {
+    let mut prompt = new(false);
+    prompt.set_prompt("unsent");
+    assert!(prompt.keep_draft().unwrap_err().ends_with("\nunsent"));
+}
+
+#[test]
 fn search_backspace_removes_whole_graphemes() {
     let mut prompt = with_history(false, &["old", "new"]);
     search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);

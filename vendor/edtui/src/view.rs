@@ -288,7 +288,7 @@ impl Widget for EditorView<'_, '_> {
         // Predetermine highlighted sections.
         let mut search_selection: Option<Selection> = None;
         if self.state.mode == EditorMode::Search {
-            search_selection = (&self.state.search).into();
+            search_selection = self.state.search_selection(); // LOCAL PATCH
         };
         let selections = vec![&self.state.selection, &search_selection];
 

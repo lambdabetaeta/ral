@@ -412,12 +412,7 @@ impl LiveRun {
             }) => {
                 let doing = session.as_ref().map(|session| {
                     let since = clock::hms(now.saturating_sub(session.since) / 1000);
-                    let state = if session.state.pending() {
-                        "working"
-                    } else {
-                        "at rest"
-                    };
-                    format!("{}  {state} for {since}", session.model)
+                    format!("{}  {} for {since}", session.model, session.state.label())
                 });
                 let doing = doing.as_deref().unwrap_or("no agent");
                 format!("{}  {doing}", run_info.folder)

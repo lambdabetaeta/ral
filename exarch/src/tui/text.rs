@@ -2,11 +2,11 @@
 
 use ral_core::syntax::printable;
 use ratatui::{
+    buffer::CellWidth as _,
     style::{Color, Style},
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// True when `l` carries no glyphs, so it reads as a vertical gap — the one
 /// "this row is a separator" test `md`, `scrollback`, `block` and `group` share.
@@ -26,11 +26,7 @@ pub(super) fn text(line: &Line<'_>) -> String {
 /// the one place a background stratum is laid down.  `fill_to` pads it
 /// edge-to-edge as a panel; `None` hugs the spans, for a swatch.
 pub(super) fn wash(row: Line<'static>, bg: Color, fill_to: Option<usize>) -> Line<'static> {
-    let used: usize = row
-        .spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
+    let used = span_run_width(&row.spans);
     let mut spans: Vec<Span<'static>> = row
         .spans
         .into_iter()
@@ -44,9 +40,30 @@ pub(super) fn wash(row: Line<'static>, bg: Color, fill_to: Option<usize>) -> Lin
     Line::from(spans)
 }
 
-/// Total display width of a span run, unicode-aware.
-pub(super) fn span_run_width(spans: &[Span<'static>]) -> usize {
-    spans.iter().map(ratatui::prelude::Span::width).sum()
+/// The columns that the painter gives `text`: those of its graphemes together, which a
+/// string's own width is not where letters join.
+pub(super) fn cells(text: &str) -> usize {
+    let span = Span::raw(text);
+    let graphemes = span.styled_graphemes(Style::default());
+    graphemes.map(|g| usize::from(g.symbol.cell_width())).sum()
+}
+
+/// As [`cells`], of a run of spans: what measures a line.
+pub(super) fn span_run_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| cells(&s.content)).sum()
+}
+
+/// As many of `fields` as stand whole in `width`, the first worth the most.
+pub(super) fn whole(fields: &[&str], sep: &str, width: usize) -> String {
+    let mut shown = String::new();
+    for (i, field) in fields.iter().enumerate() {
+        let sep = if i > 0 { sep } else { "" };
+        if cells(&shown) + cells(sep) + cells(field) > width {
+            break;
+        }
+        shown = shown + sep + field;
+    }
+    shown
 }
 
 /// Truncate a styled span run to `max_w` columns, the last an `…` when
@@ -60,7 +77,7 @@ pub(super) fn truncate_spans(spans: &[Span<'static>], max_w: usize) -> Vec<Span<
     };
     let mut used = 0;
     let mut fits = |grapheme: &&str| {
-        used += grapheme.width();
+        used += cells(grapheme);
         used <= budget
     };
     let mut out: Vec<_> = spans
@@ -84,28 +101,21 @@ pub(super) fn clip(text: &str, max_w: usize) -> String {
 /// `text` cut to `max_w` columns by trading its middle for an `…`, so both
 /// ends survive: a name's tail is often what tells it from a sibling.
 pub(super) fn elide_middle(text: &str, max_w: usize) -> String {
-    if text.width() <= max_w {
+    if cells(text) <= max_w {
         return text.to_string();
     }
     let Some(room) = max_w.checked_sub(1) else {
         return String::new();
     };
-    let head = fitting(text.chars(), room / 2);
-    let tail: String = fitting(text.chars().rev(), room - room / 2)
-        .chars()
-        .rev()
-        .collect();
-    format!("{head}…{tail}")
-}
-
-/// The longest run of `chars` at most `room` columns wide.
-fn fitting(chars: impl Iterator<Item = char>, room: usize) -> String {
-    chars
-        .scan(0, |used, ch| {
-            *used += ch.width().unwrap_or(0);
-            (*used <= room).then_some(ch)
+    let mut used = 0;
+    let tail = (text.grapheme_indices(true).rev())
+        .take_while(|(_, grapheme)| {
+            used += cells(grapheme);
+            used <= room - room / 2
         })
-        .collect()
+        .last()
+        .map_or("", |(at, _)| &text[at..]);
+    clip(text, room / 2 + 1) + tail
 }
 
 /// The run of `spans` grown evenly around `spans[at]` until it fills `width`,
@@ -121,16 +131,16 @@ pub(super) fn window_around(
         return spans.to_vec();
     }
     let budget = width.saturating_sub(4); // `… ` and ` …`
-    let (mut lo, mut hi, mut used) = (at, at + 1, spans[at].width());
+    let (mut lo, mut hi, mut used) = (at, at + 1, cells(&spans[at].content));
     loop {
-        let left = lo > 0 && used + spans[lo - 1].width() <= budget;
+        let left = lo > 0 && used + cells(&spans[lo - 1].content) <= budget;
         if left {
             lo -= 1;
-            used += spans[lo].width();
+            used += cells(&spans[lo].content);
         }
-        let right = hi < spans.len() && used + spans[hi].width() <= budget;
+        let right = hi < spans.len() && used + cells(&spans[hi].content) <= budget;
         if right {
-            used += spans[hi].width();
+            used += cells(&spans[hi].content);
             hi += 1;
         }
         if !left && !right {
@@ -222,7 +232,7 @@ fn inked(line: &Line<'static>) -> Line<'static> {
 /// graphemes.
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let line = inked(line);
-    if width == 0 || line.width() <= width {
+    if width == 0 || span_run_width(&line.spans) <= width {
         return vec![line];
     }
     let text = line.spans.iter().flat_map(|s| s.content.chars());
@@ -258,19 +268,17 @@ pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
         }
         for s in word {
             for g in s.content.graphemes(true) {
-                if started && col + g.width() > width {
+                if started && col + cells(g) > width {
                     rows.push(Line::from(std::mem::replace(&mut row, seed(indent))));
                     col = indent;
                 }
                 push(&mut row, g, s.style);
-                col += g.width();
+                col += cells(g);
                 started = true;
             }
         }
     }
-    if started || rows.is_empty() {
-        rows.push(Line::from(row));
-    }
+    rows.push(Line::from(row));
     rows
 }
 
