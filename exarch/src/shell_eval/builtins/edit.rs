@@ -186,7 +186,10 @@ pub(super) fn builtin_edit_hash(
                 })
                 .into());
             }
-            1 => resolved.push(ResolvedEdit { at: idxs[0], new }),
+            1 => resolved.push(ResolvedEdit {
+                at: idxs[0],
+                new: eol.decode(new),
+            }),
             _ => {
                 return Err(edit_error(EditFailure::HashAmbiguous {
                     path: path.into(),
@@ -272,12 +275,13 @@ pub(super) fn builtin_edit_replace(
         return Err(edit_error(EditFailure::EmptyFrom).into());
     }
     let (eol, body) = read_text_file(shell, path, "edit-replace")?;
+    let (from, to) = (&eol.decode(from.into()), &eol.decode(to.into()));
     let starts = ral_core::shell::builtins::strings::occurrence_starts(&body, from);
     let &[start] = starts.as_slice() else {
         return Err(no_unique_match(&body, from, path, &starts).into());
     };
 
-    let final_text = body.replacen(from, to, 1);
+    let final_text = body.replacen(from.as_str(), to, 1);
     rewrite(shell, path, eol, &body, &final_text)?;
     surface_edit(mooring, path, &body, &final_text);
 

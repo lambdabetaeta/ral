@@ -274,6 +274,23 @@ fn edit_hash_refuses_a_witness_from_a_long_repeat_once_the_file_changes() {
 }
 
 #[test]
+fn a_crlf_replacement_of_a_crlf_file_gains_no_return() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, "a\r\n").unwrap();
+    let path = ral_core::path::shown(&file);
+    let args = [path.as_str(), "a\r\n", "b\r\n"].map(Value::string);
+    assert!(builtin_edit_replace(&args, &Mooring::adrift(), &mut dressed_shell()).is_ok());
+    let hash = window_hashes(&rows_of("b\n"))[0].clone();
+    let args = [
+        Value::string(path),
+        Value::list(vec![edit(&hash, "c\r\nd")]),
+    ];
+    assert!(builtin_edit_hash(&args, &Mooring::adrift(), &mut dressed_shell()).is_ok());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "c\r\nd\r\n");
+}
+
+#[test]
 fn edit_hash_refuses_a_stale_or_repeated_target_before_writing() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("file");
