@@ -109,12 +109,17 @@ pub(super) fn strip(
     let anchor = cursor.unwrap_or(focused);
     let at = display.iter().position(|row| row.id == anchor).unwrap_or(0);
     let v = view(display.len(), height, at);
+    // Where one line must tell of the agents on both sides.
+    let both = v.above > 0 && v.below == 0 && v.rows.end < display.len();
+    let hidden = display.len() - v.rows.len();
     let mut lines = Vec::with_capacity(height);
-    if v.above > 0 {
+    if v.above > 0 && !both {
         lines.push(more_line('↑', v.above));
     }
     lines.extend(display[v.rows].iter().map(|row| row.render(widths)));
-    if v.below > 0 {
+    if both {
+        lines.push(more_line('↕', hidden));
+    } else if v.below > 0 {
         lines.push(more_line('↓', v.below));
     }
     lines
@@ -131,12 +136,12 @@ const MAX_ROWS: usize = 8;
 const TRANSCRIPT_ROWS: usize = 6;
 
 /// The strip's height in a frame `frame` high, where the draft and what is queued have `taken` rows.
-/// Two lines, one of them for the focused agent, give way only to the transcript's last.
+/// The draft leaves two lines of it, where the frame has them.
 pub(super) fn height(frame: usize, taken: usize, agents: usize) -> usize {
     // A blank, the status line and the footer.
     let free = frame.saturating_sub(taken + 3);
     let want = free.saturating_sub(TRANSCRIPT_ROWS).max(2);
-    want.min(agents).min(MAX_ROWS).min(free.saturating_sub(1))
+    want.min(agents).min(MAX_ROWS)
 }
 
 /// What a matrix `height` lines tall draws with the cursor at `cursor`: the

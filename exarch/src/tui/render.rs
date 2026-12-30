@@ -62,10 +62,8 @@ struct Strips {
     footer: Rect,
 }
 
-/// Lay out `area`.  `queued_h` and `tab_h` are the two strips whose height the
-/// caller has already settled from this frame's rows.
-fn strips(app: &App, area: Rect, queued_h: u16, tab_h: u16, has_pins: bool) -> Strips {
-    let prompt_h = prompt_height(app, area);
+/// Lay out `area`, for heights that the caller has settled from this frame's rows.
+fn strips(area: Rect, [queued_h, tab_h, prompt_h]: [u16; 3], has_pins: bool) -> Strips {
     // Settled before the layout: the vertical split keeps full width, so
     // `area.width` stands in for the content row's width.
     let register_w = area.width.saturating_sub(LEFT_MARGIN + READ_W);
@@ -122,13 +120,15 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let rows = app.rows();
     let prompt_hint = prompt_hint(app);
     let queued_lines = queued_lines(app, area);
-    let taken = usize::from(prompt_height(app, area)) + queued_lines.len();
     let navigating = app.matrix_navigating();
-    let tab_h = if navigating || rows.len() > 1 {
-        matrix::height(area.height.into(), taken, rows.len())
+    let tabs = if navigating || rows.len() > 1 {
+        rows.len()
     } else {
         0
     };
+    let prompt_h = prompt_height(app, area, queued_lines.len() + tabs.min(2));
+    let taken = usize::from(prompt_h) + queued_lines.len();
+    let tab_h = matrix::height(area.height.into(), taken, tabs);
     let cursor = app.matrix_cursor(&rows);
     let matrix_lines = (tab_h > 0).then(|| matrix::strip(&rows, focused, cursor, tab_h));
     let prompt_status = app
@@ -147,13 +147,9 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let pins: Vec<_> = (app.window.log().pins(focused))
         .filter(|_| app.window.lives(focused))
         .map_or_default(|pins| pins.values().cloned().collect());
-    let s = strips(
-        app,
-        area,
-        u16::try_from(queued_lines.len()).unwrap_or(u16::MAX),
-        u16::try_from(tab_h).unwrap_or(u16::MAX),
-        !pins.is_empty(),
-    );
+    let heights = [queued_lines.len(), tab_h, prompt_h.into()]
+        .map(|h| u16::try_from(h).unwrap_or(u16::MAX));
+    let s = strips(area, heights, !pins.is_empty());
     // Built before the `scrollback_mut` borrow that `render_window` needs.
     let register_lines: Vec<Line<'static>> = match (app.tabs.scrollback(focused), s.register) {
         (Some(sb), Some(reg)) => line::render_register(&pins, reg.width, sb.agent().hue()),
@@ -335,9 +331,13 @@ fn status_model(app: &App) -> (String, String) {
         .map_or_default(|selected| shown(&selected.label, &selected.model, &selected.tuning))
 }
 
-fn prompt_height(app: &App, area: Rect) -> u16 {
+/// The draft gets what the `others` leave, and scrolls in it.
+fn prompt_height(app: &App, area: Rect, others: usize) -> u16 {
     let prompt_w = area.width.saturating_sub(2 + 2 * PROMPT_PAD_H);
-    app.prompt_state.height_hint(prompt_w, area.height)
+    // A blank, the status line, the footer and a line of transcript.
+    let taken = u16::try_from(others + 4).unwrap_or(u16::MAX);
+    let room = area.height.saturating_sub(taken).max(3);
+    app.prompt_state.height_hint(prompt_w, room)
 }
 
 /// Draw queued prompts and commands in input order, like committed prompts,
