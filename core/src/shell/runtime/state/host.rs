@@ -33,7 +33,8 @@ impl Shell {
         self.session.root.clone()
     }
 
-    /// Time out what this shell evaluates once `limit` has passed. Answers the scope.
+    /// Time out, once `limit` has passed, what this shell evaluates outside a run,
+    /// which has its own wall. Answers the scope.
     pub fn limit(&mut self, limit: Duration) -> Scope {
         self.scope = Scope::clone(&self.scope.child_for(limit));
         self.scope.clone()

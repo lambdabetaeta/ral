@@ -11,7 +11,7 @@ use crate::process::outcome::Signal;
 // ── Signal handler installation ────────────────────────────────────────────
 
 /// # Errors
-/// None: the console handler's refusal is left to the default disposition.
+/// None: a refused console handler is not told.
 #[allow(clippy::unnecessary_wraps, reason = "Unix's can fail")]
 pub fn install_handlers() -> std::io::Result<()> {
     // Windows invokes handlers newest first; exarch's later handler claims Ctrl-C.
