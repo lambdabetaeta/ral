@@ -1,6 +1,6 @@
 use super::*;
 use crate::provider::error::ProviderError;
-use crate::provider::fixture::{Peer, client, deaf};
+use crate::provider::fixture::{DEAF, Peer, client};
 use crate::record::Forensic;
 use genai::adapter::AdapterKind;
 use reqwest::header::HeaderValue;
@@ -235,11 +235,8 @@ impl reqwest::dns::Resolve for FailingDns {
 /// reqwest and its sources say what failed and where.
 #[tokio::test]
 async fn a_transport_failure_is_transient_and_says_what_failed() {
-    let (_held, unbound) = deaf();
-    let refusal = std::net::TcpStream::connect(unbound)
-        .unwrap_err()
-        .to_string();
-    let refused = format!("http://{unbound}/endpoint");
+    let refusal = std::net::TcpStream::connect(DEAF).unwrap_err().to_string();
+    let refused = format!("http://{DEAF}/endpoint");
     let connection = client().get(&refused).send().await.unwrap_err();
 
     let lost = reqwest::Client::builder()

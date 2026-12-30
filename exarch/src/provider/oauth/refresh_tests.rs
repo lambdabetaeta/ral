@@ -1,6 +1,6 @@
 use super::*;
 use crate::failure::RefreshOutcome;
-use crate::provider::fixture::{Peer, client, deaf, token};
+use crate::provider::fixture::{DEAF, Peer, client, token};
 use ral_core::fact::JsonInputFailure;
 
 fn current() -> OAuthToken {
@@ -47,8 +47,7 @@ fn service(failure: RefreshFailure) -> (String, bool) {
 /// A refused connection carried nothing.
 #[tokio::test]
 async fn a_request_that_never_left_is_not_submitted() {
-    let (_held, unheard) = deaf();
-    for url in [":invalid-url", &format!("http://{unheard}")] {
+    for url in [":invalid-url", &format!("http://{DEAF}")] {
         let (outcome, failure) = submit(url).await;
         assert_eq!(outcome, RefreshOutcome::NotSubmitted);
         let (told, _) = service(failure);

@@ -896,7 +896,7 @@ pub(super) async fn wait(duration: Duration, cancel: &Arc<AtomicBool>) -> Result
 mod tests {
     use super::store::{RawStore, RawStoredToken, TOKEN_FILE};
     use super::*;
-    use crate::provider::fixture::{Peer, client, deaf, token};
+    use crate::provider::fixture::{DEAF, Peer, client, token};
     use ral_core::fact::{DecodeCause, DecodeFailure, JsonInputFailure, Projection};
     use ral_core::own::TestDir;
     use serde_json::{Value, json};
@@ -1239,10 +1239,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_that_reaches_nobody_says_why() {
-        let (_held, unheard) = deaf();
-        let request = client().get(format!("http://{unheard}"));
+        let request = client().get(format!("http://{DEAF}"));
         let why = json_from::<Value>(request, "discovery").await.unwrap_err();
-        let refusal = tokio::net::TcpStream::connect(unheard).await.unwrap_err();
+        let refusal = tokio::net::TcpStream::connect(DEAF).await.unwrap_err();
         assert!(why.starts_with("discovery failed: ") && why.contains(&refusal.to_string()));
     }
 
