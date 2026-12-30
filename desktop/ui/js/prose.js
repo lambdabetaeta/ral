@@ -9,9 +9,22 @@ import { product } from "./product.js";
 const settled = new WeakMap();
 
 export function growProse(bubble, block) {
+  try {
+    grow(bubble, block);
+  } catch (err) {
+    // Such as nesting that is deeper than the parser goes.
+    console.error(err);
+    const plain = document.createElement("pre");
+    plain.textContent = block.text;
+    bubble.replaceChildren(plain);
+    settled.delete(bubble);
+  }
+}
+
+function grow(bubble, block) {
   let done = settled.get(bubble) ?? "";
-  // The answer was made again.
-  if (!block.text.startsWith(done)) {
+  // None of it is settled, or the answer was made again.
+  if (!done || !block.text.startsWith(done)) {
     bubble.replaceChildren();
     done = "";
   }

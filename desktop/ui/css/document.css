@@ -152,6 +152,7 @@
         border-top: 1px solid var(--line-strong);
         margin: 1em 0;
       }
+      img { max-width: 100%; height: auto; }
       /* A block, so that one wider than the bubble scrolls. */
       table {
         display: block;
