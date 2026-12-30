@@ -87,6 +87,11 @@ fn the_skills_stages_run<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
 }
 
 #[test]
+fn the_skills_workflow_runs_in_this_process() {
+    the_skills_stages_run(|launch| (Agent::for_test_with(launch).unwrap(), ()));
+}
+
+#[test]
 fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
     let root = trunk(false);
     let engine = Arc::downgrade(root.engine().identity());
