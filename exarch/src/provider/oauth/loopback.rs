@@ -118,7 +118,7 @@ fn open_with(opener: &str, url: &str) {
         .stderr(Stdio::null());
     if let Ok(browser) = ral_core::process::spawn(&mut cmd) {
         // To reap it.
-        let _ = std::thread::spawn(move || ral_core::process::wait(browser));
+        let _ = std::thread::Builder::new().spawn(move || ral_core::process::wait(browser));
     }
 }
 
