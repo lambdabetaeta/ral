@@ -168,9 +168,7 @@ impl Nudges {
         }
         let (cause, message) = match attempt {
             // Broken off in its work, it waits for nothing.
-            Err(ProviderError::Truncated { .. }) => {
-                ("answer cut at the output limit".into(), CUT_MESSAGE)
-            }
+            Err(ProviderError::Truncated { .. }) => ("answer cut off".into(), CUT_MESSAGE),
             Ok(Outcome::Stopped { reason }) => (
                 format!("stopped by the provider: {}", reason.raw()),
                 EARLY_STOP_MESSAGE,
@@ -421,9 +419,9 @@ const EMPTY_MESSAGE: &str = "Your previous turn produced no text and no tool cal
 const EARLY_STOP_MESSAGE: &str = "Your previous turn ended early on a provider-side stop. \
     Reformulate the previous reply or take a different approach.";
 
-const CUT_MESSAGE: &str = "Your previous answer was cut off at the output limit, and none of its \
-    commands ran. Go on from where it stopped, with less in one answer: write a long file in \
-    parts, each in an answer of its own.";
+const CUT_MESSAGE: &str = "Your previous answer was cut off, and none of its commands ran. \
+    Go on from where it stopped, with less in one answer: write a long file in parts, each in an \
+    answer of its own.";
 
 #[cfg(test)]
 mod tests;

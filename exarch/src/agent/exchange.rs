@@ -176,11 +176,12 @@ impl Agent {
                 }
             }
         });
-        let (mut heard, mut failed) = (false, false);
+        let mut failed = false;
         let (search, lasting, cache_key) = (self.may_search(), self.lasting(), self.cache_key());
         // The bytes and the moment of the attempt that was made.
         let sent = Cell::new((0, 0));
         let mut said = String::new();
+        let gauges = &mut self.body.gauges;
         let taken = provider.complete(
             crate::provider::Request {
                 system: context.system(),
@@ -200,13 +201,17 @@ impl Agent {
                     recorder.transient(Transient::Token(t.to_string()));
                 }
                 Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
-                Delta::Lost(usage) => {
-                    heard = true;
+                Delta::Spent(usage, served) => {
                     recorder.emit_or_end(Forensic::UsageDelta {
                         usage,
-                        generation: None,
-                        provider: None,
+                        generation: served.generation.clone(),
+                        provider: served.provider.clone(),
                     });
+                    let (bytes, at) = sent.get();
+                    gauges.request_answered(provider.selected(), at);
+                    if let Some(tokens) = usage.measured_input() {
+                        gauges.record_measure(tokens, bytes);
+                    }
                 }
                 Delta::Retry(cause) => {
                     said.clear();
@@ -222,13 +227,7 @@ impl Agent {
             &admit,
             exchange,
         );
-        let (sent, sent_at) = sent.get();
-        if heard || taken.is_ok() {
-            self.body
-                .gauges
-                .request_answered(provider.selected(), sent_at);
-        }
-        let turn = self.conclude(exchange, taken, said, sent, retried);
+        let turn = self.conclude(exchange, taken, said, retried);
         // After the line, so that no window misses the text between the two.
         recorder.transient(Transient::Boundary);
         turn
@@ -240,21 +239,16 @@ impl Agent {
         exchange: &Scope,
         taken: Result<StepOut, ProviderError>,
         said: String,
-        sent: usize,
         retried: bool,
     ) -> Result<Turn, Fault> {
         self.emitter().check_available()?;
         let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         match taken {
-            Ok(step) if cancelled => {
-                self.measure(step.usage, step.served, sent)?;
-                self.halted(said).map(Turn::Ends)
-            }
             _ if cancelled => self.halted(said).map(Turn::Ends),
             Err(ProviderError::Unavailable(RecordingFailure::Ended)) => {
                 Err(Unavailable::Ended.into())
             }
-            Ok(step) => self.settle_turn(step, sent),
+            Ok(step) => self.settle_turn(step),
             Err(error) => self.relieve(exchange, error, retried),
         }
     }
@@ -296,12 +290,10 @@ impl Agent {
     }
 
     /// Commit a completed round-trip, and read off what it leaves.
-    fn settle_turn(&mut self, step: StepOut, sent: usize) -> Result<Turn, Fault> {
+    fn settle_turn(&mut self, step: StepOut) -> Result<Turn, Fault> {
         let StepOut {
             mut assistant_message,
-            usage,
             stop_reason,
-            served,
             reply_author,
         } = step;
         // The committed message, not the streamed prose, is the outcome's source of
@@ -310,7 +302,6 @@ impl Agent {
             .content
             .first_text()
             .is_some_and(|text| !text.trim().is_empty());
-        self.measure(usage, served, sent)?;
         let tool_calls = admit_assistant(&mut assistant_message);
         self.body.log.append_assistant(
             assistant_message,

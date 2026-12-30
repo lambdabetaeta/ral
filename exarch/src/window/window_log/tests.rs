@@ -83,7 +83,7 @@ fn agrees(dir: &OwnDir, said: &[RunUpdate]) {
         let at = said.line;
         assert_eq!(log.written().commit, at);
         assert_eq!(
-            format!("{:?}", log.usage()),
+            format!("{:?}", log.spent()),
             format!("{:?}", said.usage),
             "line {at}"
         );

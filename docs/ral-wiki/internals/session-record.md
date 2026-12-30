@@ -39,7 +39,7 @@ The first line also says if the run is headless (`returns`), its place (`place`)
 | is stopped | one line: the prose said so far as the message, without thoughts or calls; a `Notice` that it was stopped there; `Cancelled` | the next prompt |
 | is stopped before any prose | `Cancelled` | the next prompt |
 | breaks ([[internals/provider-fault-recovery|provider fault recovery]]) | nothing of it; one `Retried` for each request that fails | the request is made again while patience lasts |
-| is cut at the output limit | one line, as if it had ended | its calls are answered *not run* |
+| is cut at the output limit, or by a full context | one line, as if it had ended | its calls are answered *not run* |
 
 - A crash in mid-answer loses the unfinished text from the scrollback. The agent never had it.
 

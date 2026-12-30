@@ -272,7 +272,7 @@ pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
     match prices {
         Prices::Catalog => catalog(),
         Prices::DeepSeek => deepseek_price(model).or_else(catalog),
-        Prices::Unknown => None,
+        Prices::Stated | Prices::Unknown => None,
     }
 }
 
@@ -505,7 +505,7 @@ mod tests {
                 (Account::declared("local"), false),
             ] {
                 let raw = genai::chat::Usage::default();
-                let usage = usage_from("m", &raw, account.service.billing, false);
+                let usage = usage_from("m", &raw, account.service.billing, false, false, None);
                 assert_eq!(usage.unpriced == 0, priced, "{}", account.id);
             }
         });

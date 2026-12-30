@@ -12,6 +12,8 @@ pub struct Reply {
     /// does — empty for a turn that does not deliberate.
     reasoning: String,
     text: String,
+    /// What the attempt used.
+    usage: Usage,
     outcome: Result<StepOut, ProviderError>,
     /// Run this while the request is pending.
     meanwhile: Box<dyn FnOnce() + Send>,
@@ -21,9 +23,7 @@ pub struct Reply {
 fn step(message: ChatMessage, stop_reason: StopReason) -> StepOut {
     StepOut {
         assistant_message: message,
-        usage: Usage::default(),
         stop_reason,
-        served: Served::default(),
         reply_author: None,
     }
 }
@@ -36,9 +36,14 @@ fn answered(message: ChatMessage) -> StepOut {
 impl Reply {
     /// `text` streamed, then `outcome`.
     fn of(text: &str, outcome: Result<StepOut, ProviderError>) -> Self {
+        let usage = match outcome {
+            Ok(_) => Usage::default(),
+            Err(_) => Usage::unreported(true),
+        };
         Self {
             reasoning: String::new(),
             text: text.to_string(),
+            usage,
             outcome,
             meanwhile: Box::new(|| {}),
         }
@@ -109,9 +114,7 @@ impl Reply {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn input(mut self, tokens: u64) -> Self {
-        if let Ok(step) = &mut self.outcome {
-            step.usage.input = tokens;
-        }
+        self.usage.input = tokens;
         self
     }
 
@@ -146,8 +149,8 @@ impl Script {
 
     /// A scripted completion has no stream, so the
     /// reply's reasoning fires as one [`Delta::Think`] and its text as one
-    /// [`Delta::Answer`], in that order — the order a thinking model sends; a
-    /// failure after either is a [`Delta::Lost`]. Panics
+    /// [`Delta::Answer`], in that order — the order a thinking model sends; then
+    /// a [`Delta::Spent`], unless it failed before either. Panics
     /// once the queue runs dry — a test drove more turns than it scripted —
     /// and on a [`Reply::panicking`] turn, by construction.
     pub(super) fn complete(
@@ -167,8 +170,8 @@ impl Script {
             on_delta(Delta::Answer(&reply.text));
         }
         let heard = !(reply.reasoning.is_empty() && reply.text.is_empty());
-        if heard && reply.outcome.is_err() {
-            on_delta(Delta::Lost(Usage::unreported(true)));
+        if reply.outcome.is_ok() || heard {
+            on_delta(Delta::Spent(reply.usage, &Served::default()));
         }
         reply.outcome
     }

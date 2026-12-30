@@ -186,6 +186,11 @@ impl WindowLog {
     pub(crate) fn usage(&self) -> Usage {
         self.ledger.usage()
     }
+
+    /// As [`Ledger::spent`].
+    pub(crate) fn spent(&self) -> Usage {
+        self.ledger.spent()
+    }
 }
 
 #[cfg(test)]

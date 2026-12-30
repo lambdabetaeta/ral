@@ -34,8 +34,8 @@ mod transport;
 mod usage;
 pub mod via;
 
-pub(crate) use error::worded_struck;
 pub use error::{Limit, ProviderError, Refusal};
+pub(crate) use error::{context_is_full, worded_struck};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Prices, Service,
     ServiceName,

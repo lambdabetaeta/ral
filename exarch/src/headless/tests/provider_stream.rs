@@ -239,7 +239,10 @@ enum FailedContent {
 }
 
 fn failed(content: FailedContent) -> String {
-    let mut sse = start(false);
+    let mut sse = match content {
+        FailedContent::Heartbeat => String::new(),
+        _ => start(false),
+    };
     match content {
         FailedContent::Tool => {
             sse.push_str(&tool_start(0, "abandoned"));
@@ -257,17 +260,7 @@ fn failed(content: FailedContent) -> String {
             sse.push_str(": keepalive\n\n");
             sse.push_str(&event("ping", &json!({"type":"ping"})));
         }
-        FailedContent::Empty => {
-            sse.push_str(&thinking(0, "", ""));
-            sse.push_str(&event(
-                "content_block_start",
-                &json!({"index":1,"content_block":{"type":"text","text":""}}),
-            ));
-            sse.push_str(&event(
-                "content_block_delta",
-                &json!({"index":1,"delta":{"type":"text_delta","text":""}}),
-            ));
-        }
+        FailedContent::Empty => {}
     }
     sse.push_str(&event("error", &json!({"type":"error","error":{"type":"rate_limit_error","code":429,"retry_after":0,"message":"fixture limit"}})));
     sse
@@ -618,7 +611,7 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         (vec![Mixed], 1),
         (vec![Tool, Signature], 2),
         (vec![Heartbeat], 0),
-        (vec![Empty], 0),
+        (vec![Empty], 1),
     ] {
         let last = completed(
             &[("done", "signed-success")],
@@ -726,7 +719,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
                 Delta::Think(_) if cancel => {
                     scope.cancel(ral_core::process::CancelCause::Interrupted);
                 }
-                Delta::Lost(usage) => lost.push(usage.unreported),
+                Delta::Spent(usage, _) => lost.push(usage.unreported),
                 _ => {}
             },
             &(Arc::new(|_| Ok(())) as crate::provider::Admission),
@@ -755,38 +748,58 @@ fn a_reply_that_searched_is_billed_but_does_not_size_the_request() {
         event("message_stop", &json!({"type":"message_stop"})),
     ]
     .concat();
-    let server = Sse::serve(vec![sse]);
-    let usage = server
-        .provider(Billing::FlatRate)
-        .complete(
-            crate::provider::Request {
-                system: "system",
-                transcript: &|_| vec![ChatMessage::user("search")],
-                tools: Toolset::default(),
-                search: true,
-                lasting: false,
-                cache_key: "test",
-            },
-            &mut |_| {},
-            &(Arc::new(|_| Ok(())) as crate::provider::Admission),
-            &ral_core::process::SessionScope::default().child(),
-        )
-        .unwrap()
-        .usage;
-    server.finish();
-    assert_eq!(usage.input, 190_000);
-    assert_eq!(usage.measured_input(), None);
+    for (billing, dollars) in [
+        (Billing::FlatRate, Some(0.0)),
+        // A known price, and no table has the fee for the search.
+        (Billing::Metered(Prices::DeepSeek), None),
+    ] {
+        let server = Sse::serve(vec![sse.clone()]);
+        let mut spent = Vec::new();
+        server
+            .provider(billing)
+            .of_model("deepseek-v4-pro")
+            .complete(
+                crate::provider::Request {
+                    system: "system",
+                    transcript: &|_| vec![ChatMessage::user("search")],
+                    tools: Toolset::default(),
+                    search: true,
+                    lasting: false,
+                    cache_key: "test",
+                },
+                &mut |delta| {
+                    if let Delta::Spent(usage, _) = delta {
+                        spent.push(usage);
+                    }
+                },
+                &(Arc::new(|_| Ok(())) as crate::provider::Admission),
+                &ral_core::process::SessionScope::default().child(),
+            )
+            .unwrap();
+        server.finish();
+        let [usage] = spent.as_slice() else {
+            panic!("one attempt, got {spent:?}");
+        };
+        assert_eq!(usage.input, 190_000);
+        assert_eq!(usage.measured_input(), None);
+        assert_eq!(usage.exact_dollars(), dollars);
+    }
 }
 
 #[test]
 fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
-    for (billing, reported, cost) in [
+    let stated = Billing::Metered(Prices::Stated);
+    for (billing, reported, told, cost) in [
         // No catalog prices the fixture's model.
-        (Billing::Metered(Prices::Catalog), true, Value::Null),
-        (Billing::FlatRate, true, json!(0.0)),
-        (Billing::FlatRate, false, Value::Null),
+        (Billing::Metered(Prices::Catalog), true, "", Value::Null),
+        (stated, true, r#","cost":0.25"#, json!(0.25)),
+        (stated, true, "", Value::Null),
+        (Billing::FlatRate, true, "", json!(0.0)),
+        (Billing::FlatRate, false, "", Value::Null),
     ] {
-        let ran = run_over(vec![reply(reported)], billing);
+        let output = r#""output_tokens":3"#;
+        let sse = reply(reported).replace(output, &format!("{output}{told}"));
+        let ran = run_over(vec![sse], billing);
         let unreported = u32::from(!reported);
         assert_eq!(ran.usage.unreported, unreported);
         assert_eq!(ran.usage.unmetered, billing == Billing::FlatRate);

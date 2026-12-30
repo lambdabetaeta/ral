@@ -4,9 +4,10 @@ use super::context::Context;
 use super::decision::{Decision, LineEffect, PreState};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, Forest, Line, Locus,
-    Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal, RemoteEngine,
-    Sandbox, Seq, ShellLocation, Started, Transcript, fold_transcripts, transcript_witness,
+    AgentId, Brief, Cause, Checksum, Commit, Control, ControlState, Cursor, Forensic, Forest, Line,
+    Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
+    RemoteEngine, Sandbox, Seq, ShellLocation, Started, Transcript, fold_transcripts,
+    transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use crate::policy::Profile;
@@ -15,7 +16,7 @@ use ral_core::data::json::decode_structural;
 use ral_core::fact::{DecodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -346,6 +347,8 @@ pub(crate) struct Ledger {
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
     usage: Usage,
+    /// The agents whose last request has had no end.
+    asking: BTreeSet<AgentId>,
 }
 
 /// Encode `line` as the one after `written`.
@@ -380,6 +383,7 @@ impl Ledger {
             spoken: 0,
             briefed: None,
             usage: Usage::default(),
+            asking: BTreeSet::new(),
         }
     }
 
@@ -475,6 +479,13 @@ impl Ledger {
         self.usage
     }
 
+    /// As [`Self::usage`], with each request still without an end counted as unreported.
+    pub(crate) fn spent(&self) -> Usage {
+        let mut spent = self.usage;
+        spent.unreported += u32::try_from(self.asking.len()).unwrap_or(u32::MAX);
+        spent
+    }
+
     /// Step the folds over an applied line that ends at `written`.
     fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
@@ -482,13 +493,28 @@ impl Ledger {
             self.usage += commit.usage();
         }
         for row in commits.iter().flat_map(Commit::records) {
-            if matches!(row.value(), Record::Control(Control::Briefed(_))) {
-                self.briefed = Some(row.agent());
-            }
-            if let Record::Control(Control::Posted(post)) = row.value()
-                && post.is_spoken()
-            {
-                self.spoken = written.commit;
+            let agent = row.agent();
+            match row.value() {
+                Record::Control(Control::Briefed(_)) => self.briefed = Some(agent),
+                Record::Control(Control::Posted(post)) if post.is_spoken() => {
+                    self.spoken = written.commit;
+                }
+                Record::Forensic(Forensic::TurnStarted { .. }) => self.asking.extend([agent]),
+                Record::Transcript(Transcript::AssistantMessage { .. })
+                | Record::Forensic(Forensic::ProviderError { .. } | Forensic::Cancelled) => {
+                    self.asking.retain(|&asks| asks != agent);
+                }
+                // A retry may follow the row of a broken attempt.
+                Record::Forensic(Forensic::UsageDelta { usage, .. }) if usage.unreported == 0 => {
+                    self.asking.retain(|&asks| asks != agent);
+                }
+                Record::Control(Control::SessionClosed | Control::SessionResumed { .. }) => {
+                    self.usage.unreported += u32::from(self.asking.remove(&agent));
+                }
+                Record::Transcript(_)
+                | Record::Control(_)
+                | Record::Display(_)
+                | Record::Forensic(_) => {}
             }
         }
         self.forest.install(stepped.delta);
@@ -866,8 +892,9 @@ impl Log {
         self.ledger.written()
     }
 
-    pub(crate) fn usage(&self) -> Usage {
-        self.ledger.usage()
+    /// As [`Ledger::spent`].
+    pub(crate) fn spent(&self) -> Usage {
+        self.ledger.spent()
     }
 
     /// As [`Ledger::spoken`].

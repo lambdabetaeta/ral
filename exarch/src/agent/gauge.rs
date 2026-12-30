@@ -9,8 +9,8 @@ pub(crate) mod ration;
 use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
-use crate::provider::{ModelSelection, Reader, Served, Usage};
-use crate::record::{Forensic, NonEmpty, RecordedGist, Unavailable};
+use crate::provider::{ModelSelection, Reader};
+use crate::record::{NonEmpty, RecordedGist, Unavailable};
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use std::time::{Duration, Instant};
@@ -121,8 +121,8 @@ impl Gauges {
         }
     }
 
-    /// A request sent at `at` under `selection` was heard: answered, or cut after
-    /// output came. One cut before proves nothing of the cache.
+    /// A request sent at `at` under `selection` was heard: its service used
+    /// something on it. One that used nothing proves nothing of the cache.
     pub(super) fn request_answered(&mut self, selection: &ModelSelection, at: u64) {
         self.heard_by = Some(selection.clone());
         self.heard_at = Some(at);
@@ -221,27 +221,6 @@ impl Body {
 }
 
 impl Agent {
-    /// Record a completion's usage; its input count, where reported, gives the
-    /// rate for the `sent` bytes it was of.
-    pub(super) fn measure(
-        &mut self,
-        usage: Usage,
-        served: Served,
-        sent: usize,
-    ) -> Result<(), Unavailable> {
-        self.emitter()
-            .emit(Forensic::UsageDelta {
-                usage,
-                generation: served.generation,
-                provider: served.provider,
-            })
-            .map(drop)?;
-        if let Some(tokens) = usage.measured_input() {
-            self.body.gauges.record_measure(tokens, sent);
-        }
-        Ok(())
-    }
-
     /// Every standing condition newly climbed, for the tool boundary to tell.
     pub(super) fn climbed(&mut self, exchange: &Scope) -> Vec<Warning> {
         let mut climbed = Vec::new();

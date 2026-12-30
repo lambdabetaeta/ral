@@ -45,7 +45,8 @@ pub enum ProviderError {
         model: String,
         cause: ServiceFailure,
     },
-    /// Cut at the output limit, as the provider named it.
+    /// Cut short, at the output limit or by a full context, as the provider
+    /// named it.
     Truncated {
         stop_reason: String,
     },
@@ -137,6 +138,16 @@ impl ProviderError {
         Self::Transient {
             cause: ServiceFailure::new(format!(
                 "service {service:?} ended the stream for model {model:?} before the end of the answer"
+            )),
+            attempts: 1,
+        }
+    }
+
+    pub fn silent(service: &str, model: &str) -> Self {
+        Self::Transient {
+            cause: ServiceFailure::new(format!(
+                "service {service:?} kept the line open for an hour without a word of an answer \
+                 from model {model:?}"
             )),
             attempts: 1,
         }
@@ -313,6 +324,9 @@ impl ProviderError {
             Self::TooLarge { model, cause } => {
                 format!("request too large for model {model:?}: {}", detail(cause))
             }
+            Self::Truncated { stop_reason } if context_is_full(stop_reason) => {
+                "reply cut off: the context is full".into()
+            }
             Self::Truncated { stop_reason } => {
                 format!(
                     "reply cut off: output cap ({})",
@@ -338,6 +352,15 @@ impl fmt::Display for ProviderError {
     }
 }
 impl std::error::Error for ProviderError {}
+
+/// Whether a reply that ends for `stop_reason` was cut by a full context, not
+/// by the output cap.
+pub(crate) fn context_is_full(stop_reason: &str) -> bool {
+    matches!(
+        stop_reason,
+        "model_context_window_exceeded" | "model_length"
+    )
+}
 
 /// What recovery policy reads of a live error.
 enum Fault<'a> {

@@ -374,7 +374,7 @@ impl Guard<'_> {
         });
         let said = RunUpdate {
             line,
-            usage: self.log.usage(),
+            usage: self.log.spent(),
             agents: agents.collect(),
         };
         self.said.get_or_insert_default().push(said);
@@ -694,9 +694,10 @@ impl Run {
         Ok(guard.log.written())
     }
 
-    /// What its lines say was spent, also once the run has failed.
+    /// What its lines say was spent, a request without an end counted as
+    /// unreported; also once the run has failed.
     pub(crate) fn usage(&self) -> Usage {
-        self.state.lock_ignore_poison().log.usage()
+        self.state.lock_ignore_poison().log.spent()
     }
 
     /// Each retained helper, with its lineage.

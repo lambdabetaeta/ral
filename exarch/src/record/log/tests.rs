@@ -1,5 +1,6 @@
 use super::*;
 use crate::picture::tests::pictured;
+use crate::provider::{ProviderError, Tuning};
 use crate::record::Token;
 use crate::record::context::Row;
 use crate::record::decision::build::{opening_mail, opens};
@@ -1430,4 +1431,70 @@ fn a_listeners_birth_gives_it_what_it_hears_and_each_post_moves_the_cursor() {
     assert_eq!(ledger.control(child), run.log.control(child));
     let lineage = run.log.node(child).unwrap().lineage;
     assert_eq!(lineage, Lineage::Listener { parent: ROOT });
+}
+
+fn forensic(agent: AgentId, row: Forensic) -> Line {
+    local(agent, LocalRow::Authored(SideRow::Forensic(row).into()))
+}
+
+#[test]
+fn spent_counts_each_request_without_an_end_as_unreported() {
+    type Next = fn(&Seeded) -> Line;
+    let prompt: Next = |run| {
+        let turn = run.context.next_id();
+        let text = "more".into();
+        let voice = crate::record::Voice::Human;
+        let row = LocalTranscript::UserPrompt { turn, text, voice };
+        local(ROOT, LocalRow::Authored(row.into()))
+    };
+    let answer: Next = |run| {
+        let row = LocalTranscript::AssistantMessage {
+            turn: run.context.next_id(),
+            message: ChatMessage::assistant("done"),
+            stop_reason: None,
+            reply_author: None,
+        };
+        local(ROOT, LocalRow::Authored(row.into()))
+    };
+    let failure: Next = |_| {
+        let error = ProviderError::Cancelled;
+        forensic(CHILD, Forensic::ProviderError { error })
+    };
+    let stop: Next = |_| forensic(CHILD, Forensic::Cancelled);
+    let broken: Next = |_| {
+        let usage = Usage {
+            unreported: 1,
+            ..Usage::default()
+        };
+        let (generation, provider) = (None, None);
+        let row = Forensic::UsageDelta {
+            usage,
+            generation,
+            provider,
+        };
+        forensic(CHILD, row)
+    };
+    let dismissal: Next = |run| Line::Decision(run.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
+    let resume: Next = |run| Line::Decision(opening(run, |_| {}));
+    let cases: [(AgentId, &[Next], u32); 7] = [
+        (ROOT, &[prompt, answer], 0),
+        (CHILD, &[failure], 0),
+        (CHILD, &[stop], 0),
+        (CHILD, &[dismissal], 1),
+        (ROOT, &[resume], 1),
+        (CHILD, &[], 1),
+        (CHILD, &[broken, dismissal], 2),
+    ];
+    for (case, (agent, after, unreported)) in cases.into_iter().enumerate() {
+        let mut run = Seeded::new();
+        let turn = run.context.next_id();
+        let (tuning, via) = (Tuning::default(), None);
+        let asked = forensic(agent, Forensic::TurnStarted { turn, tuning, via });
+        let _ = run.log.append(asked, None, AT).unwrap();
+        for next in after {
+            let line = next(&run);
+            let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
+        }
+        assert_eq!(run.log.spent().unreported, unreported, "case {case}");
+    }
 }

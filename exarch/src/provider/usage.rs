@@ -1,6 +1,6 @@
 //! Token counts and dollar cost for one turn, and the shared rendering of both.
 
-use super::identity::Billing;
+use super::identity::{Billing, Prices};
 use genai::chat::PromptTokensDetails;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -174,12 +174,15 @@ fn hourly(details: Option<&PromptTokensDetails>, lasting: bool) -> u64 {
 
 /// A turn's [`Usage`] from genai's raw counts, priced as its service's
 /// `billing` says: a subscription turn reports tokens but never a cost.  A
-/// negative raw count — a provider bug — clamps to `0`; `lasting` is [`hourly`]'s.
+/// negative raw count — a provider bug — clamps to `0`; `lasting` is [`hourly`]'s,
+/// and `stated` the cost the service gave with the counts.
 pub(super) fn usage_from(
     model: &str,
     raw: &genai::chat::Usage,
     billing: Billing,
     lasting: bool,
+    searched: bool,
+    stated: Option<f64>,
 ) -> Usage {
     let input = u64::try_from(raw.prompt_tokens.unwrap_or(0)).unwrap_or(0);
     let output = u64::try_from(raw.completion_tokens.unwrap_or(0)).unwrap_or(0);
@@ -196,6 +199,9 @@ pub(super) fn usage_from(
         .map(|n| u64::try_from(n).unwrap_or(0));
     let dollars = match billing {
         Billing::FlatRate => Some(0.0),
+        Billing::Metered(Prices::Stated) => stated,
+        // No table has the fee for a search.
+        Billing::Metered(_) if searched => None,
         Billing::Metered(prices) => super::pricing::price(model, prices).and_then(|pricing| {
             pricing.dollars(
                 input,
@@ -215,14 +221,14 @@ pub(super) fn usage_from(
         unmetered: !billing.metered(),
         unreported: 0,
         unpriced: u32::from(dollars.is_none()),
-        searched: false,
+        searched,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Account, Login, Prices};
+    use crate::provider::{Account, Login};
     use genai::chat::CacheCreationDetails;
 
     fn spent(input: u64, dollars: f64, cache_read: Option<u64>) -> Usage {
@@ -269,6 +275,8 @@ mod tests {
             &raw,
             Billing::Metered(Prices::Catalog),
             false,
+            false,
+            None,
         );
         for usage in [Usage::default(), unpriced] {
             assert_eq!(usage.parts().cost, "—");
@@ -319,7 +327,7 @@ mod tests {
             (Account::built_in("opencode-go").service, false),
             (Account::built_in("anthropic").service, true),
         ] {
-            let usage = usage_from("m", &raw, service.billing, false);
+            let usage = usage_from("m", &raw, service.billing, false, false, None);
             assert_eq!(usage.parts().input, "1000");
             assert_eq!(usage.parts().cost == "subscription", !metered);
         }

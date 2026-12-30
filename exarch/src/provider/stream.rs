@@ -8,7 +8,7 @@ use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
 use super::thinking::Order;
 use super::usage::{Usage, usage_from};
-use super::{Admission, Backend, Billing, Provider, ProviderError, ReplyAuthor, Submission};
+use super::{Admission, Backend, Provider, ProviderError, ReplyAuthor, Submission};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::chat::{
@@ -20,16 +20,19 @@ use genai::{ModelIden, ServiceTarget};
 use ral_core::process::Scope;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
-use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use serde_json::{Value, json};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// A service that has only kept the line open this long is given up.
+const SILENCE: Duration = Duration::from_hours(1);
 
 /// One streamed assistant response.
 pub struct StepOut {
     pub assistant_message: ChatMessage,
-    pub usage: Usage,
     pub stop_reason: StopReason,
-    pub served: Served,
     /// Whose thoughts are in it; `None` where it holds no signed one.
     pub reply_author: Option<ReplyAuthor>,
 }
@@ -43,42 +46,62 @@ pub struct Served {
     pub provider: Option<String>,
 }
 
-/// Reads from response frames what genai's normalised events drop: [`Served`],
-/// whether the service searched, why a response failed, and for a model that
-/// binds its thoughts their [`Order`].
+/// Reads from response frames what genai's normalised events drop.
+struct Frames(Mutex<Seen>);
+
+/// What the raw frames of one attempt say beyond genai's events.
 #[derive(Default)]
-struct Frames {
-    served: Mutex<Served>,
-    searched: AtomicBool,
-    failed: OnceLock<Value>,
-    order: Option<Mutex<Order>>,
+struct Seen {
+    /// When the last frame came that is no error and no sign of life. Once
+    /// there was one, the attempt may be billed.
+    spoke: Option<Instant>,
+    served: Served,
+    searched: bool,
+    failed: Option<Value>,
+    order: Option<Order>,
+    /// In dollars, where the service says so itself.
+    cost: Option<f64>,
 }
 
 impl ChatFrameSink for Frames {
     fn on_frame(&self, _: &FrameCtx, frame: RawFrameRef<'_>) {
-        if let Some(order) = &self.order {
-            order.lock_ignore_poison().frame(frame.data);
+        // `[DONE]` is no JSON.
+        if let Ok(frame) = serde_json::from_str(frame.data) {
+            self.seen().fold(&frame);
         }
-        let mut served = self.served.lock_ignore_poison();
-        let named = served.generation.is_some() && served.provider.is_some();
-        let failed = frame.data.contains("response.failed");
-        if named && self.searched.load(Ordering::Relaxed) && !failed {
-            return;
+    }
+}
+
+impl Seen {
+    fn fold(&mut self, frame: &Value) {
+        let kind = frame.get("type").and_then(Value::as_str);
+        let error = matches!(kind, Some("error" | "response.failed"))
+            || frame.get("error").is_some_and(|error| !error.is_null());
+        if !error && !matches!(kind, Some("ping" | "keepalive")) {
+            self.spoke = Some(Instant::now());
         }
-        let Ok(data) = serde_json::from_str::<Value>(frame.data) else {
-            return;
-        };
-        if shows_search(&data) {
-            self.searched.store(true, Ordering::Relaxed);
-        }
-        if data.get("type").and_then(Value::as_str) == Some("response.failed")
-            && let Some(error) = data.pointer("/response/error")
+        self.searched |= shows_search(frame);
+        if kind == Some("response.failed")
+            && let Some(error) = frame.pointer("/response/error")
         {
-            let _ = self.failed.set(error.clone());
+            self.failed.get_or_insert_with(|| error.clone());
         }
-        if !named && let Ok(head) = Served::deserialize(&data) {
-            served.generation = served.generation.take().or(head.generation);
-            served.provider = served.provider.take().or(head.provider);
+        if let Some(reason) = (frame.pointer("/promptFeedback/blockReason")).and_then(Value::as_str)
+        {
+            let message = format!("the service blocked the prompt: {reason}");
+            (self.failed).get_or_insert_with(|| json!({"error": {"message": message}}));
+        }
+        let head = Served::deserialize(frame).unwrap_or_default();
+        self.served.generation = self.served.generation.take().or(head.generation);
+        self.served.provider = self.served.provider.take().or(head.provider);
+        if let Some(usage) = frame.get("usage")
+            && usage.get("is_byok") != Some(&Value::Bool(true))
+            && let Some(cost) = usage.get("cost").and_then(Value::as_f64)
+        {
+            self.cost = Some(cost);
+        }
+        if let Some(order) = &mut self.order {
+            order.frame(frame);
         }
     }
 }
@@ -100,19 +123,23 @@ fn shows_search(frame: &Value) -> bool {
 
 impl Frames {
     fn of(model: &str) -> Self {
-        Self {
-            order: is_claude(model).then(Mutex::default),
-            ..Self::default()
+        Self(Mutex::new(Seen {
+            order: is_claude(model).then(Order::default),
+            ..Seen::default()
+        }))
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.0.lock_ignore_poison()
+    }
+
+    /// Returns once [`SILENCE`] has passed since the service last spoke, or
+    /// since `began` where it has not.
+    async fn silence(&self, began: Instant) {
+        let end = || self.seen().spoke.unwrap_or(began) + SILENCE;
+        while Instant::now() < end() {
+            tokio::time::sleep_until(end()).await;
         }
-    }
-
-    fn served(&self) -> Served {
-        self.served.lock_ignore_poison().clone()
-    }
-
-    /// How many of the reply's thoughts can be sent back; `None` for all.
-    fn sendable(&self) -> Option<usize> {
-        (self.order.as_ref()).and_then(|order| order.lock_ignore_poison().sendable())
     }
 }
 
@@ -121,9 +148,8 @@ impl Frames {
 pub enum Delta<'a> {
     Answer(&'a str),
     Think(&'a str),
-    /// The attempt failed after it streamed output, so this usage was spent
-    /// and never reported.
-    Lost(Usage),
+    /// What an attempt used, once as it ends, and who answered it.
+    Spent(Usage, &'a Served),
     /// The attempt whose deltas came before failed with this and is made again
     /// after a wait; deltas after it belong to the new attempt.
     Retry(&'a ProviderError),
@@ -203,23 +229,14 @@ impl Provider {
             );
             let frames = Arc::new(Frames::of(model));
             let options = options.clone().with_raw_frame_sink_arc(frames.clone());
-            let mut heard = false;
             let failed = |error: genai::Error| {
-                // Of a failed response genai keeps only the message.
-                let error = match frames.failed.get() {
-                    Some(body) => genai::Error::ChatResponse {
-                        model_iden: ModelIden::new(adapter, model),
-                        body: body.clone(),
-                    },
-                    None => error,
-                };
                 let why = ProviderError::from_genai(&error, &selected.service, model, &secret);
                 match (&credential.kind, &service.auth) {
                     (Kind::Keyless, Auth::Key(var)) => why.unkeyed(&selected.service, var),
                     _ => why,
                 }
             };
-            let attempt_result: Result<(StreamEnd, StopReason), ProviderError> = async {
+            let mut attempt_result: Result<(StreamEnd, StopReason), ProviderError> = async {
                 admit(Submission::Model).map_err(ProviderError::Unavailable)?;
                 let (meter, admit) = (service.meter, Arc::clone(admit));
                 let pool = Arc::clone(engine);
@@ -237,11 +254,16 @@ impl Provider {
                         Some(&options),
                     ) => result.map_err(failed)?,
                 };
+                let mut silence = pin!(frames.silence(Instant::now()));
                 loop {
                     let event = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
                             return Err(ProviderError::Cancelled);
+                        }
+                        // Before the stream's arm, which heartbeats can keep ready.
+                        () = &mut silence => {
+                            return Err(ProviderError::silent(&selected.service, model));
                         }
                         event = response.stream.next() => match event {
                             Some(Ok(event)) => event,
@@ -250,24 +272,19 @@ impl Provider {
                         }
                     };
                     match event {
-                        ChatStreamEvent::Chunk(chunk) => {
-                            heard |= !chunk.content.is_empty();
-                            on_delta(Delta::Answer(&chunk.content));
-                        }
+                        ChatStreamEvent::Chunk(chunk) => on_delta(Delta::Answer(&chunk.content)),
                         // genai ends a stream broken off like a whole one, but for the reason.
                         ChatStreamEvent::End(mut end) => match end.captured_stop_reason.take() {
                             Some(reason) => return Ok((end, reason)),
                             None => break,
                         },
                         ChatStreamEvent::ReasoningChunk(chunk) => {
-                            heard |= !chunk.content.is_empty();
                             on_delta(Delta::Think(&chunk.content));
                         }
-                        ChatStreamEvent::ToolCallChunk(_) => heard = true,
-                        ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
-                            heard |= !chunk.content.is_empty();
-                        }
-                        ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => {}
+                        ChatStreamEvent::ToolCallChunk(_)
+                        | ChatStreamEvent::ThoughtSignatureChunk(_)
+                        | ChatStreamEvent::Start
+                        | ChatStreamEvent::Heartbeat => {}
                     }
                 }
                 Err(ProviderError::stream_ended_without_end(
@@ -277,56 +294,51 @@ impl Provider {
             }
             .await;
 
-            let served = frames.served();
-            match attempt_result {
-                Ok((end, reason)) => {
-                    let mut step = step_out_from_end(model, end, reason, served, billing, lasting);
-                    step.usage.searched = frames.searched.load(Ordering::Relaxed);
-                    step.reply_author = Some(ReplyAuthor {
-                        sendable: frames.sendable(),
-                        ..reader.label
-                    });
-                    Ok(step)
-                }
-                Err(error) => {
-                    credential.settle(model, &error);
-                    if heard {
-                        on_delta(Delta::Lost(Usage::unreported(billing.metered())));
-                    }
-                    Err(error)
-                }
+            let mut seen = std::mem::take(&mut *frames.seen());
+            // Of a failed response genai keeps only the message, if that.
+            if let Some(body) = seen.failed
+                && !matches!(attempt_result, Err(ProviderError::Cancelled))
+            {
+                let model_iden = ModelIden::new(adapter, model);
+                attempt_result = Err(failed(genai::Error::ChatResponse { model_iden, body }));
             }
+            let billed = attempt_result.is_ok() || seen.spoke.is_some();
+            let mut usage = billed.then(|| Usage::unreported(billing.metered()));
+            match &mut attempt_result {
+                Ok((end, _)) => {
+                    if let Some(raw) = &end.captured_usage
+                        && raw.prompt_tokens.is_some()
+                        && raw.completion_tokens.is_some()
+                    {
+                        let (searched, cost) = (seen.searched, seen.cost);
+                        usage = Some(usage_from(model, raw, billing, lasting, searched, cost));
+                    }
+                    let id = end.captured_response_id.take();
+                    seen.served.generation = id.or(seen.served.generation);
+                }
+                Err(error) => credential.settle(model, error),
+            }
+            if let Some(usage) = usage {
+                on_delta(Delta::Spent(usage, &seen.served));
+            }
+            attempt_result.map(|(end, stop_reason)| StepOut {
+                assistant_message: message_of(end),
+                stop_reason,
+                reply_author: Some(ReplyAuthor {
+                    sendable: seen.order.as_ref().and_then(Order::sendable),
+                    ..reader.label
+                }),
+            })
         }))
     }
 }
 
-fn step_out_from_end(
-    model: &str,
-    end: StreamEnd,
-    stop_reason: StopReason,
-    served: Served,
-    billing: Billing,
-    lasting: bool,
-) -> StepOut {
-    let usage = end.captured_usage.as_ref().map_or_else(
-        || Usage::unreported(billing.metered()),
-        |raw| usage_from(model, raw, billing, lasting),
-    );
+fn message_of(end: StreamEnd) -> ChatMessage {
     let content = end.captured_content.unwrap_or_default();
     let reasoning = end
         .captured_reasoning_content
         .filter(|_| !content.contains_reasoning_content());
-    let response_id = end.captured_response_id;
-    StepOut {
-        assistant_message: ChatMessage::assistant(content).with_reasoning_content(reasoning),
-        usage,
-        stop_reason,
-        served: Served {
-            generation: response_id.or(served.generation),
-            ..served
-        },
-        reply_author: None,
-    }
+    ChatMessage::assistant(content).with_reasoning_content(reasoning)
 }
 
 #[cfg(test)]
@@ -347,22 +359,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_first_id_and_provider_seen_are_kept() {
-        let ctx = FrameCtx {
+    fn ctx() -> FrameCtx {
+        FrameCtx {
             stream_id: 0,
             model_iden: ModelIden::new(AdapterKind::OpenAI, "m"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_ends_an_hour_after_the_last_word() {
+        let frames = Frames::of("m");
+        let began = Instant::now();
+        let say = async |after, data: &str| {
+            tokio::time::sleep(Duration::from_mins(after)).await;
+            frames.on_frame(&ctx(), frame(data));
         };
-        let frames = Frames::default();
+        tokio::join!(frames.silence(began), async {
+            say(50, r#"{"type":"content_block_delta"}"#).await;
+            say(50, r#"{"type":"ping"}"#).await;
+        });
+        assert_eq!(began.elapsed().as_secs(), 110 * 60);
+    }
+
+    #[test]
+    fn the_first_id_and_provider_seen_are_kept() {
+        let frames = Frames::of("m");
         for data in [
             r#"{"choices":[]}"#,
             r#"{"id":"gen-1","provider":"DeepInfra","choices":[]}"#,
             r#"{"id":"gen-2","provider":"Other"}"#,
             "[DONE]",
         ] {
-            frames.on_frame(&ctx, frame(data));
+            frames.on_frame(&ctx(), frame(data));
         }
-        let served = frames.served();
+        let served = frames.seen().served.clone();
         assert_eq!(served.generation.as_deref(), Some("gen-1"));
         assert_eq!(served.provider.as_deref(), Some("DeepInfra"));
     }
@@ -371,25 +401,42 @@ mod tests {
     #[test]
     fn a_failed_response_is_judged_by_its_own_error() {
         let engine = Pool::direct_for_test();
-        let mut account = Account::built_in("openai");
-        for (code, kind) in [
-            ("context_length_exceeded", "context too long"),
-            ("invalid_prompt", "api error"),
+        let failed = |code| {
+            let response = json!({"id": "r", "model": "m", "status": "failed", "output": [],
+                "error": {"code": code, "message": "it failed"}});
+            json!({"type": "response.failed", "response": response})
+        };
+        let blocked = json!({"promptFeedback": {"blockReason": "SAFETY"}});
+        for (service, model, data, kind, said) in [
+            (
+                "openai",
+                "m",
+                failed("context_length_exceeded"),
+                "context too long",
+                "",
+            ),
+            (
+                "openai",
+                "m",
+                failed("invalid_prompt"),
+                "api error",
+                "it failed",
+            ),
+            ("gemini", "gemini-3-pro", blocked, "api error", "SAFETY"),
         ] {
+            let mut account = Account::built_in(service);
             let peer = engine.block_on(Peer::start());
             account.service.endpoint = format!("{}/v1/", peer.url);
-            let response = serde_json::json!({
-                "id": "r", "model": "m", "status": "failed", "output": [],
-                "error": {"code": code, "message": "it failed"},
-            });
-            let frame = serde_json::json!({"type": "response.failed", "response": response});
             peer.say(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             );
-            peer.say(&format!("event: response.failed\ndata: {frame}\n\n"));
+            let event = data["type"].as_str();
+            let event = event.map_or_else(String::new, |name| format!("event: {name}\n"));
+            peer.say(&format!("{event}data: {data}\n\n"));
             peer.hang_up();
-            let failed = greet(&engine.keyed_for_test(&account, "key", "m"), &|| {});
+            let failed = greet(&engine.keyed_for_test(&account, "key", model), &|| {});
             assert_eq!(failed.kind(), kind, "{failed:?}");
+            assert!(failed.summary().contains(said), "{failed:?}");
         }
     }
 
@@ -481,20 +528,9 @@ mod tests {
         }
     }
 
-    fn step(end: StreamEnd, reason: StopReason) -> StepOut {
-        step_out_from_end(
-            "m",
-            end,
-            reason,
-            Served::default(),
-            Billing::FlatRate,
-            false,
-        )
-    }
-
     /// The aggregate counts only where the parts carry no reasoning.
     #[test]
-    fn a_step_keeps_structured_reasoning_and_else_the_aggregate() {
+    fn a_message_keeps_structured_reasoning_and_else_the_aggregate() {
         let parts = |reasoning: &[&str]| {
             let thought = |text: &&str| ContentPart::ReasoningContent((*text).into());
             let thoughts = reasoning.iter().map(thought);
@@ -507,15 +543,12 @@ mod tests {
             (&[], None, &[]),
             (&["same", "same"], Some("other"), &["same", "same"]),
         ] {
-            let out = step(
-                StreamEnd {
-                    captured_content: Some(parts(structured)),
-                    captured_reasoning_content: aggregate.map(str::to_owned),
-                    ..Default::default()
-                },
-                StopReason::Completed("stop".into()),
-            );
-            let content = &out.assistant_message.content;
+            let content = message_of(StreamEnd {
+                captured_content: Some(parts(structured)),
+                captured_reasoning_content: aggregate.map(str::to_owned),
+                ..Default::default()
+            })
+            .content;
             let reasoning: Vec<_> = (content.iter())
                 .filter_map(|part| match part {
                     ContentPart::ReasoningContent(text) => Some(text.as_str()),

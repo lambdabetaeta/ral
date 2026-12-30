@@ -158,7 +158,7 @@ fn router_body(selected: &ModelSelection, mark: Option<&CacheControl>) -> serde_
 }
 
 /// Assemble the per-request `ChatOptions`. The four `capture_*` flags are on
-/// regardless of `tuning`: `step_out_from_end` in `stream.rs` reads usage,
+/// regardless of `tuning`: `Provider::complete` reads usage,
 /// content, tool calls, and reasoning back off every `StreamEnd`. The stream's
 /// liveness bounds are set on every request.
 pub(super) fn complete_options(

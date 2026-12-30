@@ -41,6 +41,9 @@ fn field(label: impl Into<String>, value: impl Into<String>) -> Field {
 fn remedy(e: &ProviderError) -> Option<Remedy> {
     match e {
         ProviderError::Overflow { .. } => Some(Remedy::Reroute),
+        ProviderError::Truncated { stop_reason } if provider::context_is_full(stop_reason) => {
+            Some(Remedy::Reroute)
+        }
         ProviderError::Truncated { .. } => Some(Remedy::RaiseMaxTokens),
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
         ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),

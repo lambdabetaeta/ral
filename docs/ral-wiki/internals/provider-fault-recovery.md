@@ -22,7 +22,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 - `WebModelCall` and `WebAdapterCall` descend into the webc error: a failed status is a `Response` with its headers; a reqwest error goes to the reqwest rule; a 2xx whose body is not the JSON genai required is `Terminal`.
 - `WebStream` boxes its cause. A boxed `genai::Error` recurses into `Fault::of`, genai's `StreamTimeout` is `Transport`, a reqwest error goes to the reqwest rule, and anything else is `Terminal`.
 - `ChatResponse` (a mid-stream error frame) is a `Response` whose body is kept whole. Its status is what `body_status` reads off the body's error object, nested or flat: a `code` that is a valid HTTP status (100 to 999), or the status that `documented_status`, the one table of names, gives its `code` or else its `type`. A name in no table leaves the status absent.
-- A `response.failed` of OpenAI's Responses reaches genai as a bare sentence, so `Frames` keeps the error object off the raw frame, and it is judged as a `ChatResponse`.
+- What genai's events drop is read off the raw frames into one `Seen` for each attempt. A `response.failed` of OpenAI's Responses reaches genai as a bare sentence, so its error object is kept there and judged as a `ChatResponse`; so is a prompt that Gemini blocked, which genai passes over. Where one was seen the attempt is that failure, whatever genai made of it, unless it was cancelled.
 - The reqwest rule: `Transport` exactly for connect, timeout, request, body and decode errors; a builder or redirect fault is `Terminal`.
 - Every request-building, auth, mapping and stream-parse variant is named in the `Terminal` arm. So is `StreamResponseNotSse`, a 2xx whose body is no event stream (a web page, say), as a 2xx that is not JSON is; a stream that is merely empty is not one.
 
@@ -41,7 +41,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |
 
-Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut at the output limit, with its stop reason) and `Credential` (an account could not be prepared). Of these only a `Credential` whose refresh was never sent is retried.
+Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut at the output limit, or by a full context, with its stop reason: it is kept, for it is paid for) and `Credential` (an account could not be prepared). Of these only a `Credential` whose refresh was never sent is retried.
 
 - A status named in a body classifies a mid-stream frame exactly as an HTTP status does: `overloaded_error` (529) and `{"code":503}` are server errors, `rate_limit_exceeded` a refusal, `authentication_error` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
@@ -73,9 +73,9 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 ## Liveness follows response bytes
 
-Liveness is judged by response bytes, never by decoded model output, so a model may stay semantically silent as long as the transport proves life.
+Liveness is judged by response bytes, never by decoded model output, so a model may stay semantically silent while the transport proves life, for an hour at most.
 
-- genai owns the clock: `STREAM_HEADER_TIMEOUT` (3 min, connect to headers) and `STREAM_READ_TIMEOUT` (10 min, per raw body chunk, SSE comment lines included) are set on every request. exarch keeps no timer of its own in the stream loop, only the cancel arms; a heartbeat event proves nothing there.
+- genai owns the clock: `STREAM_HEADER_TIMEOUT` (3 min, connect to headers) and `STREAM_READ_TIMEOUT` (10 min, per raw body chunk, SSE comment lines included) are set on every request. exarch adds one of its own, `SILENCE`: a service that has sent nothing for an hour but signs of life (`ping`, `keepalive`) or errors is given up (`ProviderError::silent`), a `Transient`. Where nothing failed before it the request is made once more; after an earlier failure `PATIENCE` is over, and the run ends. The longest silent thinking seen is 100 seconds.
 - Dead peers are evicted by HTTP/2 PING and TCP keepalives in about 45 s, so the read bound only judges a live server gone quiet.
 - reqwest's `READ_TIMEOUT` backstops every client that shares it, held 30 s above the stream read bound so genai's named timeout wins and classifies as `Transport`.
 
@@ -86,7 +86,8 @@ Liveness is judged by response bytes, never by decoded model output, so a model 
 - The text shown so far is dropped at `Delta::Retry`, and the next attempt begins anew.
 - An answer that fails for good leaves no trace of its prose.
 - An answer has ended only when the service gives a reason for its end, so `StepOut::stop_reason` always is one. A stream that ends otherwise, with an end frame or without, is `Transient`; genai ends some of these like whole ones.
-- Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
+- **What an attempt used is said in one place, as it ends: stated, unknown or nothing** (`Delta::Spent`). A whole answer states it, or counts as one `Usage::unreported` where the count of the prompt or of the answer is missing. One that failed or was stopped counts so once a frame came that is no error and no sign of life, for from there it may be billed. It is committed before any `Forensic::Retried` record.
+- A request whose end is not in the log, for the agent was dismissed as it thought, a disk is full or exarch was killed, is counted by the log: `Ledger` knows the agents whose last `TurnStarted` has had no end, and counts one unreported attempt as such an agent is closed or resumed. `Ledger::spent` counts those that still ask too, for a total that is read at the end; a window's running total does not (`Ledger::usage`).
 
 ## A deferred refusal
 

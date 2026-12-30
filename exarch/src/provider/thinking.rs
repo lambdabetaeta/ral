@@ -4,8 +4,9 @@
 //! It signs each over all that came before, the system prompt and the tools
 //! included, and refuses the request that sends one behind anything else
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
-//! A thought may be left out, but only with all before it or all after it. No
-//! other maker documents such a check, and two demand thoughts back: `DeepSeek`
+//! A thought may be left out, but only with all before it or all after it, or
+//! from between two that are sent, if it was not there when the later one was
+//! signed. No other maker documents such a check, and two demand thoughts back: `DeepSeek`
 //! the reasoning of every turn, where a request has tools, and Gemini from 3 on
 //! the signature of each step's first call since the last prompt, for which genai
 //! puts Google's placeholder where there is none.
@@ -25,8 +26,7 @@ use super::identity::is_claude;
 use super::{ModelProtocol, Provider, ReplyAuthor, Toolset};
 use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// Who reads a request, and so writes its reply under `label`.
@@ -242,54 +242,26 @@ pub(super) struct Order {
     interleaved: bool,
 }
 
-/// Block boundaries in Anthropic frames or gateway `reasoning_details` chunks.
-#[derive(Deserialize)]
-struct Frame {
-    content_block: Option<ContentBlock>,
-    #[serde(default)]
-    choices: Vec<ChunkChoice>,
-}
-
-#[derive(Deserialize)]
-struct ContentBlock {
-    r#type: String,
-    signature: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ChunkChoice {
-    delta: Option<ChunkDelta>,
-}
-
-#[derive(Deserialize)]
-struct ChunkDelta {
-    content: Option<String>,
-    tool_calls: Option<Vec<IgnoredAny>>,
-    reasoning_details: Option<Vec<ContentBlock>>,
+fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
 }
 
 impl Order {
-    pub(super) fn frame(&mut self, data: &str) {
-        let Ok(frame) = serde_json::from_str::<Frame>(data) else {
-            return;
-        };
-        if let Some(block) = frame.content_block {
-            self.block(block.r#type.ends_with("thinking"));
+    /// Take the block boundaries of an Anthropic frame or of a gateway's
+    /// `reasoning_details` chunk.
+    pub(super) fn frame(&mut self, frame: &Value) {
+        if let Some(kind) = frame["content_block"]["type"].as_str() {
+            self.block(kind.ends_with("thinking"));
         }
-        for piece in frame.choices.into_iter().filter_map(|choice| choice.delta) {
-            for detail in piece.reasoning_details.into_iter().flatten() {
+        let some = |text: &Value| text.as_str().is_some_and(|text| !text.is_empty());
+        for delta in items(&frame["choices"]).map(|choice| &choice["delta"]) {
+            for detail in items(&delta["reasoning_details"]) {
                 // A thought comes in pieces, and its signature ends it.
-                if detail
-                    .signature
-                    .is_some_and(|signature| !signature.is_empty())
-                    || detail.r#type == "reasoning.encrypted"
-                {
+                if some(&detail["signature"]) || detail["type"] == "reasoning.encrypted" {
                     self.block(true);
                 }
             }
-            if piece.content.is_some_and(|text| !text.is_empty())
-                || piece.tool_calls.is_some_and(|calls| !calls.is_empty())
-            {
+            if some(&delta["content"]) || items(&delta["tool_calls"]).next().is_some() {
                 self.block(false);
             }
         }
@@ -370,7 +342,7 @@ mod tests {
         ] {
             let mut order = Order::default();
             for frame in &frames {
-                order.frame(&frame.to_string());
+                order.frame(frame);
             }
             assert_eq!(order.sendable(), sendable, "{frames:?}");
         }

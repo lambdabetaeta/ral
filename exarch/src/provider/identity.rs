@@ -342,6 +342,8 @@ pub enum Prices {
     Catalog,
     /// `DeepSeek`'s table and clock, and the catalog for what it leaves out.
     DeepSeek,
+    /// The service states each turn's cost with its usage.
+    Stated,
     /// Nowhere we know of: an address the user declared.
     Unknown,
 }
@@ -612,7 +614,7 @@ pub fn built_in_services() -> Vec<Service> {
                 "https://openrouter.ai/api/v1/",
                 ModelProtocol::Fixed(AdapterKind::OpenAI),
                 "OPENROUTER_API_KEY",
-                Billing::Metered(Prices::Catalog),
+                Billing::Metered(Prices::Stated),
                 Meter::OpenRouterBudget,
                 HostedSearch::None,
             )
