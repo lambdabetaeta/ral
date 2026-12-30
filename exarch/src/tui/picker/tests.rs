@@ -158,19 +158,19 @@ fn via_is_inactive_off_its_model_and_returns_on_it() {
 #[test]
 fn a_picker_asks_for_the_accounts_and_for_the_endpoints_of_the_highlighted_model_once() {
     let mut p = openrouter_picker();
-    assert_eq!(p.question(), Some(AccountQuestion::Models));
-    let asked = Some(AccountQuestion::Upstreams {
+    assert_eq!(p.question(), Some(Question::Models));
+    let asked = Some(Question::Upstreams {
         account: "openrouter".into(),
         model: "vendor-a/model-a".into(),
     });
     assert_eq!(p.question(), asked);
     assert_eq!(p.question(), None);
     p.ask_anew();
-    assert_eq!(p.question(), Some(AccountQuestion::Models));
+    assert_eq!(p.question(), Some(Question::Models));
     assert_eq!(p.question(), asked);
     p.set_endpoints("vendor-a/model-a", EndpointsState::Loaded(Vec::new()));
     p.ask_anew();
-    assert_eq!(p.question(), Some(AccountQuestion::Models));
+    assert_eq!(p.question(), Some(Question::Models));
     assert_eq!(p.question(), None);
 }
 

@@ -15,7 +15,7 @@ use crate::record::{
     Forensic, JobId, Line, LocalControl, LocalRow, LocalTranscript, Resumed, SideRow, Survivors,
     Token, ViewEvent, commit_line, sample_lines,
 };
-use crate::window::{AccountAnswer, AccountModels, AccountQuestion};
+use crate::window::{AccountModels, Answer, Question};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -55,13 +55,13 @@ kinds! {
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
-    question: AccountQuestion { Models, Upstreams, Limits }
+    question: Question { Models, Upstreams, Limits, Board }
     asking: UserAction { Post, Command, Recall, Stop, Answer }
     command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder, Model }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
-    answer: AccountAnswer { Models, Upstreams, Limits }
+    answer: Answer { Models, Upstreams, Limits, Card }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -189,12 +189,13 @@ fn to_run() -> Vec<ToRun> {
         ToRun::Quit {},
     ]);
     let questions = [
-        AccountQuestion::Models,
-        AccountQuestion::Upstreams {
+        Question::Models,
+        Question::Upstreams {
             account: "openrouter".into(),
             model: "m".into(),
         },
-        AccountQuestion::Limits,
+        Question::Limits,
+        Question::Board("17".into()),
     ];
     all_sampled(&questions, |asked| ("question", question(asked)));
     to_run.extend(questions.map(|question| ToRun::Ask {
@@ -230,7 +231,7 @@ fn to_window() -> Vec<ToWindow> {
         context_length: Some(1),
         quantization: Some("fp8".into()),
     };
-    let upstreams = |found| AccountAnswer::Upstreams {
+    let upstreams = |found| Answer::Upstreams {
         model: "m".into(),
         found,
     };
@@ -253,13 +254,14 @@ fn to_window() -> Vec<ToWindow> {
         },
     ];
     let answers = [
-        AccountAnswer::Models(models.into()),
+        Answer::Models(models.into()),
         upstreams(Ok(vec![endpoint])),
         upstreams(Err("why".into())),
-        AccountAnswer::Limits(vec![
+        Answer::Limits(vec![
             ("openrouter".into(), Ok(allowances.into())),
             ("codex".into(), Err("why".into())),
         ]),
+        Answer::Card(Card(vec![Mark::heading("board")])),
     ];
     all_sampled(&answers, |said| ("answer", answer(said)));
     let mut to_window = vec![

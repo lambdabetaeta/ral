@@ -6,6 +6,7 @@ pub(crate) use crate::bus::{Emitter, LiveStates, commits};
 pub(crate) use crate::bus::{LiveUpdate, SentStates, TextUpdate};
 pub use crate::bus::{LogCursors, Vitals};
 
+use crate::board::Board;
 use crate::bus::{Live, Run, Visit};
 use crate::provider::{ModelSelection, Usage};
 use crate::record::{AgentId, Token, Unavailable};
@@ -73,6 +74,10 @@ impl AgentDirectory {
     /// What a frontend waits on.
     pub(crate) fn live(&self) -> &Live {
         self.run.live()
+    }
+
+    pub(crate) fn board(&self) -> &Board {
+        self.run.board()
     }
 
     /// How far the run log is written and certified.

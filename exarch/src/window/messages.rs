@@ -2,7 +2,7 @@
 //! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
 //! kind other than `sum`.
 
-use super::accounts::{AccountAnswer, AccountQuestion};
+use super::accounts::{Answer, Question};
 use crate::agent_directory::{LiveUpdate, UserAction};
 use crate::card::Card;
 use crate::record::{AgentId, AgentState, Cursor, Resumed, Token};
@@ -33,7 +33,7 @@ pub(crate) enum ToRun {
     },
     Ask {
         number: u64,
-        question: AccountQuestion,
+        question: Question,
     },
     /// End the run.
     Quit {},
@@ -91,7 +91,7 @@ pub(crate) enum ToWindow {
     /// To this window's [`ToRun::Ask`] of that number, in one or more parts.
     Answer {
         number: u64,
-        answer: AccountAnswer,
+        answer: Answer,
     },
     Trouble(String),
     /// The link lives, though there is nothing to tell.

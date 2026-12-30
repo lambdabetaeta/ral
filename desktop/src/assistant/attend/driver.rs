@@ -11,7 +11,7 @@ use crate::page::messages::{
 use crate::page::page_view::{PageView, ROOT};
 use exarch::provider::PickByName;
 use exarch::record::{Commit, Control, Forensic, Record, Transcript, UserMessage};
-use exarch::window::{AccountAnswer, AccountQuestion, AgentCommand, Opening, Window, WindowEvent};
+use exarch::window::{AgentCommand, Answer, Opening, Question, Window, WindowEvent};
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
@@ -353,7 +353,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             ConversationUpdate::Folders { folders },
         ];
         if self.elsewhere() {
-            live.window.ask(0, AccountQuestion::Models);
+            live.window.ask(0, Question::Models);
         }
         live.window.sync(line);
         self.due = Some((
@@ -511,13 +511,13 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             WindowEvent::Link => {
                 let away = live.window.lost_link().map(str::to_owned);
                 // Without a link it asks nothing.
-                live.window.ask(0, AccountQuestion::Models);
+                live.window.ask(0, Question::Models);
                 if away.is_some() {
                     self.take_back();
                 }
                 self.say(ConversationUpdate::Link { away });
             }
-            WindowEvent::Answer(_, AccountAnswer::Models(accounts)) => {
+            WindowEvent::Answer(_, Answer::Models(accounts)) => {
                 self.say(ConversationUpdate::Models {
                     menu: menu::menu_of(accounts),
                 });

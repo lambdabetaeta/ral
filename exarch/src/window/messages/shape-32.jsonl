@@ -73,6 +73,7 @@
 {"ask":{"number":1,"question":"models"}}
 {"ask":{"number":1,"question":{"upstreams":{"account":"openrouter","model":"m"}}}}
 {"ask":{"number":1,"question":"limits"}}
+{"ask":{"number":1,"question":{"board":"17"}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"post":{"text":"hi","pictures":[{"format":"png","width":32,"height":32,"data":"AA=="}]}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":{"new":{"name":null}}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":{"branch":{"name":"side"}}}}}
@@ -100,3 +101,4 @@
 {"answer":{"number":1,"answer":{"upstreams":{"model":"m","found":{"Ok":[{"provider_name":"Up","tag":"up/fp8","context_length":1,"quantization":"fp8"}]}}}}}
 {"answer":{"number":1,"answer":{"upstreams":{"model":"m","found":{"Err":"why"}}}}}
 {"answer":{"number":1,"answer":{"limits":[["openrouter",{"Ok":[{"scope":{"window":{"secs":18000,"nanos":0}},"used":{"fraction":0.5},"resets_at":"1970-01-01T00:00:00Z"},{"scope":{"budget":{"kind":"Other","reset":"daily"}},"used":{"spent":{"cents":1,"cap":2}},"resets_at":null}]}],["codex",{"Err":"why"}]]}}}
+{"answer":{"number":1,"answer":{"card":[{"text":{"spans":[{"role":"strong","text":"board"}]}}]}}}

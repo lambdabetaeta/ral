@@ -42,6 +42,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/login`: Sign in to a plan: ChatGPT, Codex or Grok.
 - `/providers`: Manage providers: API keys, custom endpoints, plan sign-ins.
 - `/limits`: Show what is left of each subscription's ration.
+- `/board [#theme|id] [before id]`: Read the agents' message board, private posts too.
 - `/new [name]`: Start another agent, which knows nothing; Tab reaches it.
 - `/branch [name]`: Start another agent with this one's conversation and a fresh shell.
 - `/close`: End this agent and its helpers for good: --resume will not reopen them.
@@ -55,7 +56,7 @@ This is the terminal window. The desktop app has buttons instead.
 
 - Before a model is chosen, only `/help`, `/legend`, `/model`, `/login`, `/providers`, `/limits`, `/resume` and `/quit` work. A message sent then comes back into the prompt box once a model is chosen.
 - A message that begins with an unknown `/word` is refused. One that begins with a path, such as `/tmp/notes.txt`, is sent.
-- Several windows may be open on one exarchate (one exarch process with its agents). `/model` and `/limits` work in each; `/login` and `/providers` only on the computer where it runs, `/resume` in none that `exarch attach` opened.
+- Several windows may be open on one exarchate (one exarch process with its agents). `/model`, `/limits` and `/board` work in each; `/login` and `/providers` only on the computer where it runs, `/resume` in none that `exarch attach` opened.
 - A command that takes no argument, followed by words, is not a command: `/copy the file` is sent to the agent as a message.
 
 ## Pictures

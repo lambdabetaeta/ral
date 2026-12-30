@@ -10,7 +10,7 @@ use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
 use crate::tui::app::{Handoff, Overlay};
 use crate::tui::matrix::Matrix;
 use crate::window::messages::RunInfo;
-use crate::window::{AccountAnswer, WindowEvent};
+use crate::window::{Answer, WindowEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
@@ -117,9 +117,9 @@ fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
         Some(Overlay::Picker(picker, _)) => picker.is_loading(),
         _ => panic!("the picker is open"),
     };
-    app.answered(first, AccountAnswer::Models(Vec::new()));
+    app.answered(first, Answer::Models(Vec::new()));
     assert!(loads(&app));
-    app.answered(app.overlay_gen, AccountAnswer::Models(Vec::new()));
+    app.answered(app.overlay_gen, Answer::Models(Vec::new()));
     assert!(!loads(&app));
     app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
     for _ in 0..2 {
@@ -127,7 +127,7 @@ fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
     }
     let main = AgentId::new(0);
     for (tab, waiting, cards) in [(7, 2, 0), (0, 1, 1), (0, 0, 2)] {
-        app.answered(tab, AccountAnswer::Limits(Vec::new()));
+        app.answered(tab, Answer::Limits(Vec::new()));
         assert_eq!(app.awaiting_limits.len(), waiting);
         let shown = text(&mut app, main).matches("no accounts to check").count();
         assert_eq!(shown, cards);

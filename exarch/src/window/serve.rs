@@ -2,7 +2,8 @@
 //! It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
-use super::accounts::{AccountQuestion, answer};
+use super::accounts::{Answer, Question, answer};
+use super::board;
 use super::messages::{
     Greeting, NumberedAction, Past, RunInfo, SHAPE, Session, ToRun, ToWindow, measured, send,
     shape_of,
@@ -345,7 +346,7 @@ impl Hub {
                     });
                     if agrees {
                         // A provider may have come or gone.
-                        self.read_accounts(None);
+                        self.answer_aside(None);
                     }
                     line
                 }
@@ -354,14 +355,14 @@ impl Hub {
                     if let (Some(gone), Some(stores)) = (gone, self.provider_source.stores()) {
                         stores.store.lock_ignore_poison().suspend(&gone);
                     }
-                    self.read_accounts(None);
+                    self.answer_aside(None);
                     None
                 }
                 ToRun::Ask {
                     number: asked,
                     question,
                 } => {
-                    self.read_accounts(Some((number, asked, question)));
+                    self.answer_aside(Some((number, asked, question)));
                     None
                 }
                 ToRun::Quit {} => {
@@ -384,15 +385,24 @@ impl Hub {
         });
     }
 
-    /// Read the stores anew, or answer what a window `asked` under a number. The stores and the
-    /// services may hang, so that is done on a thread that nobody joins, and which holds neither
-    /// the hub nor so the run's folder.
-    fn read_accounts(self: &Arc<Self>, asked: Option<(u64, u64, AccountQuestion)>) {
-        let Some(stores) = self.provider_source.stores().cloned() else {
-            return;
-        };
+    /// Read the stores anew, or answer what a window `asked` under a number. The stores, the
+    /// services and the board may hang, so that is done on a thread that nobody joins, and which
+    /// holds the hub, and so the run's folder, only to say something or to read the board.
+    fn answer_aside(self: &Arc<Self>, asked: Option<(u64, u64, Question)>) {
+        let stores = self.provider_source.stores().cloned();
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
         let reading = thread::Builder::new().spawn(move || {
+            if let Some((window, number, Question::Board(words))) = &asked {
+                if let Some(hub) = hub.upgrade() {
+                    let answer = Answer::Card(board::readout(hub.directory.board(), words));
+                    let number = *number;
+                    hub.reply(*window, ToWindow::Answer { number, answer });
+                }
+                return;
+            }
+            let Some(stores) = stores else {
+                return;
+            };
             let reread = |store: &_| {
                 let unread = reread(store);
                 if let Some(hub) = hub.upgrade() {
@@ -411,7 +421,7 @@ impl Hub {
             });
         });
         if let Err(why) = reading {
-            let trouble = format!("the accounts could not be read anew: {why}");
+            let trouble = format!("what a window asked could not be done: {why}");
             self.directory.live().trouble(trouble);
         }
     }

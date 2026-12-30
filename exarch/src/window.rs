@@ -2,10 +2,11 @@
 //! stream of bytes. It asks the run for nothing but its accounts.
 
 pub(crate) mod accounts;
-pub use accounts::{AccountAnswer, AccountModels, AccountQuestion};
+pub use accounts::{AccountModels, Answer, Question};
 pub(crate) mod attach;
 pub use attach::{LiveRun, dissolve, elsewhere, places, reach, reopen};
 mod away;
+mod board;
 use away::{Away, Redial};
 mod replica;
 use replica::Replica;
@@ -162,7 +163,7 @@ pub enum WindowEvent {
     Certified,
     Trouble(String),
     /// A part of what answers the question of that number.
-    Answer(u64, AccountAnswer),
+    Answer(u64, Answer),
     /// There is no link any more, or there is again, as [`Window::lost_link`] says.
     Link,
     Ended,
@@ -616,7 +617,7 @@ impl Window {
 
     /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link had
     /// not brought never come.
-    pub fn ask(&mut self, number: u64, question: AccountQuestion) {
+    pub fn ask(&mut self, number: u64, question: Question) {
         if self.away.is_none() {
             let _ = self.actions.send(&ToRun::Ask { number, question });
         }

@@ -21,7 +21,7 @@ use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::record::UserMessage;
 use crate::window::accounts::answer;
-use crate::window::{AccountQuestion, AgentCommand};
+use crate::window::{AgentCommand, Question};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
 
@@ -143,6 +143,13 @@ const COMMANDS: &[Spec] = &[
         command: |_| Command::Limits,
     },
     Spec {
+        name: "/board",
+        aliases: &[],
+        arg: Arg::Optional("[#theme|id] [before id]"),
+        help: "Read the agents' message board, private posts too.",
+        command: |a| Command::Board(a.into()),
+    },
+    Spec {
         name: "/new",
         aliases: &[],
         arg: Arg::Optional("[name]"),
@@ -224,6 +231,7 @@ pub(super) enum Command {
     Export(String),
     Model,
     Limits,
+    Board(String),
     Login,
     Providers,
     /// Sent to the focused agent as it is.
@@ -444,7 +452,7 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
 
 /// Ask the exarchate about its accounts, or, before there is one, this computer's own; for the
 /// `number`, see [`App::answered`].
-pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: AccountQuestion) {
+pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: Question) {
     if app.window.started() {
         return app.window.ask(number, question);
     }
@@ -602,14 +610,20 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
-        Command::Model | Command::Limits if app.window.lost_link().is_some() => {
+        Command::Model | Command::Limits | Command::Board(_)
+            if app.window.lost_link().is_some() =>
+        {
             app.push_error(app.tabs.focused(), "not asked: there is no link");
         }
         Command::Model => pick_model(app, ctx),
         Command::Limits => {
             let tab = app.tabs.focused();
             app.awaiting_limits.push(tab);
-            ask(app, ctx, tab.get(), AccountQuestion::Limits);
+            ask(app, ctx, tab.get(), Question::Limits);
+        }
+        Command::Board(asked) => {
+            let tab = app.tabs.focused().get();
+            app.window.ask(tab, Question::Board(asked));
         }
         Command::Login => change_accounts(app, ctx, |app, _, _| login::login(app)),
         Command::Providers => change_accounts(app, ctx, providers::providers),

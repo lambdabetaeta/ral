@@ -25,7 +25,7 @@ use crate::app::EXARCH;
 use crate::launcher::Launcher;
 use crate::provider::{PickByName, ProviderSource};
 use crate::record::{AgentId, Commit, Event, Picture, Resumed, UserMessage};
-use crate::window::{AccountAnswer, AgentCommand, Dial, Window, WindowEvent};
+use crate::window::{AgentCommand, Answer, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use image::RgbaImage;
 use ral_core::own::OwnError;
@@ -544,14 +544,14 @@ impl App {
     }
 
     /// Show an answer. The `number` of what a picker asked is its [`Self::overlay_gen`], so that a
-    /// later one hears nothing of it; that of a `/limits` is its tab's.
-    pub(super) fn answered(&mut self, number: u64, answer: AccountAnswer) {
+    /// later one hears nothing of it; that of a `/limits` or `/board` is its tab's.
+    pub(super) fn answered(&mut self, number: u64, answer: Answer) {
         let picker = match &mut self.overlay {
             Some(Overlay::Picker(picker, _)) if number == self.overlay_gen => Some(picker),
             _ => None,
         };
         match (answer, picker) {
-            (AccountAnswer::Limits(readings), _) => {
+            (Answer::Limits(readings), _) => {
                 let tab = AgentId::new(number);
                 if let Some(at) = self.awaiting_limits.iter().position(|&asked| asked == tab) {
                     let _ = self.awaiting_limits.swap_remove(at);
@@ -560,8 +560,11 @@ impl App {
                     self.push_chrome(tab, Chrome::Framed(commands::limits_card(&readings)));
                 }
             }
-            (AccountAnswer::Models(accounts), Some(picker)) => picker.set_accounts(accounts),
-            (AccountAnswer::Upstreams { model, found }, Some(picker)) => {
+            (Answer::Card(card), _) if !self.tabs.lingering(AgentId::new(number)) => {
+                self.push_chrome(AgentId::new(number), Chrome::Framed(card));
+            }
+            (Answer::Models(accounts), Some(picker)) => picker.set_accounts(accounts),
+            (Answer::Upstreams { model, found }, Some(picker)) => {
                 picker.set_endpoints(&model, found.into());
             }
             _ => {}

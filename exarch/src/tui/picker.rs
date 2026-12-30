@@ -17,7 +17,7 @@ use crate::provider::listing::{EndpointsState, ModelsState};
 use crate::provider::models::ProviderEndpoint;
 use crate::provider::pricing::{ModelCaps, Param};
 use crate::provider::{EFFORT_LADDER, PickByName, Tuning, UpstreamList, effort_label};
-use crate::window::{AccountModels, AccountQuestion};
+use crate::window::{AccountModels, Question};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -230,16 +230,16 @@ impl Picker {
     }
 
     /// What it lacks: the accounts, and who serves the highlighted model. Each is said once.
-    pub fn question(&mut self) -> Option<AccountQuestion> {
+    pub fn question(&mut self) -> Option<Question> {
         if !std::mem::replace(&mut self.asked, true) {
-            return Some(AccountQuestion::Models);
+            return Some(Question::Models);
         }
         let (account, model) = self.highlighted_routed()?.clone();
         if self.endpoints.contains_key(&model) {
             return None;
         }
         self.set_endpoints(&model, EndpointsState::Loading);
-        Some(AccountQuestion::Upstreams { account, model })
+        Some(Question::Upstreams { account, model })
     }
 
     /// The link is back, and what was asked before is not answered any more.
