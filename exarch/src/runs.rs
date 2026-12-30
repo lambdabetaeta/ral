@@ -148,7 +148,9 @@ pub fn remove(run: &str) -> Result<(), String> {
     let gone = || {
         let lock = app::RunLock::by(&found.run, app::RunLock::deadline())?;
         let swept = app::sweep_dead(found.app)?;
-        // First, since without it the folder is no exarchate's.
+        // What it was given goes first (up to 1 GB): while any of it is left, it is still listed.
+        found.run.remove(app::FILES)?;
+        // Then this, since without it the folder is no exarchate's.
         found.run.remove(record::RECORD)?;
         // Windows removes no file or folder that is held.
         drop((lock, found.run));

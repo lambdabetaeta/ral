@@ -685,6 +685,15 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             assert!(ended.path().join(app::RECORD).exists());
             let folder = ended.path().to_path_buf();
             // Windows removes no folder that is held.
+            #[cfg(windows)]
+            {
+                let given = ended.make_dir(app::FILES).unwrap();
+                drop((held, ended));
+                super::remove(&run).unwrap_err();
+                assert!(folder.join(app::RECORD).exists());
+                drop(given);
+            }
+            #[cfg(unix)]
             drop((held, ended));
             super::remove(&run).unwrap();
             assert!(!folder.exists() && !killed.exists());
