@@ -30,8 +30,8 @@ pub(super) struct LiveAgent {
     pub(super) extras: BTreeMap<PostId, PostDetail>,
     /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
     pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
-    /// The helpers that scripts of its shell wait for, and how many do.
-    pub(super) awaited: BTreeMap<AgentId, usize>,
+    /// The helpers that scripts of its shell wait for, one entry a wait.
+    pub(super) awaited: Vec<AgentId>,
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
     pub(super) who: Arc<AgentIdentity>,
@@ -64,7 +64,7 @@ impl LiveAgent {
             offered_posts: BTreeSet::new(),
             extras: BTreeMap::new(),
             surfaced: BTreeMap::new(),
-            awaited: BTreeMap::new(),
+            awaited: Vec::new(),
             joins: VecDeque::new(),
             who,
             attached: false,
@@ -91,7 +91,7 @@ impl LiveAgent {
 
     /// Whether a script has what this post tells: an agent that returns is told it too.
     pub(super) fn is_spared(&self, sender: &Sender) -> bool {
-        matches!(sender, Sender::Report { child } if self.awaited.contains_key(child))
+        matches!(sender, Sender::Report { child } if self.awaited.contains(child))
             && !self.who.returns()
     }
 

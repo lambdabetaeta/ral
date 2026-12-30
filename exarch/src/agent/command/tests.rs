@@ -261,7 +261,7 @@ fn is_pick(selected: &crate::provider::ModelSelection, pick: &PickByName) -> boo
 #[test]
 fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success() {
     let unscripted = "this scripted session has no script left to mint switched-model";
-    let stopped = "stopped before it had started (cancelled)";
+    let stopped = "stopped before this was done (cancelled)";
     for refused in [Some(unscripted), Some(stopped), None] {
         let scripted = refused != Some(unscripted);
         let mut session = minting(scripted.then(Script::new).into_iter().collect(), None);

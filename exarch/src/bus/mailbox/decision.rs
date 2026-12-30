@@ -66,7 +66,7 @@ impl Guard<'_> {
         let mail = self.log.control(id).expect("a live agent").mail();
         let (posts, rows): (Vec<_>, Vec<_>) = (mail.pending())
             .filter(|(at, post)| takes && post.sender == report && !live.offered_posts.contains(at))
-            .map(|(at, _)| (at, live.extras.get(&at).map(PostDetail::shown)))
+            .map(|(at, _)| (at, live.extras.get(&at).and_then(PostDetail::ended)))
             .unzip();
         if let Some(posts) = NonEmpty::collect(posts) {
             let taken = NonEmpty::one(LocalControl::Taken { posts });
@@ -269,6 +269,11 @@ impl Actor {
         Ok(Ok((AgentMailbox::of(address, name), born)))
     }
 
+    /// The newest of its helpers in this epoch that bears `name`, ended ones too.
+    pub(crate) fn helper(&self, name: &str) -> Result<Option<AgentId>, Unavailable> {
+        Ok(self.run().lock()?.log.helper_of(self.id(), name))
+    }
+
     /// Wait until `helper` owes this agent nothing or `within` is over: how it ended last, and at
     /// which line. Its notices that are still unread are taken with it.
     pub(crate) fn settled(
@@ -278,7 +283,7 @@ impl Actor {
     ) -> Result<Result<Option<Ended>, Cancellation>, Unavailable> {
         let id = self.id();
         let mut guard = self.run().lock()?;
-        *guard.live_agent_mut(id)?.awaited.entry(helper).or_default() += 1;
+        guard.live_agent_mut(id)?.awaited.push(helper);
         let over = loop {
             let mail = guard.log.control(helper).map(ControlState::mail);
             let owes = guard.open(helper) && mail.is_some_and(|mail| mail.owes(Some(id)));
@@ -290,8 +295,8 @@ impl Actor {
         };
         let ended = over.map_or_else(|over| Ok(Err(over)), |()| guard.hear(self, helper).map(Ok));
         if let Some(live) = guard.live_agents.get_mut(&id) {
-            *live.awaited.get_mut(&helper).expect("counted above") -= 1;
-            live.awaited.retain(|_, waiters| *waiters > 0);
+            let at = live.awaited.iter().position(|&one| one == helper);
+            let _ = live.awaited.swap_remove(at.expect("pushed above"));
         }
         drop(guard);
         ended
@@ -375,7 +380,7 @@ impl AgentMailbox {
         let mail = guard.view(&self.who)?.mail();
         let refused = match mail.life() {
             _ if !self.who.returns() => AgentFailure::NoReturnRecipient,
-            Life::Stopping(_) => AgentFailure::NotStarted(CancelCause::Interrupted),
+            Life::Stopping(_) => AgentFailure::OverFirst(CancelCause::Interrupted),
             _ if mail.answering() || parent.is_some() && !mail.owes(parent) => {
                 let status = Status::Replied(value);
                 return guard.write_pay(self, status, None, vec![row]).map(Ok);
@@ -410,7 +415,7 @@ impl AgentMailbox {
                 Some("Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into())
             } else {
                 let over = within.poll().err();
-                over.map(|over| format!("cannot clear: {}", AgentFailure::NotStarted(over.cause)))
+                over.map(|over| format!("cannot clear: {}", AgentFailure::OverFirst(over.cause)))
             };
             if let Some(text) = refused {
                 let taken = LocalControl::Taken {

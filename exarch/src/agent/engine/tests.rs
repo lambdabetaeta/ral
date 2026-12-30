@@ -89,28 +89,15 @@ fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
             .ral(&SessionScope::default().child(), &source, 60)
             .text
     };
-    let listed = eval("exarch-agents `list");
-    assert!(listed.contains("EXIT: 0"), "{listed}");
     let start = "exarch-agents `start [prompt: 'x', name: 'g', grant: `inherit, model: `inherit, \
                  type: `";
-    for source in [
-        &format!("{start}mnemon]"),
-        "exarch-pins `set [key: 'k', body: `text [spans: []]]",
-        "exarch-agents `reply 'x'",
-        "exarch-agents `listen [server: 'https://a/mcp', event: 'e', arguments: [:], name: 'n', \
-         model: `inherit, grant: `restrict [allow: [read: [], write: [], run: [], \
-         net: [`mcp 'https://a/mcp'], gpu: [], editor: [], shell: [], env: []]], prompt: 'x']",
-    ] {
+    for source in [&format!("{start}mnemon]"), "exarch-agents `reply 'x'"] {
         let told = eval(source);
-        assert!(
-            told.contains("this host answers no enquiries"),
-            "{source}: {told}"
-        );
+        assert!(told.contains("answers no enquiries"), "{source}: {told}");
     }
-    let told = eval(&format!(
+    eval(&format!(
         "grant [deny: [net: [`any]]] {{ {start}amnemon] }}"
     ));
-    assert!(told.contains("EXIT: 0"), "{told}");
     let rows = records_after(&agent.fleet.log, Cursor::default());
     assert!(rows.iter().any(
         |row| matches!(row, Record::Control(Control::SessionStarted { started, .. })

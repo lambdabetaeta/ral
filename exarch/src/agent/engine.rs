@@ -1,9 +1,9 @@
 //! An agent's ral engine, in-process or over a socket.
 
 use crate::agent::Reaper;
+use crate::agent::enquiry::Asker;
 use crate::agent::enquiry::{agents, decode};
 use crate::agent::fleet::Fleet;
-use crate::agent::spawn::Asker;
 use crate::bus::AgentAddress;
 use crate::enquiry::Request;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};

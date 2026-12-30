@@ -76,19 +76,14 @@ pub(crate) enum AgentFailure {
     #[error("the person was not asked: {0}")]
     Unproposed(String),
     /// The work that asked for it was over first.
-    #[error("stopped before it had started ({})", .0.message())]
-    NotStarted(CancelCause),
+    #[error("stopped before this was done ({})", .0.message())]
+    OverFirst(CancelCause),
     #[error("agent '{}' has no reply", .0.escape_debug())]
     ReplyAbsent(String),
     #[error("agent '{}' stopped without a reply", .0.escape_debug())]
     ReplyStopped(String),
     #[error("agent '{}' failed without a reply: {cause}", .name.escape_debug())]
     ReplyFailed { name: String, cause: Box<Cause> },
-    #[error("agent '{}' has ended and its state is unavailable: {cause}", .name.escape_debug())]
-    ReplyUnavailable {
-        name: String,
-        cause: RecordingFailure,
-    },
     #[error(
         "message to {name:?} was queued, but recording failed; it may already have been read: {cause}"
     )]
@@ -250,7 +245,6 @@ impl AgentFailure {
                 advice.extend(cause.advice());
                 advice
             }
-            Self::ReplyUnavailable { cause, .. } => cause.advice(),
             Self::ReplyStopped(_) => vec!["message it to continue".into()],
             Self::ReplyFailed { cause, .. } => cause.advice(),
             Self::NameMalformed(_)
@@ -263,7 +257,7 @@ impl AgentFailure {
             | Self::AtRest
             | Self::Listener
             | Self::Listens(_)
-            | Self::NotStarted(_)
+            | Self::OverFirst(_)
             | Self::Unproposed(_)
             | Self::NoModel(_)
             | Self::ReplyAbsent(_) => Vec::new(),

@@ -2,15 +2,15 @@
 
 use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent, unstarted};
 use super::engine::{Engine, failure};
+use super::enquiry::{Asker, agents::agent_failure, recording};
 use super::fleet::{ChildThread, Fleet, PreparedFleet};
 use super::listen::listen;
 use super::{Agent, Body, EngineState};
 use crate::bus::{
-    Actor, AgentAddress, AgentLog, FollowUp, NameReservation, OfferedItems, WORKER_PANIC_PREFIX,
-    panic_msg,
+    AgentAddress, AgentLog, FollowUp, NameReservation, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::enquiry::{Selection, Start};
-use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
+use crate::failure::{AgentFailure, EngineStep};
 use crate::mcp::Address;
 use crate::provider::Provider;
 use crate::record::context::Context;
@@ -19,7 +19,6 @@ use crate::record::{
 };
 use ral_core::authority::grant::value::Server;
 use ral_core::error::Error;
-use ral_core::fact::Reason;
 use ral_core::process::Scope;
 use ral_core::protocol::{Origin, RecordedGrants};
 use ral_core::shell::runtime::no_enquiry_handler;
@@ -216,14 +215,6 @@ impl From<Error> for BirthError {
     }
 }
 
-fn agent_failure(cause: AgentFailure) -> Error {
-    Error::new(Reason::host(&ExarchFailure::Agent(cause)))
-}
-
-fn unavailable(why: &Unavailable) -> Error {
-    Error::new(Reason::host(&ExarchFailure::Recording(why.failure())))
-}
-
 /// Boot a child of `parent`, or of the human, unless `within` stops a wait for its engine.
 fn prepare(
     fleet: &Fleet,
@@ -251,16 +242,6 @@ fn prepare(
     PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
 }
 
-/// Who asks for agents, and until when.
-#[derive(Clone, Copy)]
-pub(crate) struct Asker<'a> {
-    pub(crate) fleet: &'a Arc<Fleet>,
-    pub(crate) actor: &'a Actor,
-    /// The agent's own, which a worker has not.
-    pub(crate) turn: Option<&'a Body>,
-    pub(crate) within: &'a Scope,
-}
-
 /// The model chosen for another agent.
 fn chosen(by: Asker<'_>, model: &Selection) -> Result<Arc<Provider>, Error> {
     let policy = &by.fleet.launch.policy;
@@ -268,7 +249,7 @@ fn chosen(by: Asker<'_>, model: &Selection) -> Result<Arc<Provider>, Error> {
         (Selection::Inherit, Some(body)) => Ok(body.client.clone()),
         (Selection::Inherit, None) => {
             let own = by.actor.inspect(|view| view.selected().clone());
-            let own = own.map_err(|why| unavailable(&why))?;
+            let own = own.map_err(|why| recording(&why))?;
             let opened = policy.provider_source.reopen(&own);
             opened.map_err(|why| agent_failure(AgentFailure::NoModel(why)))
         }
@@ -287,7 +268,7 @@ pub(crate) fn admitted(
     }
     let provider = chosen(by, model)?;
     let name = (by.fleet.log.reserve(Some(name)))
-        .map_err(|why| unavailable(&why))?
+        .map_err(|why| recording(&why))?
         .map_err(agent_failure)?;
     Ok((name, provider))
 }
@@ -396,8 +377,8 @@ fn birth(
             rows,
             by.within,
         )
-        .map_err(|why| unavailable(&why))
-        .and_then(|born| born.map_err(|over| agent_failure(AgentFailure::NotStarted(over.cause))));
+        .map_err(|why| recording(&why))
+        .and_then(|born| born.map_err(|over| agent_failure(AgentFailure::OverFirst(over.cause))));
     let (mailbox, commit) = match born {
         Ok(born) => born,
         Err(why) => {

@@ -80,7 +80,7 @@ impl Dispatch<'_> {
         let filled = self.body.log.context().gistable(&gists, fill);
         let filled = filled.map_err(|cause| {
             let error = refused("exarch-context `gist", cause);
-            refuse(&mut self.body.log, act, Some(&turns), error)
+            refuse(self.owner, act, Some(&turns), error)
         })?;
         let subject = format!("{turns}, {}", self.body.log.context().when(all));
         let subject = Some(subject.as_str());

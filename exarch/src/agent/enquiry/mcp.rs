@@ -34,8 +34,8 @@ impl Dispatch<'_> {
             let request = server.prepare(&call.tool, &call.arguments)?;
             Ok((server, request))
         });
-        let (server, request) = prepared
-            .map_err(|why| refuse(&mut self.body.log, act, Some(&subject), told(why, &asked)))?;
+        let (server, request) =
+            prepared.map_err(|why| refuse(self.owner, act, Some(&subject), told(why, &asked)))?;
         self.stand(None, act, Some(&subject), String::new())?;
         sync_answer(&self.body.log)?;
         // Dismissed meanwhile, it sends nothing more.

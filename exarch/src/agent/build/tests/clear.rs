@@ -155,8 +155,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert!(anew.unwrap(), "its rest counts from the clear");
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
-    let log = &parent.fleet.log;
-    assert_eq!(log.helper_of(parent.id(), "helper").unwrap(), None);
+    assert_eq!(parent.mailbox.helper("helper").unwrap(), None);
     assert!(
         parent.fleet.log.name("helper").is_ok(),
         "the joined helper releases its name"

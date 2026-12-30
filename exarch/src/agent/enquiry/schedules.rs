@@ -10,7 +10,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::process::Scope;
 
-use super::{Dispatch, EnquiryAction, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, recording, refuse, sync_answer};
 
 impl Dispatch<'_> {
     /// `` `add `` — arm a self-wakeup through
@@ -31,7 +31,7 @@ impl Dispatch<'_> {
         let subject = Some(label.as_str());
         if label == RESUME_LABEL {
             let error = failure(ScheduleFailure::Reserved(label.clone()));
-            return Err(refuse(&mut self.body.log, act, subject, error));
+            return Err(refuse(self.owner, act, subject, error));
         }
         let row = Self::row(act, subject, Ok(trigger.describe()));
         let result = self.body.schedules.schedule(
@@ -49,7 +49,7 @@ impl Dispatch<'_> {
                 self.schedule_table()
             }
             Err(cause @ ScheduleFailure::Recording { .. }) => Err(failure(cause)),
-            Err(cause) => Err(refuse(&mut self.body.log, act, subject, failure(cause))),
+            Err(cause) => Err(refuse(self.owner, act, subject, failure(cause))),
         }
     }
 
@@ -76,12 +76,8 @@ impl Dispatch<'_> {
             })
             .map_err(|why| recording_failed(subject, None, &why))?;
         if reset {
-            return Err(refuse(
-                &mut self.body.log,
-                act,
-                subject,
-                failure(ScheduleFailure::Reserved(label.into())),
-            ));
+            let error = failure(ScheduleFailure::Reserved(label.into()));
+            return Err(refuse(self.owner, act, subject, error));
         }
         let row = Self::row(act, subject, Ok(String::new()));
         let removed = self
@@ -93,8 +89,9 @@ impl Dispatch<'_> {
             self.stood(act, subject, None);
             sync_answer(&self.body.log)?;
         } else {
-            let why = "no live schedule by that label".into();
-            Self::decline(&mut self.body.log, act, subject, why)?;
+            let why = Err("no live schedule by that label".into());
+            let row = Self::row(act, subject, why);
+            self.owner.side_row(row).map_err(|why| recording(&why))?;
         }
         self.schedule_table()
     }

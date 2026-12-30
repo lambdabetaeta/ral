@@ -1,7 +1,6 @@
-use crate::agent::Agent;
 use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{owes, take_task, trunk};
-use crate::record::{Cause, Forensic, Status};
+use crate::record::{Forensic, Status};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,26 +21,6 @@ fn joined_waits_on_drop_even_during_unwind() {
     }));
     assert!(result.is_err());
     assert!(completed.load(Ordering::Acquire));
-}
-
-#[test]
-fn helper_of_finds_the_newest_of_a_name_ended_or_not_and_none_from_before_a_clear() {
-    let parent = trunk(false);
-    let found = |parent: &Agent| {
-        let log = &parent.fleet.log;
-        log.helper_of(parent.id(), "helper").unwrap()
-    };
-    let old = parent.fresh_child_named("helper").unwrap();
-    old.mailbox.close(Cause::Ended, None).unwrap();
-    drop(old);
-    let new = parent.fresh_child_named("helper").unwrap();
-    assert_eq!(found(&parent), Some(new.id()));
-    new.mailbox.close(Cause::Ended, None).unwrap();
-    assert_eq!(found(&parent), Some(new.id()));
-    // A rebind begins an epoch as a clear does.
-    let mut parent = parent;
-    (parent.mailbox.rebound(String::new(), &mut parent.body.log)).unwrap();
-    assert_eq!(found(&parent), None);
 }
 
 /// A follow-up sent while a payment syncs waits for nothing: it lands on the

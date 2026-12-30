@@ -7,7 +7,7 @@ use super::run::{Guard, Run};
 use crate::failure::DecodeRefusal;
 use crate::record::{
     AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
-    Unavailable,
+    Unavailable, ViewEvent,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -63,6 +63,24 @@ pub(crate) enum PostDetail {
     },
     /// The worker completion a surface post announces.
     Done(DoneEvent),
+}
+
+impl PostDetail {
+    /// The row that tells of a helper's end.
+    pub(crate) fn ended(&self) -> Option<ViewEvent> {
+        match self {
+            Self::Done(_) => None,
+            Self::Ended {
+                name,
+                outcome,
+                elapsed,
+            } => Some(ViewEvent::SubagentDone {
+                name: name.to_string(),
+                outcome: outcome.as_ref().map(|_| ()),
+                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            }),
+        }
+    }
 }
 
 /// Who acts as an agent towards its helpers: its owner, or a worker of its shell of this generation.

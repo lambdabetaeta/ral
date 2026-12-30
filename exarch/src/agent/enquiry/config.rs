@@ -40,7 +40,7 @@ impl Dispatch<'_> {
         };
         let proposal = proposal.map_err(|why| {
             let why = failure(&ExarchFailure::Agent(AgentFailure::Unproposed(why)));
-            refuse(&mut self.body.log, act, Some(&subject), why)
+            refuse(self.owner, act, Some(&subject), why)
         })?;
         let row = Self::row(act, Some(&subject), Ok(proposal.rationale.clone()));
         let asked = LocalControl::Proposed(Some(Box::new(proposal)));

@@ -70,7 +70,7 @@ fn socket_engine_run_round_trips_and_surfaces_a_value() {
 /// A deferred worker batch is sent with no dispatch in flight: the
 /// worker waits for a file made only once its run has returned.
 #[test]
-fn socket_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
+fn a_settled_worker_delivers_to_the_installed_session_host() {
     let engine = socket_engine();
     let owner = Agent::for_test("system").unwrap();
     engine.install(owner.address(), owner.generation(), &owner.fleet);

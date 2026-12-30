@@ -1,6 +1,6 @@
 //! `exarch-look`: the agent's own view of a file.
 
-use super::{Dispatch, EnquiryAction, failure, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, failure, recording, refuse, sync_answer};
 use crate::enquiry::Look;
 use crate::failure::{ExarchFailure, PictureFailure};
 use crate::picture::Picture;
@@ -17,7 +17,8 @@ impl Dispatch<'_> {
         let bytes = match read {
             Ok(bytes) => bytes,
             Err(why) => {
-                Self::decline(&mut self.body.log, act, Some(&path), why)?;
+                let row = Self::row(act, Some(&path), Err(why));
+                self.owner.side_row(row).map_err(|why| recording(&why))?;
                 return Ok(FOValue::Unit);
             }
         };
@@ -31,7 +32,7 @@ impl Dispatch<'_> {
         };
         let picture = picture.map_err(|cause| {
             let error = failure(&ExarchFailure::Picture(cause)).with_context(&path);
-            refuse(&mut self.body.log, act, Some(&path), error)
+            refuse(self.owner, act, Some(&path), error)
         })?;
         let shape = picture.shape();
         let row = LocalTranscript::Looked {

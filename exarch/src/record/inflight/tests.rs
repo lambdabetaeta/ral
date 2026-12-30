@@ -344,18 +344,14 @@ fn refusals() -> String {
             F::AskedAgain => F::AtRest,
             F::AtRest => F::Listener,
             F::Listener => F::Listens(name()),
-            F::Listens(_) => F::NotStarted(CancelCause::Interrupted),
-            F::NotStarted(_) => F::ReplyAbsent(name()),
+            F::Listens(_) => F::OverFirst(CancelCause::Interrupted),
+            F::OverFirst(_) => F::ReplyAbsent(name()),
             F::ReplyAbsent(_) => F::ReplyStopped(name()),
             F::ReplyStopped(_) => F::ReplyFailed {
                 name: name(),
                 cause: Box::new(Cause::NoReply),
             },
-            F::ReplyFailed { .. } => F::ReplyUnavailable {
-                name: name(),
-                cause: lost(),
-            },
-            F::ReplyUnavailable { .. } => F::QueuedUnsynced {
+            F::ReplyFailed { .. } => F::QueuedUnsynced {
                 name: name(),
                 cause: lost(),
             },

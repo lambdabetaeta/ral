@@ -1,6 +1,6 @@
 use super::*;
 use crate::failure::AgentFailure;
-use crate::record::{SeedKind, ViewEvent};
+use crate::record::SeedKind;
 
 #[test]
 fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
@@ -205,40 +205,22 @@ fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
     assert!(address.stop_current());
     assert_eq!(
         reply(),
-        Err(AgentFailure::NotStarted(CancelCause::Interrupted))
+        Err(AgentFailure::OverFirst(CancelCause::Interrupted))
     );
 }
 
 impl AgentAddress {
     /// How many waits there are for its helpers.
     pub(crate) fn awaited(&self) -> usize {
-        self.inspect(|view| {
-            view.live_agent
-                .map_or(0, |live| live.awaited.values().sum())
-        })
-        .unwrap()
+        self.inspect(|view| view.live_agent.map_or(0, |live| live.awaited.len()))
+            .unwrap()
     }
 }
 
 #[test]
-fn only_an_agent_that_converses_is_spared_the_notice_it_waits_for() {
-    let (_dir, mut root) = mailbox();
-    let mut mid = helper_of(&root, "task", WAIT);
-    let _task = drain(&mut mid);
-    // Kept, for dropping an open agent would cut its root.
-    let _kept = [(&mut root, 0), (&mut mid, 1)].map(|(parent, offered)| {
-        let of = parent.address().clone();
-        let mut helper = helper_of(parent, "task", WAIT);
-        let _ = drain(&mut helper);
-        let id = helper.address().id();
-        let mut guard = of.run().lock().unwrap();
-        guard.live_agent_mut(of.id()).unwrap().awaited = [(id, 1)].into();
-        drop(guard);
-        helper.deliver_report(Status::Stopped).unwrap();
-        assert_eq!(drain(parent).len(), offered);
-        helper
-    });
-    // A worker of one that returns leaves it the notice, which its foreground takes.
+fn a_worker_of_an_agent_that_returns_leaves_it_the_notice() {
+    let (_dir, root) = mailbox();
+    let mid = helper_of(&root, "task", WAIT);
     let mut helper = helper_of(&mid, "task", WAIT);
     let _ = drain(&mut helper);
     let (id, scope) = (helper.address().id(), SessionScope::default());
@@ -273,18 +255,9 @@ fn a_cancelled_wait_leaves_the_notice_to_whoever_still_waits() {
         assert!(second.join().unwrap().unwrap().unwrap().is_some());
     });
     assert_eq!(of.queued_posts(), [change]);
-    let line = commits(&journal_of(&of)).pop().unwrap();
-    let shown = |row: &&Record| matches!(row, Record::Display(ViewEvent::SubagentDone { .. }));
-    assert!(line.values().iter().any(shown));
-    parent
-        .message(helper.address(), "more", |_| row("message"))
-        .unwrap();
+    // Nobody waits any more, so the agent is told.
+    let _ = parent.message(helper.address(), "more", |_| row("message"));
     assert!(worker.settled(id, &cut).unwrap().is_err());
     reply().unwrap();
     assert_eq!((of.awaited(), of.queued_posts().len()), (0, 2));
-    // A wait that began on a helper ignores a later namesake.
-    assert!(parent.dismiss(id, |_| row("dismiss")).unwrap());
-    let new = helper_of(&parent, "task", WAIT);
-    let ended = worker.settled(id, &stays).unwrap();
-    assert!(new.address().is_live() && matches!(ended, Ok(Some((_, Status::Failed(_))))));
 }

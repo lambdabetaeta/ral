@@ -165,13 +165,11 @@ exarch: agent: your parent has asked again; end this turn, and answer that
 exarch: agent: until the next message only `exarch-context` is answered
 exarch: agent: strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules
 exarch: agent: 'hunter' listens to strangers, so no agent writes to it: a person may, and exarch-agents `dismiss ends it
-exarch: agent: stopped before it had started (interrupted)
+exarch: agent: stopped before this was done (interrupted)
 exarch: agent: agent 'hunter' has no reply
 exarch: agent: agent 'hunter' stopped without a reply
 hint: message it to continue
 exarch: agent: agent 'hunter' failed without a reply: ended without calling `reply`
-exarch: agent: agent 'hunter' has ended and its state is unavailable: run ended because record 'log' sync failed: permission denied
-hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
 exarch: agent: message to "hunter" was queued, but recording failed; it may already have been read: run ended because record 'log' sync failed: permission denied
 hint: the message was queued and may already have been read; do not automatically resend it
 hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed

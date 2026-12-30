@@ -219,13 +219,6 @@ mod tests {
                 }),
                 None,
             ),
-            (
-                ExarchFailure::Agent(AgentFailure::ReplyUnavailable {
-                    name: "a".into(),
-                    cause: recording.clone(),
-                }),
-                None,
-            ),
             (failed(Cause::Recording(recording.clone())), None),
             (
                 failed(Cause::Provider {

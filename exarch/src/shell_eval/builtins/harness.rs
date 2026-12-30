@@ -259,7 +259,7 @@ fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
 }
 
-/// `exarch-agents :: ∀β:data γ:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | listen [server: Str, event: Str, arguments: γ, name: Str, model: Variant ρ3, grant: Variant ρ2, prompt: Str] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
+/// `exarch-agents :: ∀β:data γ:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | listen [server: Str, event: Str, arguments: γ, name: Str, model: Variant ρ3, grant: Variant ρ2, prompt: Str] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | await Str | ρ4> → F α`
 ///
 /// Open variant rows leave unknown-label diagnostics to the decoder.
 /// [`Request::owed`] checks the answer shape selected by the request.

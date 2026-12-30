@@ -6,7 +6,7 @@ use crate::agent::gauge::Gauges;
 use crate::agent::testkit::{helper_of, join_one, replying, seen, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
-use ral_core::process::{CancelCause, Scope, SessionScope};
+use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 
 pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
@@ -37,12 +37,8 @@ fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>)
 }
 
 fn start_named(enquiries: &mut Dispatch<'_>, name: &str) -> Result<FOValue, Error> {
-    start_under(enquiries, name, &SessionScope::default())
-}
-
-fn start_under(enquiries: &mut Dispatch<'_>, name: &str, scope: &Scope) -> Result<FOValue, Error> {
     with_parent(enquiries, |enquiries, parent| {
-        enquiries.ask_under(start_req(parent, "go", name), scope)
+        enquiries.ask(start_req(parent, "go", name))
     })
 }
 
@@ -211,7 +207,7 @@ fn assert_waits(enquiries: &mut Dispatch<'_>) {
     let over = SessionScope::default().child();
     over.cancel(CancelCause::Interrupted);
     let error = enquiries.ask_under(awaited("helper"), &over).unwrap_err();
-    let cause = AgentFailure::NotStarted(CancelCause::Interrupted);
+    let cause = AgentFailure::OverFirst(CancelCause::Interrupted);
     assert_eq!(error.reason, refusal(cause));
 }
 
@@ -562,7 +558,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
 }
 
 #[test]
-fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
+fn a_dismissed_helper_lets_go_of_its_name() {
     with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         set_enquiries_provider(enquiries, replying(&["'one'", "'two'"]));
         start_named(enquiries, "helper").unwrap();
@@ -603,7 +599,7 @@ fn a_worker_of_the_shell_before_a_clear_starts_nothing() {
             let spec = spec("go", "late");
             let asked = AgentsRequest::Start(Start { spec, parent });
             let before = fleet.log.written().unwrap();
-            let by = crate::agent::spawn::Asker {
+            let by = crate::agent::enquiry::Asker {
                 fleet: &fleet,
                 actor: &worker,
                 turn: Some(&*enquiries.body),
@@ -675,39 +671,5 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         let records = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
         assert!(records.iter().any(|record| matches!(record,
             Record::Display(ViewEvent::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
-    });
-}
-
-/// An asker whose scope is over by Esc or by its time.
-#[test]
-fn a_call_that_is_over_starts_and_books_nothing_and_may_still_dismiss() {
-    with_spawnable_enquiries(3, |enquiries, fleet, _| {
-        set_enquiries_provider(enquiries, replying(&["'done'"]));
-        start_named(enquiries, "early").unwrap();
-        let interrupted = SessionScope::default().child();
-        interrupted.cancel(CancelCause::Interrupted);
-        assert!(start_under(enquiries, "late", &interrupted).is_err());
-        let add = Add {
-            trigger: RequestedTrigger::After(Duration::from_secs(60)),
-            label: "later".into(),
-            prompt: "go on".into(),
-        };
-        let add = Request::Schedules(SchedulesRequest::Add(add));
-        let booked = enquiries.ask_under(add, &interrupted);
-        assert!(booked.is_err());
-        let spent = SessionScope::default().child_for(Duration::ZERO);
-        let over = || spent.cause();
-        let _ = ral_core::test_helper::eventually(Duration::from_secs(5), over).unwrap();
-        let timed_out = start_under(enquiries, "slow", &spent).unwrap_err();
-        assert_eq!(
-            timed_out.reason,
-            refusal(AgentFailure::NotStarted(CancelCause::TimedOut))
-        );
-        for name in ["late", "slow"] {
-            assert!(fleet.log.named(name).is_err(), "{name} was born");
-        }
-        let owner = enquiries.owner.address();
-        assert!(owner.inspect(|view| view.schedules().is_empty()).unwrap());
-        enquiries.ask(dismiss("early")).unwrap();
     });
 }

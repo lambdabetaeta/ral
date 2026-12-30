@@ -700,15 +700,6 @@ impl Run {
         self.state.lock_ignore_poison().log.spent()
     }
 
-    /// As [`Log::helper_of`].
-    pub(crate) fn helper_of(
-        &self,
-        parent: AgentId,
-        name: &str,
-    ) -> Result<Option<AgentId>, Unavailable> {
-        Ok(self.lock()?.log.helper_of(parent, name))
-    }
-
     pub(crate) fn closed_at(&self, agent: AgentId) -> Option<u64> {
         let end = self.lock().ok()?.log.node(agent)?.end;
         match end {

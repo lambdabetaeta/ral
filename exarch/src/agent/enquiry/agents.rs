@@ -1,7 +1,7 @@
 //! The agents family of the enquiries.
 
 use crate::agent::roster::{listing, summary};
-use crate::agent::spawn::{self, Asker, BirthError};
+use crate::agent::spawn::{self, BirthError};
 use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
 use crate::enquiry::{AgentsRequest, Deposit, Message, Watch};
 use crate::failure::{AgentFailure, ExarchFailure, reason};
@@ -14,7 +14,7 @@ use ral_core::error::Error;
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{Dispatch, EnquiryAction, recording, refuse};
+use super::{Asker, Dispatch, EnquiryAction, recording, refuse};
 
 /// What was done, of whom, and who was born of it.
 pub(super) type Act = (EnquiryAction, Option<String>, Option<AgentId>);
@@ -44,12 +44,6 @@ pub(crate) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Er
     };
     let summary = stood.map(|()| summary(by.actor, by.fleet).encode());
     (summary, done)
-}
-
-/// Write the refusal's row; the act did not happen.
-fn refused(by: Asker<'_>, act: EnquiryAction, subject: &str, error: Error) -> Error {
-    let row = Dispatch::row(act, Some(subject), Err(reason(&error)));
-    (by.actor.side_row(row).err()).map_or(error, |why| recording(&why))
 }
 
 /// Start the agent that listens. The server gives the cursor, so what it refuses is told at
@@ -91,7 +85,7 @@ fn born(
     let (newborn, answer) = match born {
         Ok(id) => (id, Ok(())),
         Err(BirthError::Refused(why)) => {
-            return Err(refused(by, act, name, why.with_context(asked)));
+            return Err(refuse(by.actor, act, Some(name), why.with_context(asked)));
         }
         Err(BirthError::Committed { id, cause }) => (id, Err(recording(&cause))),
     };
@@ -108,7 +102,7 @@ fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> 
     };
     if !found.who().is_below(by.actor.id()) {
         let error = agent_failure(AgentFailure::NotDescendant(name.into()));
-        return Err(refused(by, act, name, error));
+        return Err(refuse(by.actor, act, Some(name), error));
     }
     let outcome = |attempt| match attempt {
         StopAttempt::Stopped => {
@@ -126,11 +120,7 @@ fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> 
 
 fn dismiss(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> {
     let act = EnquiryAction::Dismiss;
-    let found = by.actor.run().helper_of(by.actor.id(), name);
-    let Some(helper) = found.map_err(|why| recording(&why))? else {
-        let error = agent_failure(AgentFailure::NotOwned(name.into()));
-        return Err(refused(by, act, name, error));
-    };
+    let helper = own_helper(by, name).map_err(|error| refuse(by.actor, act, Some(name), error))?;
     let dismissed = by.actor.dismiss(helper, |dismissed| {
         let ended = || "it had already ended".into();
         let outcome = dismissed.then(String::new).ok_or_else(ended);
@@ -161,7 +151,7 @@ fn message(
             } else {
                 AgentFailure::NoLiveAgent(name.clone())
             };
-            return Err(refused(by, act, &name, agent_failure(why)));
+            return Err(refuse(by.actor, act, Some(&name), agent_failure(why)));
         }
     };
     let outcome = by.actor.message(&to, &text, |posted| {
@@ -188,29 +178,28 @@ impl Dispatch<'_> {
         let paid = self.owner.reply(value, row);
         if let Err(why) = paid.map_err(|why| recording(&why))? {
             let why = agent_failure(why);
-            return Err(refuse(&mut self.body.log, act, None, why));
+            return Err(refuse(self.owner, act, None, why));
         }
         self.stood(act, None, None);
         Ok(summary(self.owner, self.fleet).encode())
     }
 }
 
-/// One that listens owes nothing and never replied.
+fn own_helper(by: Asker<'_>, name: &str) -> Result<AgentId, Error> {
+    (by.actor.helper(name))
+        .map_err(|why| recording(&why))?
+        .ok_or_else(|| agent_failure(AgentFailure::NotOwned(name.into())))
+}
+
+/// Wait for one's own helper: its reply, or why it has none.
 fn await_reply(by: Asker<'_>, name: String) -> Result<FOValue, Error> {
-    let unavailable = |why: crate::record::Unavailable| {
-        agent_failure(AgentFailure::ReplyUnavailable {
-            name: name.clone(),
-            cause: why.failure(),
-        })
-    };
-    let helper = (by.actor.run().helper_of(by.actor.id(), &name))
-        .map_err(unavailable)?
-        .ok_or_else(|| agent_failure(AgentFailure::NotOwned(name.clone())))?;
+    let helper = own_helper(by, &name)?;
     let (line, status) = (by.actor.settled(helper, by.within))
-        .map_err(unavailable)?
-        .map_err(|over| agent_failure(AgentFailure::NotStarted(over.cause)))?
+        .map_err(|why| recording(&why))?
+        .map_err(|over| agent_failure(AgentFailure::OverFirst(over.cause)))?
+        // One that listens owes nothing and never replied.
         .ok_or_else(|| agent_failure(AgentFailure::ReplyAbsent(name.clone())))?;
-    by.actor.run().certify(line).map_err(unavailable)?;
+    (by.actor.run().certify(line)).map_err(|why| recording(&why))?;
     match status {
         Status::Replied(reply) => Ok(Deposit { name, reply }.encode()),
         Status::Stopped => Err(agent_failure(AgentFailure::ReplyStopped(name))),
@@ -243,6 +232,6 @@ fn message_error(to: &AgentAddress, why: &Refused) -> Error {
     })
 }
 
-fn agent_failure(cause: AgentFailure) -> Error {
+pub(crate) fn agent_failure(cause: AgentFailure) -> Error {
     super::failure(&ExarchFailure::Agent(cause))
 }

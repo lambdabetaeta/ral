@@ -22,7 +22,7 @@ impl Dispatch<'_> {
             // No row holds a bad name.
             let subject = (!matches!(cause, GiveFailure::Name(_))).then_some(name.as_str());
             let error = failure(&ExarchFailure::Give(cause));
-            refuse(&mut self.body.log, act, subject, error)
+            refuse(self.owner, act, subject, error)
         })?;
         self.stand(None, act, Some(&kept), path)?;
         // The script may delete the file next.

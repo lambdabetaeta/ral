@@ -2,8 +2,7 @@
 
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
-use crate::agent::spawn::Asker;
-use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
+use crate::bus::{Actor, AgentIdentity, AgentLog, AgentMailbox};
 use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
@@ -18,6 +17,16 @@ use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
 use ral_core::shell::runtime::Surfaced;
 use std::{collections::HashSet, sync::Arc};
+
+/// Who asks for agents, and until when.
+#[derive(Clone, Copy)]
+pub(crate) struct Asker<'a> {
+    pub(crate) fleet: &'a Arc<Fleet>,
+    pub(crate) actor: &'a Actor,
+    /// The agent's own, which a worker has not.
+    pub(crate) turn: Option<&'a Body>,
+    pub(crate) within: &'a Scope,
+}
 
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
@@ -106,19 +115,6 @@ impl<'a> Dispatch<'a> {
         self.stood(act, subject, None);
         Ok(())
     }
-
-    /// Record a refusal's row; the act did not happen.
-    fn decline(
-        log: &mut AgentLog,
-        act: EnquiryAction,
-        subject: Option<&str>,
-        reason: String,
-    ) -> Result<(), Error> {
-        let row = Authored::Side(Self::row(act, subject, Err(reason)));
-        log.record_line(NonEmpty::one(row))
-            .map(drop)
-            .map_err(|why| recording(&why))
-    }
 }
 
 impl Host for Dispatch<'_> {
@@ -200,17 +196,17 @@ pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Erro
     Ok(request)
 }
 
-fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
-    Dispatch::decline(log, act, subject, crate::failure::reason(&error))
-        .err()
-        .unwrap_or(error)
+/// Record a refusal's row; the act did not happen.
+fn refuse(by: &Actor, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
+    let row = Dispatch::row(act, subject, Err(crate::failure::reason(&error)));
+    by.side_row(row).err().map_or(error, |why| recording(&why))
 }
 
 fn sync_answer(log: &AgentLog) -> Result<(), Error> {
     log.emitter().certify().map_err(|why| recording(&why))
 }
 
-fn recording(why: &Unavailable) -> Error {
+pub(crate) fn recording(why: &Unavailable) -> Error {
     failure(&ExarchFailure::Recording(why.failure()))
 }
 

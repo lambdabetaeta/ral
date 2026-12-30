@@ -162,7 +162,7 @@ fn switch_model(
         .choice(named)
         .and_then(|choice| source.build(&choice, &named.tuning, policy.max_tokens, &admit))
         .and_then(|client| match within.cause() {
-            Some(why) => Err(AgentFailure::NotStarted(why).to_string()),
+            Some(why) => Err(AgentFailure::OverFirst(why).to_string()),
             None => Ok(client),
         });
     match built {
