@@ -89,12 +89,15 @@ impl Tab {
         }
     }
 
-    /// Freeze a live tab as of `at`; a tab already frozen or gone keeps its life.
-    fn retire(&mut self, at: Instant) {
+    /// Freeze a live tab as of `at`, and say whether it was one; a tab already
+    /// frozen or gone keeps its life.
+    fn retire(&mut self, at: Instant) -> bool {
+        let lived = matches!(self.life, Life::Live(_));
         self.life = match std::mem::replace(&mut self.life, Life::Gone) {
             Life::Live(sb) => Life::Lingering(sb, at),
             other => other,
         };
+        lived
     }
 }
 
@@ -259,10 +262,9 @@ impl Tabs {
 
     /// Freeze the view without mistaking a committed close for finished teardown.
     pub(super) fn freeze(&mut self, id: AgentId) {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.retire(Instant::now());
-        }
-        if self.focus == id {
+        let lived = (self.tab_mut(id)).is_some_and(|tab| tab.retire(Instant::now()));
+        // The focus may have come back to a tab that lingers.
+        if lived && self.focus == id {
             self.focus = self.parent_focus(id);
         }
     }
@@ -280,7 +282,7 @@ impl Tabs {
             .map(|t| t.id)
             .collect();
         for tab in self.tabs.iter_mut().filter(|t| doomed.contains(&t.id)) {
-            tab.retire(now);
+            let _ = tab.retire(now);
         }
         if doomed.contains(&self.focus) {
             self.focus = id;

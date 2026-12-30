@@ -489,7 +489,13 @@ impl App {
                     );
                 }
             }
-            WindowEvent::Gone(id, _) => self.tabs.freeze(id),
+            WindowEvent::Gone(id, failures) => {
+                self.tabs.freeze(id);
+                let name = self.window.log().name(id).unwrap_or("?").to_owned();
+                for why in failures {
+                    self.push_error(self.tabs.focused(), &format!("{name}: {why}"));
+                }
+            }
             WindowEvent::Back {
                 agent,
                 messages,
