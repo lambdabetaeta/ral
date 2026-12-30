@@ -3,7 +3,7 @@
 //! [`load_capabilities_from_str`](ral_core::shell::load::profile::load_capabilities_from_str),
 //! the same surface the ral CLI's `--capabilities` flag consumes.
 //!
-//! Loosest to tightest: `dangerous` (the lattice top), `reasonable`,
+//! They are `dangerous` (the lattice top), `reasonable`,
 //! `edit-only`, `read-only`, `minimal`, `confined`.  Every profile but
 //! `dangerous` names `cwd` and `scratch` places, which the loader resolves at
 //! session start — so the per-invocation working directory is baked into the
@@ -28,7 +28,7 @@ const EDIT_ONLY_RAL: &str = include_str!("../../data/edit-only.exarch.ral");
 const CONFINED_RAL: &str = include_str!("../../data/confined.exarch.ral");
 const DANGEROUS_RAL: &str = include_str!("../../data/dangerous.exarch.ral");
 
-/// A built-in capability profile, loosest to tightest.
+/// A built-in capability profile, roughly from the loosest.
 #[derive(
     Clone,
     Copy,
@@ -94,7 +94,7 @@ impl Profile {
     }
 
     /// Whether a spawn's `grant` may name this profile. Each spawnable profile admits
-    /// the bundled coreutils (`ral_core::uutils`), which spawn by bare name: a
+    /// most bundled coreutils (`ral_core::uutils`), which spawn by bare name: a
     /// profile stating its exec admissions as directory prefixes alone denies
     /// every one, and a child that cannot run `ls` cannot widen its own grant
     /// to get it back. `dangerous` narrows nothing and `minimal` names none of those tools.
@@ -126,8 +126,8 @@ pub fn parse_profile(name: &str) -> Result<Profile, Error> {
     })
 }
 
-/// The grant that an exarchate starts from: `profile.source()` evaluated, giving no
-/// variable but under `dangerous`, the lattice's top.
+/// The grant that an exarchate starts from: `profile.source()` evaluated, naming no
+/// variable of the host but under `dangerous`, the lattice's top.
 ///
 /// A profile is closed: it names `cwd` only as a place the resolve resolves, so
 /// it evaluates in a shell standing at the filesystem root, whatever the

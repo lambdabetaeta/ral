@@ -47,7 +47,7 @@ pub(crate) fn unloaded(why: LoadError) -> Error {
     }
 }
 
-/// One-line docs for `agent.ral`'s helpers.  They are ral closures, not
+/// The docs of `agent.ral`'s helpers.  They are ral closures, not
 /// registered builtins, so `help` cannot find them unaided;
 /// `boot::engine_runtime` plants these in the runtime.
 pub(crate) fn agent_library_docs() -> Vec<(String, String)> {

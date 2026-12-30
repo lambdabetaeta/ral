@@ -10,7 +10,7 @@
 # sandbox (Seatbelt file and network rules) still does the real work — a
 # permissive `run` list paired with strict files means the
 # agent can run cargo but can't write outside cwd / read your SSH
-# keys / open arbitrary network endpoints.
+# keys.  The network is open.
 #
 # Default base when `--base` is omitted.
 

@@ -325,7 +325,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-exchange-nobody-asked-for-has-no-powers|an-exchange-nobody-asked-for-has-no-powers]] — While exarch asks an agent at rest for gists, its commands compute and enquire of `exarch-context`, and can do nothing else.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates each `config.ral` under a grant that allows nothing, its prints thrown away.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
-- [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
+- [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — A session-lived accumulator in exarch that can refuse or drop something says so when it does; one that grows unseen has a row in `/resources`.
 - [[invariants/every-setting-is-explained-to-the-agent|every-setting-is-explained-to-the-agent]] — Whatever can be set or done stands in a text an agent can open: `explain`, or a built-in skill.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/gists-nest-or-are-disjoint|gists-nest-or-are-disjoint]] — Any two gists' stretches are nested or disjoint, and a gist opens into 1 to 20 turns and gists.

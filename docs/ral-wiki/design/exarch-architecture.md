@@ -9,7 +9,7 @@
 
 ## The sandbox is ral's
 
-- The host pushes the profile's layers onto the engine's session once, at boot; every run evaluates beneath them. No source-level `grant { … }` can widen them.
+- The host pushes the profile's layers onto the engine's session at boot, and again after a yes to a change of a config file; every run evaluates beneath them. No source-level `grant { … }` can widen them.
 - The boundary is the [[design/grant|grant]], authority attenuated by meet. External commands meet the same OS sandbox ral uses ([[design/two-enforcers|two-enforcers]]).
 - exarch builds its layers from core's public grant values and shows them to the model in core's own `grant` rendering; it never destructures core's representation, so core may change it freely ([[map/exarch/policy|policy]]).
 

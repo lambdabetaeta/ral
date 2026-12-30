@@ -46,8 +46,8 @@ return [
     ],
 
     # Subpath admittance for the platform's tool roots, plus cwd and
-    # scratch.  No per-name enumeration of coreutils: every coreutil
-    # lives under a tool root and gets admitted by the subpath rule.
+    # scratch.  No per-name enumeration of coreutils: the host's own
+    # are admitted by the subpath rule, as `/bin/ls`; a bare `ls` is the bundled one, and refused.
     # This admits more than coreutils — `make`, `find`, `xargs`, `git`,
     # `curl`, `tar`, `awk`, `sed`, `pkg-config`, `clang`, … — which
     # matches what users actually want from "tight but functional."

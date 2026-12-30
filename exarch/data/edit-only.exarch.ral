@@ -58,7 +58,8 @@ return [
       `scratch .,
     ],
 
-    # `run` mirrors `reasonable` — the agent has the same toolset.
+    # `run` mirrors `reasonable` — the agent has its tools but `kill`,
+    # `apt-get` and `git`.
     # Unlike `read-only`, the write set includes `cwd .` so file
     # mutations succeed.
     #

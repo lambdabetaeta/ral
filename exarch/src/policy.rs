@@ -6,7 +6,8 @@
 //!   stack   = [ceiling, {restrict₁, restrict₂, ...}, deny(files)?, deny(credentials)?, self?]
 //! ```
 //!
-//! What the config files and the optional extension say widens the default. A narrower base
+//! What the config files and the optional extension allow widens the default, and what they deny
+//! narrows it. A narrower base
 //! stands beside it, and what both allow is allowed. Restrictions are peers under them, in no
 //! order; exclusions are separate layers.
 

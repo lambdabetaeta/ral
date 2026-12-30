@@ -27,7 +27,7 @@ return [
       `scratch .,
     ],
 
-    # Host binaries are admitted by subpath, never enumerated: the build
+    # Host binaries are admitted by subpath, and a few by name: the build
     # sandbox trusts whatever lives in the platform's tool roots
     # (`dir `system`, and `dir `homebrew` for a Homebrew tree when the host
     # has one; both are rows of `core/src/authority/grant/toolchains.rs`) — a build

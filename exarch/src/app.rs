@@ -184,7 +184,7 @@ impl App {
                 why.kind(),
                 format!(
                     "{why}. Windows come to the exarchates through this folder, which must be \
-                     yours alone: remove it, and it is made anew"
+                     yours alone: remove it, and it is made anew, if exarch may write there"
                 ),
             ),
             _ => why.into(),

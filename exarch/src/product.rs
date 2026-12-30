@@ -94,7 +94,7 @@ impl Product {
     }
 
     /// The account store over the global file and what was approved of a project's, whose folder of
-    /// the app's state is `project`: the files as they are now, for as long as the store lives.
+    /// the app's state is `project`: the files as they are now, until it is restated.
     pub(crate) fn account_store_of(
         &self,
         project: Result<Option<OwnDir>, OwnError>,

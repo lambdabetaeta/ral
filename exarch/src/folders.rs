@@ -37,7 +37,7 @@ impl Product {
     }
 
     /// Admit the folder at `path`, for a `machine` or else for shells here, whose sandbox keeps
-    /// them from what the apps keep.
+    /// them, but under `dangerous`, from what the apps keep.
     ///
     /// # Errors
     /// [`Self::admit`]'s, and for a machine [`Folder::clear_of_apps`]'s.

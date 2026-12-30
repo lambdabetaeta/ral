@@ -205,7 +205,7 @@ enum Event {
 }
 
 /// Greet the agent, then carry bytes both ways. What is returned closes once the agent has all
-/// that the engine wrote.
+/// that the engine wrote, or the link breaks.
 fn relay(
     near: &UnixStream,
     greeting: &[u8],

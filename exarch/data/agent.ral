@@ -1,7 +1,7 @@
 # exarch agent helper library — sourced into the shell at boot
 
 ## `view-text`, `view-hash`, `grep-files`, `edit-hash`, and `edit-replace` are exarch
-## host builtins (`exarch/src/shell_eval/builtins.rs`): each reads the whole file in
+## host builtins (`exarch/src/shell_eval/builtins.rs`): each reads files in
 ## Rust, below the redirect frame, and is a single logical surface.  `view-hash` and
 ## `edit-hash` share one witness algorithm, so the hash a read shows is exactly the
 ## handle `edit-hash` checks; `view-text` is the same range without the witness,
@@ -37,12 +37,6 @@ let task-new = { |id desc|
 }
 
 let task-statuses = [`open, `doing, `blocked, `done]
-
-# --- per-field setters ---
-
-let task-set-status = { |t v| [id: $t[id], desc: $t[desc], status: $v,         tags: $t[tags], notes: $t[notes]] }
-let task-set-tags   = { |t v| [id: $t[id], desc: $t[desc], status: $t[status], tags: $v,       notes: $t[notes]] }
-let task-set-notes  = { |t v| [id: $t[id], desc: $t[desc], status: $t[status], tags: $t[tags], notes: $v        ] }
 
 ## Tags render as one comma-joined, bracketed span on the tasks card, so a
 ## tag holding `,` or `]` would be unreadable back out; refuse it rather than
@@ -94,10 +88,6 @@ let tasks-card = { |ts|
          `fields [rows: !{map $row $ts}]]
 }
 
-## `marks` is one homogeneous list, so single-tag `case`s over different
-## elements would close its element type around whichever table ran first;
-## the one `describe` case names every tag, keeping the list one type.
-##
 ## An empty slot reads `` `none ``, a pinned one `` `some `card [...] ``.
 let tasks-decode = { |v|
   case $v [
@@ -106,15 +96,10 @@ let tasks-decode = { |v|
       try {
         case $slot [
           `card: { |marks|
-            let describe-mark = { |m| case $m [
-              `text:    { |_|          [kind: "text",    rows: []] },
-              `measure: { |_|          [kind: "measure", rows: []] },
-              `fields:  { |[rows: rs]| [kind: "fields",  rows: $rs] },
-            ] }
-            let [d0, d1, d2] = map $describe-mark $marks
-            if $[$d0[kind] == "text"]    { () } else { fail [status: 1, message: "not task-shaped"] }
-            if $[$d1[kind] == "measure"] { () } else { fail [status: 1, message: "not task-shaped"] }
-            if $[$d2[kind] == "fields"]  { () } else { fail [status: 1, message: "not task-shaped"] }
+            let [heading, gauge, table] = $marks
+            case $heading [ `text:    { |_| () }, _: { |_| fail [status: 1, message: "not task-shaped"] } ]
+            case $gauge   [ `measure: { |_| () }, _: { |_| fail [status: 1, message: "not task-shaped"] } ]
+            let rows = case $table [ `fields: { |[rows: rs]| $rs }, _: { |_| fail [status: 1, message: "not task-shaped"] } ]
             map { |r|
               let [label: lbl, value: valv] = $r
               case $valv [
@@ -138,7 +123,7 @@ let tasks-decode = { |v|
                     status: $status, tags: $tags, notes: $notes ]
                 },
               ]
-            } $d2[rows]
+            } $rows
           },
         ]
       } { |_|
@@ -180,23 +165,23 @@ let exarch-tasks = { |cmd|
                  tasks-sync [...$ts, !{task-new !{tasks-next-id $ts} $desc}] },
     `remove: { |id| tasks-sync !{filter { |t| $[$t[id] != $id] } !{tasks-list}} },
     `status: { |[id: id, status: s]|
-                 if !{elem $s $task-statuses} { tasks-edit $id { |t| task-set-status $t $s } }
+                 if !{elem $s $task-statuses} { tasks-edit $id { |t| [...$t, status: $s] } }
                  else {
                    warn "exarch-tasks `status: invalid status -- !{to-string $s | from-string} (expected open|doing|blocked|done)"
                    !{tasks-list}
                  } },
     `tag:    { |[id: id, tag: g]|    check-tag "tag" $g
-                                     tasks-edit $id { |t| task-set-tags $t [...$t[tags], $g] } },
-    `untag:  { |[id: id, tag: g]|    tasks-edit $id { |t| task-set-tags $t !{filter { |x| $[$x != $g] } $t[tags]} } },
-    `note:   { |[id: id, note: n]|   tasks-edit $id { |t| task-set-notes $t $n } },
+                                     tasks-edit $id { |t| [...$t, tags: [...$t[tags], $g]] } },
+    `untag:  { |[id: id, tag: g]|    tasks-edit $id { |t| [...$t, tags: !{filter { |x| $[$x != $g] } $t[tags]}] } },
+    `note:   { |[id: id, note: n]|   tasks-edit $id { |t| [...$t, notes: $n] } },
     `retag:  { |[id: id, tags: gs]|  for $gs { |g| check-tag "retag" $g }
-                                     tasks-edit $id { |t| task-set-tags $t $gs } },
+                                     tasks-edit $id { |t| [...$t, tags: $gs] } },
   ]
 }
 
 # --- goal ----------------------------------------------------------------------
 
-## Pin a session goal so the periodic nudge reminder keeps it visible: a
+## Pin a session goal so the reminder that follows a change of the pins keeps it visible: a
 ## single plain-text card under the "goal" register key, replaced by a later
 ## `set` and idempotent to `clear` with nothing pinned.
 

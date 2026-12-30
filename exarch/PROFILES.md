@@ -421,8 +421,8 @@ world has its cache writes refused, and the refusal names the path.
   so it is not redirected: `cargo` in a session runs your rustup toolchains.
   They are read-only, so an install that a `rust-toolchain.toml` triggers,
   including a missing target or component, is refused as a write.
-- **A scratch is deleted when its session ends.** A session killed before it can
-  clean up leaves its scratch to the next session's sweep.
+- **A scratch is set aside when its session ends**, and a later start deletes it.
+  A session killed before that leaves its scratch to the next session's sweep.
 
 One further variable is forced, though it relocates nothing:
 

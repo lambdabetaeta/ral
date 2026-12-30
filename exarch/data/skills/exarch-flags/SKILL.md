@@ -53,7 +53,9 @@ Model:
           Reasoning effort: auto, zero, low, med (the default), high, xhigh or max
 
       --max-tokens <N>
-          Limit each request's output tokens; by default, the model's own limit holds
+          Limit each request's output tokens; by default, the model's own limit holds.
+          
+          Not sent to a service that you pay by a plan.
 
       --via <TAGS>
           The upstreams that may serve `--model` on a routing service.
@@ -145,7 +147,7 @@ Coming back:
       --continue
           With `--resume`, let your interrupted agents carry on.
           
-          No shell command is run again. Without a window, exactly one open agent must answer to
+          No shell command is run again. With `--headless`, exactly one open agent must answer to
           you, and it must have been interrupted.
 
       --exarchate-idle <DURATION>

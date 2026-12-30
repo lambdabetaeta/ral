@@ -124,6 +124,8 @@ pub struct ModelFlags {
     #[arg(long = "effort", value_name = "RUNG", help_heading = MODEL)]
     pub effort: Option<String>,
     /// Limit each request's output tokens; by default, the model's own limit holds.
+    ///
+    /// Not sent to a service that you pay by a plan.
     #[arg(long = "max-tokens", value_name = "N", help_heading = MODEL)]
     pub max_tokens: Option<u32>,
     /// The upstreams that may serve `--model` on a routing service.
@@ -263,7 +265,7 @@ pub struct Launch {
     pub resume: Option<Option<std::path::PathBuf>>,
     /// With `--resume`, let your interrupted agents carry on.
     ///
-    /// No shell command is run again. Without a window, exactly one open agent must answer to you,
+    /// No shell command is run again. With `--headless`, exactly one open agent must answer to you,
     /// and it must have been interrupted.
     #[arg(
         long = "continue",
