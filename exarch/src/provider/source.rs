@@ -14,7 +14,9 @@ use ral_core::sync::LockExt;
 use super::allowance::{self, Allowance};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
-use super::models::{ListedModel, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
+use super::models::{
+    ListedModel, ListingNeed, LiveSource, ModelCatalog, ModelSource as _, ProviderEndpoint,
+};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, ModelSelection, Pool, Provider, ReasoningEffort, Tuning,
@@ -336,7 +338,7 @@ impl ProviderSource {
         let context_window = match via {
             None => listed,
             Some(via) => window_via(account, &label, model, via, listed, || {
-                stores.catalog.endpoints(account, model, admit)
+                stores.catalog.source.endpoints(account, model, admit)
             })?,
         };
         // Read again, for the catalog may have come meanwhile.

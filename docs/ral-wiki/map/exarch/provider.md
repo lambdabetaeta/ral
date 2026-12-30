@@ -25,7 +25,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 ## Catalogs and selection
 
-- `models.rs`: `Account::listing` and `ModelCatalog::{listing, fetch, endpoints}` (`Account::listing` is what was last told, at any age; `listing` answers it if fresh and the `ListingNeed` accepts it, else fetches; the disk cache), `LiveSource`, `ListedModel`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
+- `models.rs`: `Account::listing` and `ModelCatalog::{listing, fetch}` (`Account::listing` is what was last told, at any age; `listing` answers it if fresh and the `ListingNeed` accepts it, else fetches; the disk cache), `LiveSource`, `ListedModel`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
 - `listing.rs`: `fetch_lists` asks several accounts at once for their models, for `/model` and the desktop's menu; `FetchState` is how far one has come.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `InitialChoice` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `ProviderSource::build`.

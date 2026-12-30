@@ -73,7 +73,11 @@ impl Keychain {
                     Some(kept.map_err(|e| format!("could not read a key in {OS_VAULT_NAME}: {e}"))?)
                 }
             },
-            None => self.read_fallback()?.remove(id),
+            None => self
+                .state()?
+                .load::<BTreeMap<String, String>>(FALLBACK_FILE)?
+                .unwrap_or_default()
+                .remove(id),
         };
         Ok(kept.map(|kept| {
             kept.rsplit_once('\n')
@@ -96,7 +100,14 @@ impl Keychain {
     /// keychain, a read-only state directory, a fallback file that cannot be
     /// read and so is not written over — never a bare error code.
     pub fn store(self, id: &str, address: &str, key: &Secret) -> Result<(), String> {
-        self.keep(id, Some(&format!("{address}\n{}", key.expose())))
+        let kept = format!("{address}\n{}", key.expose());
+        let Some(entry) = self.entry(id)? else {
+            return self.refile(id, Some(kept), || Ok(()));
+        };
+        self.refile(id, None, || {
+            (entry.set_password(&kept))
+                .map_err(|e| format!("could not keep the {id} key in {OS_VAULT_NAME}: {e}"))
+        })
     }
 
     /// Forget `id`'s key.  Forgetting one that was never kept is not an
@@ -107,49 +118,49 @@ impl Keychain {
     /// give it up, or if the fallback file cannot be read and so is not
     /// written over.
     pub fn forget(self, id: &str) -> Result<(), String> {
-        self.keep(id, None)
+        let entry = self.entry(id)?;
+        self.refile(id, None, || {
+            match entry.map(|entry| entry.delete_credential()) {
+                None | Some(Ok(()) | Err(keyring::Error::NoEntry)) => Ok(()),
+                Some(Err(e)) => Err(format!(
+                    "could not forget the {id} key in {OS_VAULT_NAME}: {e}"
+                )),
+            }
+        })
     }
 
-    /// Make `kept` the key of `id`, or keep none. A credential manager is changed only once the
-    /// file holds no key for `id`, so that no older one outlives a newer.
-    fn keep(self, id: &str, kept: Option<&str>) -> Result<(), String> {
-        let manager = self.entry(id)?;
+    /// Keep `filed` for `id` in the file, or nothing, and only then make `change` in the credential
+    /// manager, so that no older key outlives a newer. Where the change is refused, or the folder
+    /// does not sync, the file is put back as it was.
+    fn refile(
+        self,
+        id: &str,
+        filed: Option<String>,
+        change: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let _lock = self.lock()?;
-        let mut keys = self.read_fallback()?;
-        let filed = kept.filter(|_| manager.is_none());
-        let old = match filed {
-            Some(key) => keys.insert(id.to_string(), key.to_string()),
+        let dir = self.state()?;
+        let before: BTreeMap<String, String> = dir.load(FALLBACK_FILE)?.unwrap_or_default();
+        let mut keys = before.clone();
+        match filed {
+            Some(key) => keys.insert(id.to_string(), key),
             None => keys.remove(id),
         };
-        if filed.is_some() || old.is_some() {
-            self.write_fallback(&keys)?;
+        if keys == before {
+            return change();
         }
-        let Some(entry) = manager else {
-            return Ok(());
+        let write = |keys: &BTreeMap<String, String>| {
+            dir.store(FALLBACK_FILE, keys, Visibility::Secret)
+                .map_err(String::from)
         };
-        let change = || {
-            let (verb, done) = match kept {
-                Some(key) => ("keep", entry.set_password(key)),
-                None => match entry.delete_credential() {
-                    Err(keyring::Error::NoEntry) => ("forget", Ok(())),
-                    done => ("forget", done),
-                },
-            };
-            done.map_err(|e| format!("could not {verb} the {id} key in {OS_VAULT_NAME}: {e}"))
-        };
-        let synced = self.state().and_then(|state| state.sync());
-        synced.map_err(String::from).and_then(|()| change()).map_err(|why| {
-            let Some(old) = old else {
-                return why;
-            };
-            keys.insert(id.to_string(), old);
-            match self.write_fallback(&keys) {
-                Ok(()) => why,
-                Err(lost) => format!(
-                    "{why}; and the key that {FALLBACK_FILE} held for it is lost, since it could \
-                     not be put back: {lost}"
-                ),
-            }
+        write(&keys)?;
+        let changed = dir.sync().map_err(String::from).and_then(|()| change());
+        changed.map_err(|why| match write(&before) {
+            Ok(()) => why,
+            Err(lost) => format!(
+                "{why}; and what {FALLBACK_FILE} held for {id} is lost, since it could not be put \
+                 back: {lost}"
+            ),
         })
     }
 
@@ -183,22 +194,6 @@ impl Keychain {
             .map(|dir| dir.join(super::CREDENTIALS).join(FALLBACK_FILE))
     }
 
-    /// The fallback file's keys, an empty map where there is no file.
-    ///
-    /// # Errors
-    /// UI-rendered failure when the state directory or its key map cannot be
-    /// read. A caller that writes the map back stops here: a
-    /// file that could not be read is never written over.
-    fn read_fallback(self) -> Result<BTreeMap<String, String>, String> {
-        Ok(self.state()?.load(FALLBACK_FILE)?.unwrap_or_default())
-    }
-
-    fn write_fallback(self, keys: &BTreeMap<String, String>) -> Result<(), String> {
-        Ok(self
-            .state()?
-            .store(FALLBACK_FILE, keys, Visibility::Secret)?)
-    }
-
     /// Keep every other process from this app's account files, each of which is
     /// read, changed and written back whole.
     pub(crate) fn lock(self) -> Result<FileLock, String> {
@@ -227,3 +222,36 @@ pub(crate) const OS_VAULT_NAME: &str = "the macOS Keychain";
 pub(crate) const OS_VAULT_NAME: &str = "the Windows Credential Manager";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) const OS_VAULT_NAME: &str = "this computer's password manager";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_change_puts_the_file_back() {
+        ral_core::isolated!(a_refused_change_puts_the_file_back, || {
+            let dir = tempfile::tempdir().unwrap();
+            for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                // SAFETY: the isolated test has one thread.
+                unsafe { std::env::set_var(base, dir.path()) };
+            }
+            let chain = Keychain::for_app(crate::app::EXARCH);
+            let read = |id| {
+                let kept = chain.read(id, "at").unwrap();
+                kept.map(|key| key.unwrap().expose().to_owned())
+            };
+            for id in ["a", "b"] {
+                chain.store(id, "at", &Secret::key(id).unwrap()).unwrap();
+            }
+            let refused = chain.refile("a", None, || Err("no".into()));
+            assert_eq!(refused, Err("no".into()));
+            assert_eq!([read("a"), read("b")], [Some("a".into()), Some("b".into())]);
+            let made = chain.refile("a", None, || {
+                assert_eq!(read("a"), None);
+                Ok(())
+            });
+            made.unwrap();
+            assert_eq!([read("a"), read("b")], [None, Some("b".into())]);
+        });
+    }
+}

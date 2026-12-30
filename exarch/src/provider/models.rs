@@ -321,7 +321,7 @@ impl Account {
 /// A [`ModelSource`] behind what each credential has already been told, kept on
 /// disk between launches.
 pub struct ModelCatalog<S: ModelSource> {
-    source: S,
+    pub(crate) source: S,
     /// The directory of [`CACHE_FILE`], written only under this lock; `None`
     /// keeps nothing on disk.
     cache: Mutex<Option<OwnDir>>,
@@ -402,19 +402,6 @@ impl<S: ModelSource> ModelCatalog<S> {
             let _ = cache.store(CACHE_FILE, &file, Visibility::Public);
         }
         Ok(models)
-    }
-
-    /// `model`'s serving providers as `account`'s service lists them now.
-    ///
-    /// # Errors
-    /// The fetch's own reason.
-    pub fn endpoints(
-        &self,
-        account: &Account,
-        model: &str,
-        admit: &Admission,
-    ) -> Result<Vec<ProviderEndpoint>, String> {
-        self.source.endpoints(account, model, admit)
     }
 }
 

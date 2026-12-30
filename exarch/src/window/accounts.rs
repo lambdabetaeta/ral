@@ -5,7 +5,7 @@ use crate::provider::allowance::Allowance;
 use crate::provider::credential::CredentialStore;
 use crate::provider::identity::{Account, label};
 use crate::provider::listing::{ModelsState, fetch_lists};
-use crate::provider::models::{ProviderEndpoint, names};
+use crate::provider::models::{ModelSource as _, ProviderEndpoint, names};
 use crate::provider::{ProviderStores, accounts, unrecorded};
 use ral_core::sync::LockExt as _;
 use serde::{Deserialize, Serialize};
@@ -62,8 +62,9 @@ pub(crate) fn answer(
         AccountQuestion::Upstreams { account, model } => {
             // The store is not held while the service is asked.
             let account = accounts::find(&stores.store.lock_ignore_poison(), &account);
-            let found = account
-                .and_then(|account| (stores.catalog).endpoints(&account, &model, &unrecorded()));
+            let found = account.and_then(|account| {
+                (stores.catalog.source).endpoints(&account, &model, &unrecorded())
+            });
             tell(AccountAnswer::Upstreams { model, found });
         }
         AccountQuestion::Limits => {
