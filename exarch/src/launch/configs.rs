@@ -143,10 +143,18 @@ impl Configs {
         Ok(made.or(Some(said)))
     }
 
-    /// Do what the person was shown: the grant first, so that nothing is written that cannot hold.
+    /// Do what the person was shown, to the file that was shown: the grant first, so that nothing
+    /// is written that cannot hold.
     fn change(&self, proposal: &Proposal, fleet: &Fleet) -> Result<(), String> {
         let _lock = self.account_store.keychain.lock()?;
-        let Proposal { of, text, .. } = proposal;
+        let Proposal { of, file, text, .. } = proposal;
+        // A resume with `--base` that finds the folder gone works in the one where it is begun.
+        if shown(change::place(self.product.app, *of, &self.sandbox.cwd)?) != *file {
+            return Err(format!(
+                "it was for {file}, which is not this exarchate's now, so nothing was written: \
+                 ask again"
+            ));
+        }
         let (weighed, stated, ceiling) = self.weigh(*of, text)?;
         if (&weighed.was, &weighed.does) != (&proposal.was, &proposal.does) {
             return Err(

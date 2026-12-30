@@ -132,12 +132,22 @@ fn nothing_is_written_over_what_has_changed_since_it_was_asked() {
     crate::tests::with_xdg_home(
         "launch::configs::tests::nothing_is_written_over_what_has_changed_since_it_was_asked",
         |home| {
-            let (configs, root, file) = exarchate(home);
+            let (mut configs, root, file) = exarchate(home);
             let global = change::global_file(EXARCH).unwrap();
             let refused = |configs: &Configs, line| {
                 answer(configs, &root, line, true).unwrap();
                 assert!(told(&root).contains("does not hold"), "{}", told(&root));
             };
+
+            // As resumed in another project's folder, since this one is gone.
+            let line = propose(&configs, &root, ConfigFile::Project, GIVES).unwrap();
+            let here = configs.sandbox.cwd.clone();
+            let there = home.join("another");
+            std::fs::create_dir(&there).unwrap();
+            configs.sandbox.cwd = CwdPath::new(there.clone()).unwrap();
+            refused(&configs, line);
+            assert!(!there.join(".exarch").exists() && text_of(&file).is_empty());
+            configs.sandbox.cwd = here;
 
             let line = propose(&configs, &root, ConfigFile::Project, GIVES).unwrap();
             std::fs::write(&file, "return [:]").unwrap();
