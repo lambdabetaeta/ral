@@ -925,8 +925,6 @@ mod tests {
         }
     }
 
-    /// No piece splits a character, and a line of just the cap is whole, even
-    /// where its `\r\n` comes in two writes.
     #[cfg(unix)]
     #[test]
     fn after_a_stop_words_that_nobody_reads_are_waited_for_once() {
@@ -943,6 +941,8 @@ mod tests {
         assert!(begun.elapsed() < waited + crate::process::TEARDOWN_GRACE);
     }
 
+    /// No piece splits a character, and a line of just the cap is whole, even
+    /// where its `\r\n` comes in two writes.
     #[test]
     fn a_long_watched_line_goes_out_in_pieces() {
         let node = SessionScope::default().child();
