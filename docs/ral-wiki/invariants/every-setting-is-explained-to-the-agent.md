@@ -4,7 +4,7 @@
 
 ## Why
 
-A person asks the agent how exarch is set, and the agent can see neither the README nor `exarch --help`, since its own binary is denied to it. The prompt holds only what every agent always needs and says where the rest is; a skill's description says when to open it. One fact has one home, and other texts name that home.
+A person asks the agent how exarch is set, and the agent can see neither the README nor `exarch --help`, since its own binary is denied to it. The prompt holds only what every agent always needs and says where the rest is; a skill's description says when to open it. One fact has one home, and other texts name that home. So `explain` of a builtin is its reference, and how to do a job with it is a skill: `exarch-agents` for helpers, `exarch-mcp` for an agent that stays in a chat.
 
 ## Where
 

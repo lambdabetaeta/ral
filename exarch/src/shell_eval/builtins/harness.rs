@@ -394,194 +394,35 @@ static HARNESS_BUILTINS_ARR: [BuiltinEntry; 7] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
-        r"exarch-agents <tag>  — delegate work, collect replies, and follow up with live agents.
+        r"exarch-agents <tag>  — start helper agents, steer them and read their replies. Every tag works in the foreground only: inside spawn { … }, watch, par or any stage of a pipeline it fails with `this host answers no enquiries`. `skill exarch-agents` says how to do a job with helpers. Every tag but list and read answers [live: Int, replied: Int]: the other live agents in your tree, and your helpers that hold a reply, read or not.
 
-Start a child
+exarch-agents `start [prompt: Str, name: Str, type: `amnemon|`mnemon, grant: G, model: M]
+  Start a helper and return at once; a notice comes when it replies, fails or stops, and `read fetches the reply. All five fields are required. name is 1–24 ASCII letters, digits, - or _, unique among live agents. Agents nest three deep below the one that answers to the person; their number is not limited. `amnemon has not your conversation; `mnemon has it up to this turn, then gets prompt. Both get a copy of your top-level bindings (not a block's parameters or `let`s), and of your cwd and environment as they are at the call, without live job handles; files are shared. G adds a restriction to your authority: `inherit (none), `confined, `read-only, `edit-only, `reasonable, or `restrict R, R being a record as grant R { … } takes (`explain grant`). M is `inherit, your own model, or `role <Str>, a role named in your prompt.
 
-    let plan = from-string < #'design.md'#
-    exarch-agents `start [
-      prompt: #'Review $plan against src/solver/. Reply [verdict: `ok|`revise, issues: [[file: Str, line: Int, why: Str]]].'#,
-      name: #'plan-review'#, type: `amnemon, grant: `read-only,
-      model: `inherit
-    ]
+    exarch-agents `start [prompt: 'Count the TODOs.', name: 'todos', type: `amnemon, grant: `read-only, model: `inherit]
 
-All five fields are required. name must be unique among live agents, 1–24 ASCII
-letters, digits, hyphens, or underscores. Agents nest three deep below the one
-that answers to the human; how many each starts is not limited. start returns immediately; a notice
-arrives when the child replies or ends. Do not poll for completion.
+exarch-agents `read <name>
+  [name: Str, reply: <value>] from your own helper, which may have ended. A /clear forgets earlier helpers. Refused, with the reason: another agent's helper, and one that is still working, failed, stopped or has no reply. The reply is checked against how your script uses it: a missing field fails at the read, with its path. Reading does not consume it: it stays until a message sets the helper to work again.
 
-Both types inherit a snapshot of your bindings, cwd, and environment, but not
-live job handles. Files remain shared. Later bindings in either shell do not
-update the other shell.
+exarch-agents `message [to: Str, text: Str]
+  Send a note to a running agent, or give your own helper that has replied more to do; it keeps its context and shell. Any live agent may be named. Your message to your own helper is owed a reply; any other is a note. Refused: your own name, a name no live agent has, an agent that listens, and another agent's helper at rest.
 
-- `amnemon starts without your conversation. Pass the task and binding names.
-- `mnemon inherits your conversation before this turn, then receives the new prompt.
+    exarch-agents `message [to: 'todos', text: 'Count the FIXMEs too.']
 
-Raw prompts keep references such as $plan literal. The child reads the binding;
-there is no need to interpolate or copy its contents into the prompt. Bound
-blocks are inherited too: define a helper once and ask the child to call it.
+exarch-agents `stop <name>
+  Cancel a descendant's current exchange and nothing else: its helpers work on, and it can still be messaged. No effect on a name that is absent or at rest. A live agent that is not your descendant is refused.
 
-Choose permissions and a model
+exarch-agents `dismiss <name>
+  End your own helper and all below it, wait until they have ended, and free its name. Refused for any other agent: only its parent may dismiss a grandchild.
 
-grant adds a restriction to your authority; it cannot grant anything you lack:
+exarch-agents `list
+  Your whole tree, you included: [[name: Str, spawner: `human|`agent Str, state: `busy|`waiting-on-agents|`replied|`waiting, idle-s: Int, elapsed-s: Int]]. `busy is at work; `waiting-on-agents has nothing in hand until a helper of its own replies; `replied and `waiting are at rest, with and without a reply. idle-s counts the seconds at rest, 0 while working; elapsed-s those since it started. It is for recovering names, not for waiting.
 
-- `inherit keeps your authority.
-- `confined permits working-tree and scratch I/O and local tooling, offline and without the GPU.
-- `read-only permits project reads; writes are limited to scratch; no GPU.
-- `edit-only permits project edits with system and editing tools; no git, no toolchains, no GPU.
-- `reasonable permits everyday development tooling, the GPU included.
-- `restrict R accepts a capability record as in grant [...] { ... }. A named
-  profile takes no environment variable from you; a record may: env: [].
+exarch-agents `reply <value>
+  For a helper or a headless run: hand the value to whoever started you. A conversing agent is refused. Data only: no blocks, handles or environments. A bare `reply is `reply (). Write it last: the value is deposited when the enclosing ral batch drains, and final prose delivers nothing. A helper keeps its own helpers and rests, and ends after five hours of rest (--agent-idle sets the limit) unless it still has something to take up; a message resumes it, a read does not. A headless run finishes. A person's dealings with a helper owe it nothing: its parent sees its status and gets no notice.
 
-Set non-overlapping write grants for concurrent editors. For example, this
-permits project reads and writes only under src/solver/, within your authority:
-
-    grant: `restrict [allow: [read: [`cwd #'.'#], write: [`cwd #'src/solver/'#]]]
-
-On Unix, preserve all parent-permitted reads while narrowing writes:
-
-    grant: `restrict [allow: [read: [`any], write: [`cwd #'src/solver/'#]]]
-
-The child's system prompt automatically shows its grant, including inherited
-restrictions. Messaging it does not change that grant.
-
-allow is complete about each subject that it names and leaves the others as they
-were, so neither example narrows what may run. read and write are one subject:
-naming either allows only listed writes. deny only takes away, and wins; to keep
-all as it was but writes in one folder: deny: [write: [`cwd #'tests/'#]].
-Programs allowed by name, path, or directory also become readable, subject to
-enclosing grants and to deny. Both sides take read, write, run, net, env, gpu,
-editor, and shell; explain grant gives their shapes.
-
-model is `inherit, your own model, or `role #'name'#, a model the human bound to that name at
-launch. Your system prompt lists any roles.
-
-Read a reply
-
-    let review = exarch-agents `read #'plan-review'#
-    $review[reply][issues]
-
-Returns [name: Str, reply: Value]. The reply is checked against the fields and
-types your script uses; a missing field is reported at read, with its path.
-Only your own children may be read, including ones that have ended. A clear
-forgets earlier children; a reply or Stop does not. A child still working,
-or one that failed or stopped, is refused with the reason. Reading does not consume
-the value: repeated reads return it until a follow-up sets the child to
-work again.
-
-Message a running or replied agent
-
-    exarch-agents `message [
-      to: #'plan-review'#, text: #'Check src/parser/ for the same issue. Return the same shape.'#
-    ]
-
-Steer running work with a correction or new information, or give a replied
-agent a follow-up task. A message can reach any other live agent in your tree,
-including a parent or sibling, while it works, but none that listens. A resting
-helper accepts only its parent or the human. A missing recipient or your own
-name is refused.
-A helper rests for five hours by default (--agent-idle sets the limit), then
-ends if there is nothing it may take up. A follow-up resumes it; reading does
-not extend its rest limit.
-
-Stay in a chat, or listen for other events of an MCP server
-
-    let server = 'http://127.0.0.1:8931/mcp'
-    exarch-agents `listen [
-      server: $server, event: 'message', arguments: [channel: 'ral', topic: 'deploys'],
-      name: 'deploys', model: `inherit,
-      grant: `restrict [allow: [read: [`cwd .], write: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]],
-      prompt: 'Answer questions about ral. Say nothing when nobody asks you.'
-    ]
-
-mcp-list gives the events of a server with the schemas of their arguments. All
-seven fields and every subject of the grant are required, and what the server
-refuses is told at once. This starts an agent called name, at rest. What comes
-is its mail: it wakes for it, remembers what was said, and reads what comes
-while it works at its next step. A chat server tells of the messages that
-mention it; with every_message: true in arguments, of all of others.
-
-Nothing it writes reaches the chat by itself: it answers only with the server's
-send tool, and sees what else was written there with read.
-
-It begins without your bindings or conversation, on a model and under a grant
-settled now, which must name the server in net. Strangers may write what it
-reads: give it no more than it needs. It may look, list and call, and set timers
-of its own (exarch-schedules), but no agent hears from it or may write to it.
-What it hears in one place it may repeat in another: start one for each. After
-50,000 answers in a day, counted from the first of them, it stops until a person
-writes to it; nothing else bounds what it spends.
-
-It listens until it is dismissed or closed, you /clear or end, or the server
-refuses it. A /clear of its own forgets what was said and ends its timers, but
-it goes on listening.
-
-Reply to your caller
-
-    exarch-agents `reply [verdict: `ok, issues: []]
-
-Available to spawned and headless agents; interactive roots converse with the
-user instead. Return first-order data: no blocks, handles, or environments.
-A bare `reply replies with (), as `reply () does.
-Write reply last: the value is deposited after the enclosing ral batch drains.
-Final prose alone does not deliver a reply. A child keeps its helpers and
-rests once its pending work settles; a headless root finishes. Human dealings
-with a helper are quiet and owe it nothing: its parent sees its status but
-receives no notice.
-
-Stop a descendant
-
-    exarch-agents `stop #'plan-review'#
-
-Cancels only its current exchange; its own helpers keep working. The agent
-remains available for follow-up messages. An absent or resting name is a no-op;
-a live agent outside your descendants is refused.
-
-Dismiss one of your own helpers
-
-    exarch-agents `dismiss #'plan-review'#
-
-Ends and joins that helper and its descendants, freeing its live name. You may
-dismiss only a helper you started, not a grandchild; its parent may dismiss it.
-
-List live agents
-
-    exarch-agents `list
-
-Returns your whole tree, including you:
-
-    [[name: Str, spawner: `human|`agent Str,
-      state: `busy|`waiting-on-agents|`replied|`waiting,
-      idle-s: Int, elapsed-s: Int]]
-
-spawner identifies the parent, or `human. state distinguishes working, waiting
-for descendants, parked with a reply, and parked without one. idle-s counts
-seconds since parking, zero while busy; elapsed-s counts seconds since birth.
-Use list to recover names or inspect the tree, not as a completion poll.
-
-Every operation but list and read returns [live: Int, replied: Int]. live
-counts other live agents in your tree; replied counts direct children holding
-a reply. Reading does not decrement replied, so it is not an unread count.
-
-Run independent tasks concurrently
-
-    let jobs = [
-      [name: #'notes-a'#, file: #'notes/a.md'#],
-      [name: #'notes-b'#, file: #'notes/b.md'#]
-    ]
-    for $jobs { |job|
-      let material = from-string < $job[file]
-      exarch-agents `start [
-        prompt: #'Summarise $material. Reply [topic: Str, claims: [Str]].'#,
-        name: $job[name], type: `amnemon, grant: `confined,
-        model: `inherit
-      ]
-    }
-
-Each child receives material as bound at its own start. The prompt stays literal;
-only the binding changes. After both completion notices, collect the replies:
-
-    map { |job| exarch-agents `read $job[name] } $jobs",
+exarch-agents `listen [server: Str, event: Str, arguments: <data>, name: Str, model: M, grant: G, prompt: Str]
+  Start an agent that hears a server's events (`skill exarch-mcp`). All seven fields are required; name, model and depth are as for start. grant must be `restrict, its allow naming every subject, if only as []: net must let the server be called, as your own grant must, and env may list only variables that your grants give, never `any. What the server refuses is told at once.",
         builtin_agents,
     ),
     BuiltinEntry::new(
@@ -700,7 +541,7 @@ whether a person spoke there.",
     BuiltinEntry::new(
         Cow::Borrowed("mcp-list"),
         scheme_mcp_list,
-        r"mcp-list <address>  — the tools of the MCP server at ADDRESS, and the events that it tells of: [tools: OFFERS, events: OFFERS, refused: [[name: String, why: String]]], where OFFERS is [[name: String, description: <some String | none>, input: String, output: <some String | none>]]. input and output are JSON schemas, as text: of a tool's arguments and result, or an event's arguments and what it says. What is refused cannot be used, and why says why. `explain exarch-agents` says how to listen for events.
+        r"mcp-list <address>  — the tools of the MCP server at ADDRESS, and the events that it tells of: [tools: OFFERS, events: OFFERS, refused: [[name: String, why: String]]], where OFFERS is [[name: String, description: <some String | none>, input: String, output: <some String | none>]]. input and output are JSON schemas, as text: of a tool's arguments and result, or an event's arguments and what it says. What is refused cannot be used, and why says why. `skill exarch-mcp` says how to listen for events.
 
     let offers = mcp-list 'https://mcp.example.com/mcp'
     map { |t| $t[name] } $offers[tools]

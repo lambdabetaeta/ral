@@ -54,9 +54,26 @@ In a helper's grant, a `grant` block or a `--restrict` file, `` allow: [net: [`m
 
 ## An agent that listens
 
-You can start an agent that stays in a chat, or hears other events of a server, such as changes to an issue. It remembers what was said. `explain exarch-agents` has the call and its limits.
+You can start an agent that stays in a chat, or hears other events of a server, such as changes to an issue:
 
-- The server must offer the events extension of the protocol, by polling.
-- exarch's source has two such servers, for Zulip and Discord. The person sets one up by https://github.com/lambdabetaeta/ral/tree/main/chat-servers
-- The agent has a tab, which shows what it hears. The person may type to it there. `/clear` makes it forget, and it goes on listening. `/close` ends it. `/branch` is refused.
-- `/quit` interrupts it until the exarchate is resumed.
+```ral
+let server = 'http://127.0.0.1:8931/mcp'
+exarch-agents `listen [
+  server: $server, event: 'message', arguments: [channel: 'ral', topic: 'deploys'],
+  name: 'deploys', model: `inherit,
+  grant: `restrict [allow: [read: [], write: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]],
+  prompt: 'Answer questions about ral. Say nothing when nobody asks you.'
+]
+```
+
+`explain exarch-agents` has the fields. `mcp-list` gives a server's events with the schemas of their arguments. The server must offer the events extension of the protocol, by polling.
+
+- It starts at rest, without your bindings or conversation, on a model and under a grant settled then. What the server tells of is its mail: it wakes for it, remembers what was said, and reads at its next step what comes while it works.
+- Nothing that it writes reaches the server by itself: it answers only with the server's tools.
+- Strangers may write what it reads: give it the least grant that does. What it hears in one place it may repeat in another, so start one for each.
+- It can call tools and set timers of its own (`exarch-schedules`), but it starts no agent, and no agent hears from it or writes to it.
+- After 50,000 answers of the model in a day, counted from the first of them, it stops until a person writes to it or clears it. Nothing else bounds what it spends.
+- It listens until it is dismissed or closed, you end or `/clear`, or the server or its grant refuses it.
+- It has a tab, which shows what it hears. The person may type to it there. `/clear` typed there makes it forget what was said and ends its timers, and it goes on listening. `/close` ends it. `/branch` is refused. `/quit` interrupts it until the exarchate is resumed.
+
+exarch's source has two such servers, for Zulip and Discord. The person sets one up by https://github.com/lambdabetaeta/ral/tree/main/chat-servers. Both tell of the messages that mention the agent; with `every_message: true` in `arguments`, of all the others' messages. It answers with their `send` and sees the rest of what was written with `read`.

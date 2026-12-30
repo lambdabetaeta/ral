@@ -60,7 +60,7 @@ exarch login http://127.0.0.1:8931/mcp < ~/chat-settings/zulip/token
 return [allow: [net: [`mcp 'http://127.0.0.1:8931/mcp']]]
 ```
 
-Then tell your agent, for instance: *Be in #general > deploys on Zulip; you may read this folder.* It starts an agent for that place, with a call such as this (`explain exarch-agents` says more):
+Then tell your agent, for instance: *Be in #general > deploys on Zulip; you may read this folder.* It starts an agent for that place, with a call such as this ([exarch-mcp](../exarch/data/skills/exarch-mcp/SKILL.md) says more):
 
 ```ral
 let server = 'http://127.0.0.1:8931/mcp'

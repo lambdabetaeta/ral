@@ -18,7 +18,7 @@
 ## Launched, not called
 
 - **A launch does not wait for an answer from the child.** The launch is a tool call whose result must be supplied before the next model request; the child's reply may outlive the turn. The parent keeps working and reads the typed reply by name.
-- The child starts from a snapshot of the parent's shell (bindings, working directory, environment) on its own mailbox, scopes and engine. Nothing the child does to its shell flows back; `reply` is the only return path. A live worker handle crosses only withheld ([[invariants/no-live-handle-reaches-a-child|no-live-handle-reaches-a-child]]).
+- The child starts from a snapshot of the parent's shell (top-level bindings, working directory, environment; not the locals of a block) on its own mailbox, scopes and engine. The names in a prompt are text: the child's scripts read them, and a script is checked against its session's bindings, each with its scheme. A local has none, and a block captures only the names in its own code. Nothing the child does to its shell flows back; `reply` is the only return path. A live worker handle crosses only withheld ([[invariants/no-live-handle-reaches-a-child|no-live-handle-reaches-a-child]]).
 - Memory is the launch's `type`: `amnemon` imports no history, so only the snapshot and the prompt cross; `mnemon` imports the parent's turns and gists and appends the prompt, sharing the provider's cache. Memory changes neither shell isolation nor authority.
 - Selective delegation is data flow: bind what a read answers and name the binding in an `amnemon` child's prompt.
 - A child's model is `inherit` or a `role` the human bound at launch; a role carries a provider, never a grant.

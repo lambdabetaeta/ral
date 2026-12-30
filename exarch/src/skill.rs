@@ -156,6 +156,7 @@ macro_rules! shipped {
 /// The skills compiled into exarch, as `(name, SKILL.md)`. They stand behind
 /// every root, so a project's or user's skill of the same name shadows one.
 pub(crate) const BUILTIN: &[(&str, &str)] = shipped![
+    "exarch-agents",
     "exarch-flags",
     "exarch-mcp",
     "exarch-models",
