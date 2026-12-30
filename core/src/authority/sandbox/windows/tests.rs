@@ -870,16 +870,17 @@ fn contained(launch: Launch, fs: FsProjection, offline: bool, image: &Path) -> P
 #[test]
 fn a_launch_that_cannot_be_confined_makes_no_child() {
     let ground = Ground::new(&std::env::temp_dir());
-    let own = std::env::current_exe().unwrap();
-    let folder = own.parent().unwrap().to_str().unwrap();
+    // A denied folder is walked, so one where no other test writes.
+    let out = ground.at(r"~\out");
+    let image = PathBuf::from(ground.at(r"~\out\plain.txt"));
     let begun = r"meet|~\v\w\begun|~\v\w\begun";
     for (read, write, deny, said) in [
         (&["/"][..], &[][..], &[][..], "opens every path"),
-        (&[], &["/"], &[folder], "opens every path"),
-        (&[], &[], &[folder], "starts no program"),
+        (&[], &["/"], &[out.as_str()], "opens every path"),
+        (&[], &[], &[out.as_str()], "starts no program"),
     ] {
         let fs = restricted(read, write, deny);
-        let launch = contained(doing(&ground, begun), fs, true, &own);
+        let launch = contained(doing(&ground, begun), fs, true, &image);
         let scope = SessionScope::default().child();
         match launch.spawn(Placement::Inherit, &scope).map(|_| ()) {
             Err(Unstarted::Refused(why)) => assert!(why.to_string().contains(said), "{why}"),
@@ -888,7 +889,12 @@ fn a_launch_that_cannot_be_confined_makes_no_child() {
     }
     let stopped = SessionScope::default().child();
     stopped.cancel(CancelCause::Cancelled);
-    let launch = contained(doing(&ground, begun), restricted(&[], &[], &[]), true, &own);
+    let launch = contained(
+        doing(&ground, begun),
+        restricted(&[], &[], &[]),
+        true,
+        &image,
+    );
     let ended = launch.spawn(Placement::Inherit, &stopped).map(|_| ());
     assert!(matches!(ended, Err(Unstarted::Stopped(_))), "{ended:?}");
     assert!(!ground.has(r"~\v\w\begun"));
