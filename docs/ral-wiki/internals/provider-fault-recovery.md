@@ -16,7 +16,7 @@ anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, 
 - `Transport`: a request that never produced a response, or a body that failed mid-flight. Nothing reached the model, so a re-issue can succeed.
 - `Terminal`: a request built wrong, an auth gap, a contract breach or a parse corruption. Retrying cannot help.
 
-The match is exhaustive, with no wildcard arm: a genai release that adds a variant fails to compile at `Fault::of` instead of defaulting to retry or to surface.
+What `Fault::of` does not name is `Terminal`. The match of the wording is exhaustive, so a genai release that adds a variant fails to compile there, and is judged here too.
 
 - `HttpError` is a `Response`.
 - `WebModelCall` and `WebAdapterCall` descend into the webc error: a failed status is a `Response` with its headers; a reqwest error goes to the reqwest rule; a 2xx whose body is not the JSON genai required is `Terminal`.
@@ -24,7 +24,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 - `ChatResponse` (a mid-stream error frame) is a `Response` whose body is kept whole. Its status is what `body_status` reads off the body's error object, nested or flat: a `code` that is a valid HTTP status (100 to 999), or the status that `documented_status`, the one table of names, gives its `code` or else its `type`. A name in no table leaves the status absent.
 - What genai's events drop is read off the raw frames into one `Seen` for each attempt. A `response.failed` of OpenAI's Responses reaches genai as a bare sentence, so its error object is kept there and judged as a `ChatResponse`; so is a prompt that Gemini blocked, which genai passes over. Where one was seen the attempt is that failure, whatever genai made of it, unless it was cancelled.
 - The reqwest rule: `Transport` exactly for connect, timeout, request, body and decode errors; a builder or redirect fault is `Terminal`.
-- Every request-building, auth, mapping and stream-parse variant is named in the `Terminal` arm. So is `StreamResponseNotSse`, a 2xx whose body is no event stream (a web page, say), as a 2xx that is not JSON is; a stream that is merely empty is not one.
+- Every request-building, auth, mapping and stream-parse variant is `Terminal`. So is `StreamResponseNotSse`, a 2xx whose body is no event stream (a web page, say), as a 2xx that is not JSON is; a stream that is merely empty is not one.
 
 ## Verdict: `ProviderError`
 

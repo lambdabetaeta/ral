@@ -27,7 +27,6 @@ use super::{ModelProtocol, Provider, ReplyAuthor, Toolset};
 use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// Who reads a request, and so writes its reply under `label`.
 pub(crate) struct Reader {
@@ -133,20 +132,16 @@ impl Reader {
 /// Name each call by its turn and its place in it, `t12_0`, and each result as
 /// its call.
 fn name_calls(turn: u64, messages: &mut [ChatMessage]) {
-    let mut names = HashMap::new();
+    // Results lie in the order of their calls.
+    let (mut calls, mut results) = (0, 0);
     for part in messages.iter_mut().flat_map(|message| &mut message.content) {
-        match part {
-            ContentPart::ToolCall(call) => {
-                let name = format!("t{turn}_{}", names.len());
-                names.insert(std::mem::replace(&mut call.call_id, name.clone()), name);
-            }
-            ContentPart::ToolResponse(response) => {
-                if let Some(name) = names.get(&response.call_id) {
-                    response.call_id.clone_from(name);
-                }
-            }
-            _ => {}
-        }
+        let (id, place) = match part {
+            ContentPart::ToolCall(call) => (&mut call.call_id, &mut calls),
+            ContentPart::ToolResponse(result) => (&mut result.call_id, &mut results),
+            _ => continue,
+        };
+        *id = format!("t{turn}_{place}");
+        *place += 1;
     }
 }
 

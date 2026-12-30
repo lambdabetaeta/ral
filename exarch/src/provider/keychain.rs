@@ -127,16 +127,18 @@ impl Keychain {
         let Some(entry) = manager else {
             return Ok(());
         };
-        self.state()?.sync()?;
-        let (verb, done) = match kept {
-            Some(key) => ("keep", entry.set_password(key)),
-            None => match entry.delete_credential() {
-                Err(keyring::Error::NoEntry) => ("forget", Ok(())),
-                done => ("forget", done),
-            },
+        let change = || {
+            let (verb, done) = match kept {
+                Some(key) => ("keep", entry.set_password(key)),
+                None => match entry.delete_credential() {
+                    Err(keyring::Error::NoEntry) => ("forget", Ok(())),
+                    done => ("forget", done),
+                },
+            };
+            done.map_err(|e| format!("could not {verb} the {id} key in {OS_VAULT_NAME}: {e}"))
         };
-        done.map_err(|e| {
-            let why = format!("could not {verb} the {id} key in {OS_VAULT_NAME}: {e}");
+        let synced = self.state().and_then(|state| state.sync());
+        synced.map_err(String::from).and_then(|()| change()).map_err(|why| {
             let Some(old) = old else {
                 return why;
             };

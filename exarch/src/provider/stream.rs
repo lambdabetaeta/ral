@@ -66,15 +66,15 @@ struct Seen {
 impl ChatFrameSink for Frames {
     fn on_frame(&self, _: &FrameCtx, frame: RawFrameRef<'_>) {
         // `[DONE]` is no JSON.
-        if let Ok(frame) = serde_json::from_str(frame.data) {
-            self.seen().fold(&frame);
+        if let Ok(data) = serde_json::from_str(frame.data) {
+            self.seen().fold(frame.event, &data);
         }
     }
 }
 
 impl Seen {
-    fn fold(&mut self, frame: &Value) {
-        let kind = frame.get("type").and_then(Value::as_str);
+    fn fold(&mut self, event: Option<&str>, frame: &Value) {
+        let kind = frame.get("type").and_then(Value::as_str).or(event);
         let error = matches!(kind, Some("error" | "response.failed"))
             || frame.get("error").is_some_and(|error| !error.is_null());
         if !error && !matches!(kind, Some("ping" | "keepalive")) {
@@ -94,11 +94,8 @@ impl Seen {
         let head = Served::deserialize(frame).unwrap_or_default();
         self.served.generation = self.served.generation.take().or(head.generation);
         self.served.provider = self.served.provider.take().or(head.provider);
-        if let Some(usage) = frame.get("usage")
-            && usage.get("is_byok") != Some(&Value::Bool(true))
-            && let Some(cost) = usage.get("cost").and_then(Value::as_f64)
-        {
-            self.cost = Some(cost);
+        if let Some(usage) = frame.get("usage").filter(|usage| usage.is_object()) {
+            self.cost = usage["cost"].as_f64().filter(|_| usage["is_byok"] != true);
         }
         if let Some(order) = &mut self.order {
             order.frame(frame);
@@ -377,6 +374,11 @@ mod tests {
         tokio::join!(frames.silence(began), async {
             say(50, r#"{"type":"content_block_delta"}"#).await;
             say(50, r#"{"type":"ping"}"#).await;
+            let ping = RawFrameRef {
+                event: Some("ping"),
+                ..frame("{}")
+            };
+            frames.on_frame(&ctx(), ping);
         });
         assert_eq!(began.elapsed().as_secs(), 110 * 60);
     }

@@ -1476,14 +1476,14 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
     };
     let dismissal: Next = |run| Line::Decision(run.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
     let resume: Next = |run| Line::Decision(opening(run, |_| {}));
-    let cases: [(AgentId, &[Next], u32); 7] = [
-        (ROOT, &[prompt, answer], 0),
-        (CHILD, &[failure], 0),
-        (CHILD, &[stop], 0),
-        (CHILD, &[dismissal], 1),
-        (ROOT, &[resume], 1),
-        (CHILD, &[], 1),
-        (CHILD, &[broken, dismissal], 2),
+    let cases: [(AgentId, &[Next], [u32; 2]); 7] = [
+        (ROOT, &[prompt, answer], [0, 0]),
+        (CHILD, &[failure], [0, 0]),
+        (CHILD, &[stop], [0, 0]),
+        (CHILD, &[dismissal], [1, 1]),
+        (ROOT, &[resume], [1, 1]),
+        (CHILD, &[], [0, 1]),
+        (CHILD, &[broken, dismissal], [2, 2]),
     ];
     for (case, (agent, after, unreported)) in cases.into_iter().enumerate() {
         let mut run = Seeded::new();
@@ -1495,6 +1495,11 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
             let line = next(&run);
             let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
         }
-        assert_eq!(run.log.spent().unreported, unreported, "case {case}");
+        let ledger = &run.log.ledger;
+        let counted = [ledger.usage(), ledger.spent()].map(|usage| usage.unreported);
+        assert_eq!(
+            counted, unreported,
+            "case {case}: the running total, and that at the end"
+        );
     }
 }

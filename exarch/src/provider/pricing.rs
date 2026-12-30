@@ -1,8 +1,8 @@
 //! Per-token pricing and model capabilities from `OpenRouter`'s
 //! `GET /api/v1/models`, read once per process and kept on disk for a day.
 //!
-//! OR republishes the upstream cards verbatim, so the one catalog prices
-//! Anthropic, `OpenAI` and `OpenRouter` models alike. `DeepSeek` is the
+//! OR republishes the upstream cards verbatim, so the one catalog prices each
+//! maker's own API; of its own turns it states the cost. `DeepSeek` is the
 //! exception: its entries there are third-party routes at their own rates,
 //! and its own API bills by a clock, so native `DeepSeek` traffic prices off
 //! `deepseek_price`.

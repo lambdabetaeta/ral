@@ -132,7 +132,7 @@ Six layers, each with a different relationship to staleness:
 - [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread is offered items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
 - [[internals/resume|resume]] — Resume validates without mutation, reconciles surviving decisions, and restores open lives without replaying work.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
-- [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 5xx, a transport failure or a waitable 429 is retried.
+- [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 408, a 5xx, a transport failure or a waitable 429 is retried.
 
 ## invariants/ — the hard rules
 
