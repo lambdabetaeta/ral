@@ -334,7 +334,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let prefix = scanned(dir);
     assert!(!prefix.replay.forest().get(child.id()).unwrap().is_open());
     assert!(prefix.replay.context(child.id()).is_none());
-    let mut blocks = Blocks::<()>::new();
+    let mut blocks = Blocks::<()>::default();
     let mut patched = None;
     for row in prefix.records(child.id()).unwrap() {
         let row = row.unwrap();

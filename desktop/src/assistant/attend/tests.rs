@@ -11,6 +11,7 @@ use exarch::product::{EXARCH_PRODUCT, Product, Workspace};
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
 use exarch::provider::{Provider, ProviderSource, ToolCall, Toolset, Tuning, UpstreamList};
+use exarch::record::AgentCommand;
 use exarch::vm::{Mounts, SharedFolder};
 use exarch::window::{scripted, scripted_elsewhere};
 use ral_core::authority::policy::Baseline;
@@ -428,7 +429,7 @@ fn a_past_is_only_drawn_and_then_comes_what_there_is_now() {
     );
     let opening = (out.updates.iter()).position(|update| update["type"] == "opening");
     let mut before = out.updates[..opening.unwrap()].to_vec();
-    before.retain(|update| update["type"] == "events");
+    before.retain(|update| update["type"] == "blocks");
     let before = json!(before).to_string();
     assert!(before.contains("first") && before.contains("one") && !before.contains("second"));
     assert_eq!(out.of("folders")[0]["folders"].as_array().unwrap().len(), 1);
@@ -455,9 +456,9 @@ fn a_past_shows_what_a_closed_helper_changed() {
         }
     });
     let _ = out.line("\"dismiss\"", 0);
-    let events = out.of("events").into_iter();
-    let mut events = events.flat_map(|update| update["events"].as_array().unwrap());
-    assert!(events.any(|event| event["type"] == "card" && event.to_string().contains("b.txt")));
+    let mut blocks =
+        (out.of("blocks").into_iter()).flat_map(|update| update["blocks"].as_array().unwrap());
+    assert!(blocks.any(|at| at[1]["kind"] == "card" && at.to_string().contains("b.txt")));
 }
 
 #[test]
@@ -620,7 +621,7 @@ fn a_stop_for_a_job_that_is_over_does_nothing() {
                     let _ = go.send(());
                 }
                 // "kept" joins the second job, or makes a third.
-                "events" => read |= update.to_string().contains(r#""text":"kept""#),
+                "blocks" => read |= update.to_string().contains(r#""text":"kept""#),
                 "job_done" => {
                     done += 1;
                     if done == 1 {
@@ -658,13 +659,13 @@ fn a_rewind_is_made_with_the_words_behind_it_refused_and_the_brief_told_again() 
                         _ => ask(page, Request::End),
                     }
                 }
-                "events" if update.to_string().contains("\"rewound\"") => {
+                "blocks" if update.to_string().contains("\"rewind\"") => {
                     ask(page, send("third"));
                 }
                 _ => {}
             }
         });
-    assert_eq!(out.backs(), [json!(["behind"])]);
+    assert_eq!(out.backs(), [json!(["behind"]), json!(["first"])]);
     assert!(out.whys()[0].contains("being rewound"));
     assert_eq!(out.told(), [true, false, true]);
 }
@@ -689,7 +690,7 @@ fn a_rewind_the_agent_cannot_make_leaves_the_conversation_going() {
                             ask(page, Request::End);
                         }
                     }
-                    "events" if !sent && update.to_string().contains("\"error\"") => {
+                    "blocks" if !sent && update.to_string().contains("\"error\"") => {
                         sent = true;
                         ask(page, send("second"));
                     }
@@ -697,7 +698,7 @@ fn a_rewind_the_agent_cannot_make_leaves_the_conversation_going() {
                 }
             });
     assert_eq!(done, 2);
-    assert!(!out.says("\"rewound\""));
+    assert!(!out.says("\"rewind\""));
 }
 
 #[test]
@@ -724,7 +725,7 @@ fn a_rewind_is_refused_while_the_agent_works_and_while_a_message_waits() {
     let whys = out.whys();
     assert!(whys[0].contains("still working"), "{whys:?}");
     assert!(whys[1].contains("waiting to be sent"), "{whys:?}");
-    assert!(!out.says("\"rewound\""));
+    assert!(!out.says("\"rewind\""));
 }
 
 #[test]
@@ -739,7 +740,7 @@ fn a_rewind_behind_a_change_stays_behind_it() {
                     ask(page, add(1, &extra));
                     ask(page, Request::Rewind(1));
                 }
-                "events" if update.to_string().contains("\"rewound\"") => {
+                "blocks" if update.to_string().contains("\"rewind\"") => {
                     ask(page, Request::End);
                 }
                 _ => {}
@@ -761,7 +762,7 @@ fn every_job_is_settled_before_the_next_begins() {
             .asking([send("one")])
             .run("attend-long", |update, page| {
                 match update["type"].as_str().unwrap() {
-                    "events" if !sent && update.to_string().contains("a line") => {
+                    "blocks" if !sent && update.to_string().contains("a line") => {
                         sent = true;
                         ask(page, send("next"));
                     }
@@ -984,7 +985,7 @@ fn words_on_their_way_back_come_before_the_end() {
             }
         });
     // Back, unless the agent had read it first; and then that is shown.
-    let read = out.says(r#""type":"human","text":"x""#);
+    let read = out.says(r#""kind":"prompt","text":"x""#);
     assert_eq!(
         out.backs().len() + usize::from(read),
         1,
@@ -1022,6 +1023,55 @@ fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
     assert!(out.log.contains("\"text\":\"x\"") && !out.log.contains("\"withdrawn\""));
     assert_eq!(out.backs(), Vec::<Value>::new());
     assert!(out.says(r#""request":1,"outcome":{"outcome":"refused""#));
+}
+
+/// Neither settles the job that it ends.
+#[test]
+fn a_clear_or_a_close_in_a_job_from_elsewhere_ends_it() {
+    for command in [AgentCommand::Clear, AgentCommand::Close] {
+        let closes = matches!(command, AgentCommand::Close);
+        let (first, go) = gated("one");
+        let mut scenario = scenario(Script::new().then(first).then(Reply::text("two")));
+        let (to, elsewhere) = mpsc::channel::<Box<dyn FnMut(AgentCommand) + Send>>();
+        scenario.before = Box::new(move |host| {
+            let mut act = host.another_window();
+            // So that the exarchate goes on without the first session.
+            act(AgentCommand::New { name: None });
+            to.send(Box::new(act)).unwrap();
+        });
+        let (mut done, mut command, mut go) = (0, Some(command), Some(go));
+        let out =
+            scenario
+                .asking([send("go")])
+                .run("attend-elsewhere", |update, page| {
+                    match update["type"].as_str().unwrap() {
+                        "job_began" => {
+                            if let Some(command) = command.take() {
+                                elsewhere.recv().unwrap()(command);
+                                drop(go.take());
+                            }
+                        }
+                        "job_done" => {
+                            done += 1;
+                            match done {
+                                1 => ask(page, send("late")),
+                                _ => ask(page, Request::End),
+                            }
+                        }
+                        "back" if closes => ask(page, Request::End),
+                        _ => {}
+                    }
+                });
+        assert_eq!(out.of("live").last().unwrap()["now"]["state"], "ready");
+        let jobs = out.kinds(&["job_began", "job_done"]);
+        if closes {
+            assert_eq!(jobs, ["job_began", "job_done"]);
+            assert_eq!(out.backs(), [json!(["late"])]);
+            assert_eq!(out.whys(), [FINISHED]);
+        } else {
+            assert_eq!(jobs, ["job_began", "job_done", "job_began", "job_done"]);
+        }
+    }
 }
 
 #[test]
@@ -1092,7 +1142,7 @@ fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() 
             drop(go.take());
         }
     });
-    if out.read("x") && out.says(r#""type":"human","text":"x""#) {
+    if out.read("x") && out.says(r#""kind":"prompt","text":"x""#) {
         return;
     }
     if out.backs().is_empty() {
@@ -1186,7 +1236,7 @@ fn one_elsewhere_with_another_session_is_left_before_any_words_are_sent() {
     let mut scenario = scenario(Script::new()).asking([send("x")]);
     scenario.spare.push(Script::new());
     scenario.before = Box::new(|host| {
-        host.open_another();
+        host.another_window()(AgentCommand::New { name: None });
         let log = host.run_dir().path().join("record.jsonl");
         let born = || {
             let log = std::fs::read_to_string(&log).unwrap();

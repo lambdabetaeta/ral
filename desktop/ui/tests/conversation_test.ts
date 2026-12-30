@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 
 import { $, answers, asked, say } from "./page.ts";
-import { blocks } from "../js/chat-document.js";
+import { groups } from "../js/chat-document.js";
 import { enterDraft, forget, newConversation, openRow } from "../js/conversation.js";
 import { loadModelMenu } from "../js/model-menu.js";
 import { loadProduct } from "../js/product.js";
@@ -49,7 +49,7 @@ Deno.test("words that came back in doubt while their conversation was put away a
   equal(box(), "sent");
   const opening = { account: "a", model: "m", effort: null, via: null };
   say({ attempt: await attempt("open_conversation"), update: { type: "opening", opening, run: "/there/a" } });
-  equal(blocks.at(-1)?.text, "in doubt");
+  equal(groups().at(-1)?.[0].text, "in doubt");
 });
 
 const opening = { account: "a", model: "m", effort: null, via: null };
@@ -160,8 +160,8 @@ Deno.test("whether to stop the commands is asked in the transcript, and only its
   say({ attempt: here, update: { type: "folders", folders: [folder] } });
   const outcome = { outcome: "busy", folder: 0, message: "in use" };
   say({ attempt: here, update: { type: "folder_changed", request: 1, outcome } });
-  const { text, act } = blocks.at(-1)!;
-  equal([text, act.label, asked.at(-1)![0]], ["in use", "Stop every command", "list_conversations"]);
-  act.run();
+  const { text, act } = groups().at(-1)![0];
+  equal([text, act!.label, asked.at(-1)![0]], ["in use", "Stop every command", "list_conversations"]);
+  act!.run();
   equal(asked.at(-1)![1].change, { change: "withdraw", folder: 0, survivors: "stop" });
 });

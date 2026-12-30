@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 776944f94
-generated_at_date: 2026-12-29
+generated_at_commit: a110b895c
+generated_at_date: 2026-12-30
 covers_paths: [desktop/]
 ---
 
@@ -18,7 +18,7 @@ The layers depend downward only: page messages < assistant < page narration and 
 
 ## Page messages
 
-- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `SharedFolderDto`, `SharedFolderId`, `shared_folders`, `FolderRequestId`, `ConversationRow`, `ElsewhereRow`.
+- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate`, whose `Blocks` and `Live` are all that is drawn, `PageBlock`, `Entry`, `Withdrawal::of`, `FolderOutcome::of`, `SharedFolderDto`, `SharedFolderId`, `shared_folders`, `FolderRequestId`, `ConversationRow`, `ElsewhereRow`.
 - A pasted file's bytes are made to fit in Rust, off the window's thread. The page holds the `Picture` that comes of it and sends it back as it is, so nothing is decoded twice.
 
 ## Assistant
@@ -31,7 +31,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Page narration and IPC
 
-- `page/page_view.rs`: `PageView` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works. A picture's row stands under the message that brought it. A file that the root gave is a `File`, with a Save, only where the run's folder is on this computer.
+- `page/page_view.rs`: `PageView` steps the fold that the terminal has, `exarch::record::Blocks`, and `news` says which places of it have changed ([[invariants/a-block-is-known-by-its-place|a-block-is-known-by-its-place]]). **It alone decides what the page is silent about**: the root's records are folded, of any other agent only what it changed, surfaced and spent. A slot says what is drawn where the kind of a block does not: a picture under its message, a file with a Save (only where the run's folder is on this computer), an urgent failure, what a request cost. `live` is what no line says: the unfinished answer, the state, how many helpers work.
 - `page/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
@@ -46,7 +46,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 ## UI
 
 - `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`, where `page.ts` stands in for the page and the shell).
-- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `conversations.js`, `projector.js`, `pictures.js` (the strip of pictures in the box), `folders.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
+- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `conversations.js`, `pictures.js` (the strip of pictures in the box), `folders.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js` (the list of blocks, and the window's own words under them), `projector.js` (an element for each group of them), `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
 - **An answer's own HTML is prose and nothing else.** `math.js` admits by a list the tags and attributes that Markdown needs (`PROSE`): none names an element, takes input, or has a class or a style. `$` (`dom.js`) knows the app's elements as they stood in `index.html`, so nothing drawn later can stand for one. Pictures from elsewhere are not fetched, by the page's own policy (`tauri.conf.json`).
 - `conversations.js` draws the column beside every screen but the failed one: the app's conversations (open one, Close, Remove, "Keep open for"), read again on focus, once a minute and at any attempt's opening, job or end, only the latest answer drawn. Below it is a heading for each place, asked when it is opened (`askPlace`); `keyOf` names what lives there. `conversation.js` holds the one attempt in the window: a new draft or another row leaves the one before, which goes on by itself; only Close ends it.
 

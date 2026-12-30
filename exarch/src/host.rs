@@ -111,21 +111,25 @@ impl Host {
         self.fleet.launch.run_dir()
     }
 
-    /// Have another session opened from the first one.
+    /// Act on the first session as another window does.
     ///
     /// # Panics
-    /// The first one takes no action.
+    /// The action given takes no line.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn open_another(&self) {
+    pub fn another_window(&self) -> impl FnMut(crate::record::AgentCommand) + Send + 'static {
         use crate::agent_directory::{ActionId, UserAction};
-        use crate::record::{AgentCommand, AgentId, Token};
-        let id = ActionId {
-            window: Token::mint().unwrap(),
-            action: 1,
-        };
-        let open = UserAction::Command(AgentCommand::New { name: None });
-        let line = self.directory().act(id, AgentId::new(0), open);
-        assert!(line.is_ok_and(|line| line.is_some()));
+        use crate::record::{AgentId, Token};
+        let (directory, window) = (self.directory(), Token::mint().unwrap());
+        let mut action = 0;
+        move |command| {
+            action += 1;
+            let id = ActionId {
+                window: window.clone(),
+                action,
+            };
+            let line = directory.act(id, AgentId::new(0), UserAction::Command(command));
+            assert!(line.is_ok_and(|line| line.is_some()));
+        }
     }
 
     /// End the fleet and join the human's children, returning their teardown failures.

@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
 use crate::bus::UserAction;
-use crate::bus::{AgentAddress, commits_after};
+use crate::bus::{AgentAddress, SentStates, commits_after};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{AgentCommand, Control, Cursor, Record, Status, Transcript, ViewEvent, Voice};
@@ -226,7 +226,11 @@ fn a_chat_that_calls_a_tool_goes_on_in_words() {
 #[test]
 fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let mut agent = Agent::for_test("system").unwrap();
-    let script = Script::new().then(Reply::panicking());
+    let emitter = agent.emitter().clone();
+    let script = Script::new().then(Reply::empty().meanwhile(move || {
+        emitter.transient(Transient::Token("half".into()));
+        panic!("scripted host panic");
+    }));
     set_provider(&mut agent, scripted("test-model", script));
     let since = here(&agent.fleet.log);
     let panicked = human_exchange(&mut agent, "crash");
@@ -234,6 +238,9 @@ fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
         matches!(&panicked, Err(Cause::Panicked(text)) if text.starts_with(WORKER_PANIC_PREFIX))
     );
     assert!(agent.is_ready());
+    let live =
+        (agent.fleet.log.live()).look(|state| state.agents.changed(&mut SentStates::default()));
+    assert!(live.iter().all(|update| update.answer.add.is_empty()));
     settle(&mut agent, panicked);
     set_provider(&mut agent, replying(&["42"]));
     let recovered = human_exchange(&mut agent, "recover");

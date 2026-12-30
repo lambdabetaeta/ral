@@ -22,7 +22,7 @@ use super::rail::{self, RailKind};
 use super::row::Row;
 use super::text::is_blank;
 use crate::card::{self, Card, Change};
-use crate::record::{BlockKind, Burst, Event, INVALID_INPUT, Sign};
+use crate::record::{BlockKind, Burst, Event, INVALID_INPUT, Sign, or_a_picture};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
@@ -100,7 +100,7 @@ impl<'a> Shape<'a> {
                 ..
             }
             | K::Event(event) => Self::Event(event),
-            K::Prompt { text, .. } => Self::Prompt(text),
+            K::Prompt { text, .. } => Self::Prompt(or_a_picture(text)),
             K::Tool { cmd, .. } if cmd == INVALID_INPUT => Self::Nothing,
             K::Tool { cmd, .. } => Self::Tool(cmd),
             // An effect no call owns reads as an unframed line.

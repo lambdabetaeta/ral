@@ -29,7 +29,7 @@ pub(super) struct Mirror {
 impl Mirror {
     pub(super) fn new(agent: AgentSlot, thinking: Detail) -> Self {
         Self {
-            fold: Blocks::new(),
+            fold: Blocks::default(),
             agent,
             thinking,
             stale: 0,

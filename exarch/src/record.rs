@@ -67,8 +67,7 @@ pub(crate) use remote::MachineBoot;
 pub use remote::RemoteEngine;
 pub use remote::Token;
 pub use schedules::Schedules;
-pub use view::Verdict;
-pub(crate) use view::{Block, BlockKind, Blocks, Burst, Call, Delta, Member};
+pub use view::{Block, BlockKind, Blocks, Burst, Call, Delta, Member, Verdict};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
 // run by it.

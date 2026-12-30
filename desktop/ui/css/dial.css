@@ -1,4 +1,4 @@
-    /* The process dial rotates through closed, intents, then scripts/cards/telemetry.
+    /* The process dial rotates through closed, heads, then scripts, what is beneath and costs.
        Surfaced cards stand in the transcript. */
     .dial {
       /* Prevent overflow:hidden from letting flex shrink and clip the dial. */
@@ -78,7 +78,6 @@
     .dial.empty-body .dial-body { display: none; }
 
     .dial-entry { display: flex; flex-direction: column; gap: 6px; }
-    .dial-entry-head { font-size: 12.5px; font-weight: 600; color: var(--ink); }
     .dial-script {
       margin: 0;
       font-family: var(--mono);
@@ -107,8 +106,8 @@
       overflow-wrap: anywhere;
       color: var(--ink-faint);
     }
-    /* An event is a line of the step, not a card of its own; what is beneath it stands in. */
-    .dial-event .mark-card {
+    /* A line of a step, and what is beneath it, are no cards of their own. */
+    .dial-entry .mark-card {
       gap: 4px;
       padding: 0;
       background: none;
@@ -117,5 +116,5 @@
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
-    .dial-event .mark-card > * + * { padding-left: 2ch; }
-
+    .dial-entry .dial-entry-head { font-weight: 600; }
+    .dial-entry > * ~ .mark-card { padding-left: 2ch; }

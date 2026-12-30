@@ -470,6 +470,15 @@ impl Window {
         self.live.get(&agent)
     }
 
+    /// How many agents but `root` live and have work outstanding.
+    #[must_use]
+    pub fn others_at_work(&self, root: AgentId) -> u32 {
+        let at_work = self.live.iter().filter(|&(&agent, live)| {
+            agent != root && self.lives(agent) && live.vitals.state.pending()
+        });
+        u32::try_from(at_work.count()).unwrap_or(u32::MAX)
+    }
+
     /// The time by the run's clock.
     pub(crate) fn now(&self) -> u64 {
         let since = u64::try_from(self.greeted.elapsed().as_millis()).unwrap_or(u64::MAX);

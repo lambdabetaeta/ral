@@ -91,21 +91,19 @@ fn reads(call: &Call) -> Vec<&str> {
         .collect()
 }
 
+/// A person's own words: a prompt where they open `turn`, else a steering line.
+fn prompt(text: &str, turn: Option<u64>) -> Transcript {
+    let (text, voice) = (text.into(), Voice::Human);
+    match turn {
+        Some(turn) => Transcript::UserPrompt { turn, text, voice },
+        None => Transcript::Steering { text, voice },
+    }
+}
+
 /// A rewind cuts the view back to the first block that is a turn at or
 /// past the anchor; a steering line opens no turn and never anchors one.
 #[test]
 fn a_rewind_cuts_from_the_anchors_first_block() {
-    let prompt = |text: &str, turn| match turn {
-        Some(turn) => Transcript::UserPrompt {
-            turn,
-            text: text.into(),
-            voice: Voice::Human,
-        },
-        None => Transcript::Steering {
-            text: text.into(),
-            voice: Voice::Human,
-        },
-    };
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, prompt("one", Some(1)));
     let _ = step(&mut memo, 2, started(2));
@@ -143,6 +141,29 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
     assert_eq!(head(&memo.blocks()[3]), "rewind [turn 3]");
     let _ = step(&mut memo, 11, Transcript::Rewound { anchor: 1 });
     assert_eq!(memo.blocks().len(), 1);
+}
+
+#[test]
+fn blank_words_are_held_blank_and_offered_as_a_picture() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, prompt(" ", Some(1)));
+    assert!(matches!(memo.blocks()[0].kind(), BlockKind::Prompt { text, .. } if text == " "));
+    assert_eq!(memo.prompts().collect::<Vec<_>>(), [(1, "(a picture)")]);
+}
+
+/// A stopped request leaves a turn rule of the next prompt's number; the cut
+/// is made at the prompt.
+#[test]
+fn a_rewind_to_a_prompt_keeps_what_stood_before_it() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, prompt("one", Some(1)));
+    let _ = step(&mut memo, 2, started(2));
+    let _ = step(&mut memo, 3, Forensic::Cancelled);
+    let _ = step(&mut memo, 4, prompt("two", Some(2)));
+    let _ = step(&mut memo, 5, answer_row("yes"));
+    let _ = step(&mut memo, 6, Transcript::Rewound { anchor: 2 });
+    assert_eq!(memo.blocks().len(), 4);
+    assert_eq!(head(&memo.blocks()[2]), "turn cancelled");
 }
 
 /// A turn rule interior to a burst is a member of it, so a rewind to that

@@ -463,13 +463,13 @@ impl Headless<'_> {
         match fold.step(rec).0 {
             Delta::Opened(n) => {
                 let first = fold.blocks().len().saturating_sub(n);
-                for block in fold.blocks().range(first..) {
+                for block in &fold.blocks()[first..] {
                     self.print_block(block.kind());
                 }
             }
             // A rewind cuts first and opens its event after.
             Delta::Joined | Delta::Cleared | Delta::Rewound => {
-                if let Some(block) = fold.blocks().back() {
+                if let Some(block) = fold.blocks().last() {
                     self.print_block(block.kind());
                 }
             }

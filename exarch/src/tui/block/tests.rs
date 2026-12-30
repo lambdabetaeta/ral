@@ -9,7 +9,7 @@ use crate::record::{
 
 /// The first block a fold makes of `record`.
 fn block_of(record: Record) -> Blocks<BlockState> {
-    let mut fold = Blocks::new();
+    let mut fold = Blocks::default();
     let at = Locus::placeholder(Seq::new(1, 0));
     let _ = fold.step(&Recorded::new(AgentId::new(0), at, 0, record));
     if let Some((kind, state)) = fold.slot_mut(0) {

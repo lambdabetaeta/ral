@@ -129,13 +129,26 @@ fn numbers(text: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The words that came back, first those that the agent has surely not read, then the others.
-fn words_back(out: &Outcome) -> [Vec<u32>; 2] {
+/// The words of one `back`.
+fn returned(back: &Value) -> impl Iterator<Item = u32> {
+    let texts = back["messages"].as_array().unwrap().iter();
+    texts.flat_map(|text| numbers(text["text"].as_str().unwrap()))
+}
+
+/// The words that came back, first those that the agent has surely not read, then the others. One
+/// that a rewind gave back, right after saying so, is counted where it was `read`.
+fn words_back(out: &Outcome, read: &[u32]) -> [Vec<u32>; 2] {
+    let rewound: Vec<u32> = (out.updates.windows(2))
+        .filter(|two| two[0].to_string().contains("\"rewind\"") && two[1]["type"] == "back")
+        .flat_map(|two| returned(&two[1]))
+        .filter(|word| read.contains(word))
+        .collect();
     [false, true].map(|unsure| {
         let backs = out.of("back").into_iter();
         let backs = backs.filter(|back| (back["why"] == driver::UNSURE) == unsure);
-        let texts = backs.flat_map(|back| back["messages"].as_array().unwrap());
-        (texts.flat_map(|text| numbers(text["text"].as_str().unwrap()))).collect()
+        (backs.flat_map(returned))
+            .filter(|word| !rewound.contains(word))
+            .collect()
     })
 }
 
@@ -172,7 +185,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         });
         let said = asking.join().unwrap();
         let read = words(&out.log, &["user_prompt", "steering"]);
-        let back = words_back(&out).concat();
+        let back = words_back(&out, &read).concat();
         let why = format!("seed {seed}, said {said:?}, read {read:?}, back {back:?}");
         assert!(said.is_ok(), "it stalled: {why}");
         assert!(read.is_sorted(), "read out of order: {why}");
@@ -233,10 +246,10 @@ fn whatever_line_the_link_is_cut_after_no_word_is_lost_or_doubled_unsaid() {
             }
         });
         let said = asking.join().unwrap();
-        let [unread, unsure] = words_back(&out);
         // What a Recall or a Stop withdrew is read by nobody.
         let withdrawn = out.log.rfind("\"withdrawn\":{").unwrap_or(0);
         let mut found = words(&out.log, &["user_prompt", "steering"]);
+        let [unread, unsure] = words_back(&out, &found);
         let since = out.log[withdrawn..]
             .find('\n')
             .map_or(0, |end| withdrawn + end + 1);

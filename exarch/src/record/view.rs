@@ -24,7 +24,7 @@ use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 /// A group of [`ViewEvent`] records or an [`Event`] in the view.
 #[derive(Debug)]
@@ -146,7 +146,7 @@ impl Call {
         self.verdict
     }
 
-    pub(crate) fn effects(&self) -> &[Effect] {
+    pub fn effects(&self) -> &[Effect] {
         &self.effects
     }
 
@@ -247,8 +247,9 @@ pub enum Delta {
     clippy::struct_field_names,
     reason = "the memo is the blocks; the field can only be called that"
 )]
+#[derive(Default)]
 pub struct Blocks<S = ()> {
-    blocks: VecDeque<Block<S>>,
+    blocks: Vec<Block<S>>,
     /// Cumulative usage this session has billed, per the forensic usage trail.
     usage: Usage,
     /// The last turn's prompt size — the context gauge's numerator.
@@ -256,19 +257,10 @@ pub struct Blocks<S = ()> {
     context_window: Option<u64>,
     /// The last record that opened a block or joined one recorded a failure.
     failing: bool,
-    /// High-water [`Seq`]: a record at or below it has been folded already,
-    /// which is what makes a step idempotent.
-    seen: Option<Seq>,
-}
-
-impl Default for Blocks {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl<S: Default> Blocks<S> {
-    pub fn blocks(&self) -> &VecDeque<Block<S>> {
+    pub fn blocks(&self) -> &[Block<S>] {
         &self.blocks
     }
 
@@ -312,20 +304,15 @@ impl<S: Default> Blocks<S> {
     /// Whether the next thinking record lands in the tail's burst.
     pub fn takes_thinking(&self) -> bool {
         matches!(
-            self.blocks.back().map(Block::kind),
+            self.blocks.last().map(Block::kind),
             Some(BlockKind::Burst(_))
         )
     }
 
     /// Fold one witnessed fact in, reporting what it moved and handing back
-    /// the blocks a clear dropped.  A record the memo has already folded
-    /// moves nothing, so the same log stepped twice and stepped once are the
-    /// same memo.
+    /// the blocks a clear dropped.
     pub fn step(&mut self, record: &Recorded<Record>) -> (Delta, Vec<Block<S>>) {
         let seq = record.locus().seq();
-        if self.seen.is_some_and(|folded| seq <= folded) {
-            return (Delta::Quiet, Vec::new());
-        }
         let cleared = matches!(record.value(), Record::Transcript(Transcript::Cleared))
             .then(|| std::mem::take(&mut self.blocks))
             .unwrap_or_default();
@@ -347,21 +334,20 @@ impl<S: Default> Blocks<S> {
                 )
             );
         }
-        self.seen = Some(seq);
-        (delta, cleared.into())
+        (delta, cleared)
     }
 
     /// Set a printer's own block at the tail — chrome drawn between records.
     /// It is a block like any other: it closes the tail.
     pub fn aside(&mut self, slot: S) {
-        self.blocks.push_back(Block {
+        self.blocks.push(Block {
             kind: BlockKind::Aside,
             slot,
         });
     }
 
     fn open(&mut self, kind: BlockKind) -> Delta {
-        self.blocks.push_back(Block {
+        self.blocks.push(Block {
             kind,
             slot: S::default(),
         });
@@ -390,7 +376,7 @@ impl<S: Default> Blocks<S> {
         if let Some(Block {
             kind: BlockKind::Burst(burst),
             ..
-        }) = self.blocks.back_mut()
+        }) = self.blocks.last_mut()
         {
             burst.members.push(member);
             return Delta::Joined;
@@ -413,7 +399,7 @@ impl<S: Default> Blocks<S> {
                     deferred: tail_deferred,
                 },
             ..
-        }) = self.blocks.back_mut()
+        }) = self.blocks.last_mut()
             && *tail_deferred == deferred
         {
             changes.push(change);
@@ -489,13 +475,13 @@ impl<S: Default> Blocks<S> {
             Transcript::UserPrompt {
                 turn, text, voice, ..
             } if *voice != Voice::Relay => self.open(BlockKind::Prompt {
-                text: or_a_picture(text).to_owned(),
+                text: text.clone(),
                 turn: Some(*turn),
                 arrival: event,
             }),
             Transcript::Steering { text, voice, .. } if *voice != Voice::Relay => {
                 self.open(BlockKind::Prompt {
-                    text: or_a_picture(text).to_owned(),
+                    text: text.clone(),
                     turn: None,
                     arrival: event,
                 })
@@ -609,17 +595,6 @@ impl<S: Default> Blocks<S> {
 }
 
 impl<S> Blocks<S> {
-    pub fn new() -> Self {
-        Self {
-            blocks: VecDeque::new(),
-            usage: Usage::default(),
-            last_input: 0,
-            context_window: None,
-            failing: false,
-            seen: None,
-        }
-    }
-
     /// The resident prompts that opened a turn, oldest first,
     /// each with the turn it opened — what `/rewind` offers.
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
@@ -632,7 +607,7 @@ impl<S> Blocks<S> {
             else {
                 return None;
             };
-            Some((*turn, text.as_str()))
+            Some((*turn, or_a_picture(text)))
         })
     }
 
@@ -642,10 +617,15 @@ impl<S> Blocks<S> {
         self.rewind_at(anchor).map(|(at, _)| at)
     }
 
-    /// Where `/rewind anchor` cuts: the block holding the first turn at or past the
-    /// anchor, and how many of its members survive. Only a burst keeps any.
+    /// Where `/rewind anchor` cuts: at the prompt that opened turn `anchor`, else in
+    /// the block holding the first turn at or past it; and how many of that block's
+    /// members survive. Only a burst keeps any.
     fn rewind_at(&self, anchor: u64) -> Option<(usize, usize)> {
-        self.blocks.iter().enumerate().find_map(|(at, b)| {
+        let opened = self
+            .blocks
+            .iter()
+            .position(|b| matches!(b.kind, BlockKind::Prompt { turn: Some(t), .. } if t == anchor));
+        let past = |(at, b): (usize, &Block<S>)| {
             if let BlockKind::Burst(burst) = &b.kind {
                 return burst
                     .members
@@ -658,7 +638,10 @@ impl<S> Blocks<S> {
                 BlockKind::Prompt { turn: Some(t), .. } | BlockKind::Turn { id: t } if t >= anchor
             )
             .then_some((at, 0))
-        })
+        };
+        opened
+            .map(|at| (at, 0))
+            .or_else(|| self.blocks.iter().enumerate().find_map(past))
     }
 }
 

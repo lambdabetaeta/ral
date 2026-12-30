@@ -106,8 +106,8 @@ export function recallQueued(attempt) {
   return invoke("recall_queued", { attempt });
 }
 
-/** Queued behind everything sent before it; answered by a `rewound` event once made, or an
- * error event if the assistant refuses it. Until then a message is given back, not queued.
+/** Queued behind everything sent before it; the message comes `back` once it is made, and a line
+ * says why if the assistant refuses it. Until then a message is given back, not queued.
  * @param {string} attempt @param {number} turn @returns {Promise<void>} */
 export function rewind(attempt, turn) {
   return invoke("rewind", { attempt, turn });

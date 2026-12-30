@@ -297,6 +297,7 @@ Six layers, each with a different relationship to staleness:
 
 ### exarch
 
+- [[invariants/a-block-is-known-by-its-place|a-block-is-known-by-its-place]] — The view fold adds and cuts blocks at the end alone, so a place names one block until it is cut, and a page can be told places.
 - [[invariants/a-broken-answer-runs-nothing|a-broken-answer-runs-nothing]] — No call of an answer that broke off is run, and an exchange asks the model to go on at most three times in a row without a call having run.
 - [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append gives `Live` its slices and the new cursors in one change, under the run lock.
 - [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message of the model projection is one every supported provider accepts, repaired as it is committed or filled as it is sent.

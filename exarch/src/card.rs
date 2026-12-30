@@ -16,7 +16,6 @@
 //! (`ral_core::shell::runtime::Observed`), which core itself decodes; and [`change`]
 //! is what a write or an edit did to a file.
 
-use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +33,8 @@ pub use diff::{Diff, Hunk, Row, Seg, Tag};
 
 pub(crate) use change::settled;
 pub(crate) use codec::{HostSurface, fault, printed_card};
-pub(crate) use observation::{DrawnObservation, Effect, capability_fields, observation_card};
+pub(crate) use observation::{DrawnObservation, capability_fields, observation_card};
+pub use observation::{Effect, observation_spans};
 /// The listings a run's effects lay out as; `pub(crate)` because only the
 /// mirror groups, and it groups at render time.
 pub(crate) use observation::{Listing, exec_listing, greps_listing, reads_listing};
@@ -76,7 +76,7 @@ pub struct Span {
 }
 
 impl Span {
-    pub(crate) fn new(role: Role, text: impl Into<String>) -> Self {
+    pub fn new(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,
             text: text.into(),
@@ -246,16 +246,6 @@ impl Card {
     }
 }
 
-/// The card of an observed effect; any other observation that lands reads as
-/// an [`Event`](crate::record::Event). `pub` for synod's fold, as
-/// `record::ViewEvent` keeps only the encoded value.
-pub fn observation_display_card(value: &FOValue) -> Option<Card> {
-    let DrawnObservation::Effect(effect) = DrawnObservation::decode(value)? else {
-        return None;
-    };
-    Some(observation_card(&effect))
-}
-
 /// `text` with every run of whitespace as one space.
 pub(crate) fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -379,30 +369,5 @@ mod tests {
         let at = |s| line.find(s).unwrap_or_else(|| panic!("{s} in {line:?}"));
         assert!(at("Tasks") < at("12") && at("12") < at("a.rs") && at("a.rs") < at("x"));
         assert_eq!(summary_line(&Card(vec![])), "");
-    }
-
-    /// Whether an observation lands is `DrawnObservation::of`'s; this is the decoding around it.
-    #[test]
-    fn a_display_card_is_drawn_only_for_an_effect() {
-        use ral_core::data::datum::Datum as _;
-        use ral_core::fact::{Check, Observed, Read, Resource};
-        use ral_core::shell::runtime::Observation;
-        let display = |what| {
-            observation_display_card(
-                &Observation {
-                    site: ral_core::test_helper::site(),
-                    start: 0,
-                    end: 0,
-                    dir: "/work".into(),
-                    principal: None,
-                    what,
-                }
-                .encode(),
-            )
-        };
-        assert!(display(Observed::Read(Read { path: "a".into() })).is_some());
-        let denial = Check::new(Resource::Fs, std::collections::BTreeMap::new());
-        assert!(display(Observed::Check(denial)).is_none());
-        assert!(observation_display_card(&FOValue::Unit).is_none());
     }
 }

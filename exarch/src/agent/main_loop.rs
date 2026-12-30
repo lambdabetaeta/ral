@@ -313,6 +313,7 @@ impl Agent {
     fn attempt(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.deliberate(exchange)))
             .unwrap_or_else(|payload| {
+                self.emitter().transient(Transient::Boundary);
                 self.abort_unready()?;
                 Err(Fault::Panicked(format!(
                     "{WORKER_PANIC_PREFIX}{}",

@@ -5,21 +5,18 @@ use super::{End, FINISHED, InboxMessage, Location, Request};
 use crate::assistant::menu;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{
-    ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, FolderRequestId, JobId,
+    ConversationUpdate, FolderChange, FolderOutcome, FolderRequestId, JobId, PageBlock,
     SharedFolderDto, shared_folders,
 };
-use crate::page::page_view::PageView;
+use crate::page::page_view::{PageView, ROOT};
 use exarch::provider::PickByName;
-use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, UserMessage};
+use exarch::record::{Commit, Control, Forensic, Record, Transcript, UserMessage};
 use exarch::window::{AccountAnswer, AccountQuestion, AgentCommand, Opening, Window, WindowEvent};
 use ral_core::syntax::quoted_any;
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::{io, mem};
-
-/// The one agent that a person speaks to here.
-const ROOT: AgentId = AgentId::new(0);
 
 /// The news taken in before the inbox is looked at again.
 const BATCH: usize = 64;
@@ -105,8 +102,8 @@ pub(super) struct ConversationDriver<P> {
     heard_out: bool,
     /// The queue as last published.
     queue: Vec<String>,
-    /// Drawn, and published with the next thing said.
-    events: Vec<DesktopEvent>,
+    /// The job last said to have begun: a `/clear` or `/close` ends it without a settlement.
+    job: Option<JobId>,
     /// More window events may remain after the last batch.
     more: bool,
 }
@@ -125,7 +122,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             behind: VecDeque::new(),
             heard_out: false,
             queue: Vec::new(),
-            events: Vec::new(),
+            job: None,
             more: false,
         }
     }
@@ -172,12 +169,18 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         (self.publish)(update);
     }
 
+    /// Say what has changed of the picture.
     fn flush(&mut self) {
-        // Pictures are long as JavaScript text, so their message goes alone.
-        let small = |event: &DesktopEvent| !matches!(event, DesktopEvent::Human { pictures, .. } if !pictures.is_empty());
-        for batch in mem::take(&mut self.events).chunk_by(|a, b| small(a) && small(b)) {
-            let events = batch.to_vec();
-            (self.publish)(ConversationUpdate::Events { events });
+        let news = self.run.window().and_then(|live| live.picture.news());
+        let Some((mut keep, put)) = news else {
+            return;
+        };
+        // Pictures are long as JavaScript text, so a message ends after each run of them.
+        let picture = |(_, block): &(usize, PageBlock)| matches!(block, PageBlock::Picture { .. });
+        for batch in put.chunk_by(|a, b| !picture(a) || picture(b)) {
+            let blocks = batch.to_vec();
+            (self.publish)(ConversationUpdate::Blocks { keep, blocks });
+            keep = batch.last().map_or(keep, |(at, _)| keep.max(at + 1));
         }
     }
 
@@ -312,7 +315,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             Err(opening) => self.run = DriverPhase::Starting(opening),
             Ok(Ok(window)) => {
                 let run = (!self.elsewhere()).then(|| window.run().to_owned());
-                let picture = PageView::new(ROOT, run);
+                let picture = PageView::new(run);
                 self.run =
                     DriverPhase::Drawing(Box::new(OpenWindow { window, picture }), Vec::new());
             }
@@ -342,9 +345,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         let (log, line) = (live.window.log(), live.window.log().written().commit);
         let opening = log.selected(ROOT).expect("a root has a model").into();
         let run = live.window.run().to_owned();
-        let job = log
-            .job(ROOT)
-            .map(|job| ConversationUpdate::JobBegan { job: job.into() });
+        self.job = log.job(ROOT).map(JobId::from);
+        let job = self.job.map(|job| ConversationUpdate::JobBegan { job });
         let said = [
             ConversationUpdate::Opening { opening, run },
             ConversationUpdate::Folders { folders },
@@ -449,17 +451,17 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             incoming += 1;
         }
         self.more = incoming == BATCH;
-        // Only of a drained window: it hides unfinished text whose slice may yet be to draw.
+        self.flush();
+        // Only of a drained window: the slice of unfinished text may yet be to draw.
         if (incoming > 0 || cut)
             && !self.more
             && self.behind.is_empty()
             && let DriverPhase::Live(live) = &mut self.run
+            && let Some(now) = live.picture.live(&live.window)
         {
-            let updates = live.picture.live_updates(&live.window);
-            self.events.extend(updates);
+            self.say(ConversationUpdate::Live { now });
         }
         self.leave_to_a_terminal();
-        self.flush();
     }
 
     /// The page shows the first agent alone, so one elsewhere that needs more is left.
@@ -484,7 +486,6 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             (live.window.live_state(ROOT)).is_some_and(|state| state.vitals.gone.is_some())
         };
         match event {
-            WindowEvent::Born(agent) => live.picture.born(agent),
             WindowEvent::Slice(commit) => self.slice(&commit),
             WindowEvent::Back { messages, lost, .. } => {
                 self.return_unsent(messages, lost.then_some(UNREAD));
@@ -496,13 +497,11 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             }
             // Of the end, with which it is not over yet.
             WindowEvent::Trouble(message) if gone(live) => {
-                self.events.push(DesktopEvent::Failure { message });
+                self.say(ConversationUpdate::Failure { message });
                 let _ = self.ending.get_or_insert(End::Failed);
             }
             WindowEvent::Fault(_, message) | WindowEvent::Trouble(message) => {
-                let event = DesktopEvent::event(Event::error(&message), true);
-                live.picture.drawn(std::slice::from_ref(&event));
-                self.events.push(event);
+                live.picture.error(&message);
             }
             WindowEvent::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
             WindowEvent::Link => {
@@ -519,7 +518,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     menu: menu::menu_of(accounts),
                 });
             }
-            WindowEvent::Gone(..)
+            WindowEvent::Born(_)
+            | WindowEvent::Gone(..)
             | WindowEvent::Certified
             | WindowEvent::LiveState
             | WindowEvent::Answer(..)
@@ -531,7 +531,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                 }
                 if let Some((.., message)) = self.due.take() {
                     // Said though the run's own failure has ended the conversation.
-                    self.events.push(DesktopEvent::Failure { message });
+                    self.say(ConversationUpdate::Failure { message });
                     self.end(End::Failed);
                 }
                 self.end(End::Unknown);
@@ -558,7 +558,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         let live = match &mut self.run {
             DriverPhase::Live(live) => live,
             DriverPhase::Drawing(live, folders) => {
-                self.events.extend(live.picture.slice(commit, false));
+                live.picture.slice(commit);
                 for row in commit.records() {
                     if let Record::Control(Control::Briefed(brief)) = row.value()
                         && let Location::Here(mode) = self.location
@@ -573,8 +573,11 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         let asked = live.window.asked(commit);
         let changing =
             (live.window.log()).waits(ROOT, |command| matches!(command, AgentCommand::Folder(_)));
-        let drawn = live.picture.slice(commit, asked);
-        let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
+        let (mut updates, mut due, mut failed, mut rewound) = (Vec::new(), None, None, None);
+        let done = |job, stopped| {
+            let said = vec![ConversationUpdate::JobDone { job, stopped }];
+            (said, uncertified("The job's record"))
+        };
         for row in commit.records() {
             match row.value() {
                 // The outcome of the change says it, and the run must not end before that.
@@ -584,15 +587,24 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     failed = Some(failure.clone());
                 }
                 _ if commit.agent() != ROOT => {}
+                // Looked up while they are there.
+                Record::Transcript(Transcript::Rewound { anchor }) if asked => {
+                    rewound = live.picture.prompt(*anchor);
+                }
                 // Behind a settlement that is not certified it is not told.
                 Record::Control(Control::JobOpened) if self.due.is_none() => {
                     let job = exarch::record::JobId::from(commit.number()).into();
+                    self.job = Some(job);
                     updates.push(ConversationUpdate::JobBegan { job });
                 }
                 Record::Control(Control::JobSettled { job, stopped }) => {
-                    let (job, stopped) = ((*job).into(), *stopped);
-                    let said = vec![ConversationUpdate::JobDone { job, stopped }];
-                    due = Some((said, uncertified("The job's record")));
+                    self.job = None;
+                    due = Some(done((*job).into(), *stopped));
+                }
+                Record::Control(Control::Cleared | Control::SessionClosed)
+                    if let Some(job) = self.job.take() =>
+                {
+                    due = Some(done(job, false));
                 }
                 // The page shows no folders of one elsewhere.
                 Record::Control(Control::Briefed(brief))
@@ -632,7 +644,10 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         for update in updates {
             self.say(update);
         }
-        self.events.extend(drawn);
+        if let Some(live) = self.run.window() {
+            live.picture.slice(commit);
+        }
+        self.return_unsent(rewound.into_iter().collect(), None);
         if let Some(why) = failed {
             self.fail(why);
         }
@@ -640,7 +655,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     pub(super) fn fail(&mut self, message: String) {
         if self.ending.is_none() {
-            self.events.push(DesktopEvent::Failure { message });
+            self.say(ConversationUpdate::Failure { message });
         }
         self.end(End::Failed);
     }
@@ -695,6 +710,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     /// conversation is opened again. If it was not `heard_out`, the agent may have read any of it.
     /// What was taken back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {
+        self.flush();
         let (mut unread, mut unsure, others) = match mem::replace(&mut self.run, DriverPhase::Ended)
         {
             DriverPhase::Drawing(live, _) | DriverPhase::Live(live) => {
@@ -718,6 +734,5 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             self.return_unsent(Vec::new(), Some(&why));
         }
         self.show_queue();
-        self.flush();
     }
 }

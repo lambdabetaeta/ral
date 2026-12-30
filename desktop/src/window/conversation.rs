@@ -435,14 +435,11 @@ fn registered<'a>(held: &'a Option<Handle>, attempt: &str) -> Result<&'a Handle,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page::messages::DesktopEvent;
 
     #[test]
     fn a_successor_hears_only_words_given_back() {
-        let failure = ConversationUpdate::Events {
-            events: vec![DesktopEvent::Failure {
-                message: "lost".into(),
-            }],
+        let failure = ConversationUpdate::Failure {
+            message: "lost".into(),
         };
         let folders = ConversationUpdate::Folders { folders: vec![] };
         assert!(!admit(false, &failure));

@@ -3,6 +3,7 @@
 **A window is a fold of the run's log and a sender of actions, and an accepted action is a line of that log, so for the conversation a window needs nothing that only the run's process has.**
 
 - **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run for none of these, and holds no other account of them. What it asks for is what only the exarchate's machine has: its accounts.
+- **The conversation is worked out once.** One fold makes blocks of the lines, for the terminal and the apps alike. An app keeps it beside its window, and its page is only told which places of it have changed, so it draws and decides nothing. A window that opens late is told every place at once, and so shows what the others show.
 - **What no line says is a state, not a history:** the unfinished text of an answer, what an agent is doing, whether it is gone. A window that fell behind is told what is, so one that does not read costs nothing that grows.
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
 - **No action is sent twice.** A window numbers its actions, and the line an action causes bears the number, so the answer to "was it done?" is in the log, also after a cut link.

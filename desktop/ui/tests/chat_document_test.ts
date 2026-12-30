@@ -1,20 +1,8 @@
 /// <reference lib="deno.ns" />
 
 import { answers, asked } from "./page.ts";
-import { fileRow } from "../js/projector.js";
-import {
-  addAnswer,
-  addCardBlock,
-  addUserMessage,
-  blocks,
-  dialAddCall,
-  dialAddEvent,
-  dialAddHelpers,
-  dialAddProcessCard,
-  renderDialBlock,
-  resetDocument,
-  rewindTo,
-} from "../js/chat-document.js";
+import { fileRow, renderGroup } from "../js/projector.js";
+import { addSystemMessage, groups, resetDocument, rotateRung, setBlocks, setLive } from "../js/chat-document.js";
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -22,34 +10,82 @@ function equal(actual: unknown, expected: unknown) {
   }
 }
 
-Deno.test("a rewind cuts from the prompt that opened its turn and returns that prompt verbatim", () => {
+type PageBlock = Parameters<typeof setBlocks>[1][number][1];
+type Entry = Extract<PageBlock, { kind: "step" }>["entries"][number];
+
+const entry = (verb: string, more: Partial<Entry> = {}): Entry =>
+  ({ head: [{ text: verb }], script: null, beneath: [], urgent: false, ...more });
+const step = (verb: string, keep = 0): PageBlock => ({ kind: "step", keep, entries: [entry(verb)] });
+const card: PageBlock = { kind: "card", marks: [] };
+
+/** Each element's kinds. */
+const kinds = () => groups().map((group) => group.map((b) => b.kind).join(" "));
+
+/** The lines in the body of the first dial at `rung`. */
+function body(rung: number) {
+  const document = globalThis.document;
+  globalThis.document = { createElement: () => new Node() } as unknown as Document;
+  try {
+    groups()[0][0].rung = rung;
+    const el = renderGroup(groups()[0]) as unknown as Node;
+    return el.kids[1].kids.map((line) => line.text());
+  } finally {
+    globalThis.document = document;
+  }
+}
+
+Deno.test("steps in a row are one dial which stays open as it grows, and a cut takes the window's words along", () => {
   resetDocument();
-  addUserMessage("first", 1, []);
-  addAnswer("one");
-  addUserMessage("**second**\n\n- with `markdown`", 3, []);
-  addUserMessage("steering joins turn 3", null, []);
-  addAnswer("two");
-  addUserMessage("third", 5, []);
-  equal(rewindTo(3)?.text, "**second**\n\n- with `markdown`");
-  equal(blocks.map((b) => b.kind), ["user", "assistant"]);
-  equal(rewindTo(9), null);
-  equal(blocks.length, 2);
+  setBlocks(0, [[0, step("read")]]);
+  rotateRung(groups()[0][0]);
+  setBlocks(1, [[1, step("grep")]]);
+  setBlocks(2, [[1, step("edit", 1)]]);
+  equal([kinds(), groups()[0][0].rung, body(1)], [["step step"], 1, ["read", "grep", "edit"]]);
+  addSystemMessage("lost");
+  equal(kinds(), ["step step", "system"]);
+  setBlocks(1, []);
+  equal(kinds(), ["step"]);
 });
 
-Deno.test("a process card is drawn also where no dial is open", () => {
+Deno.test("a cost stands in the dial before it and opens none", () => {
   resetDocument();
-  dialAddProcessCard([{ mark: "first" }]);
-  dialAddProcessCard([{ mark: "second" }]);
-  equal(blocks.map((b) => b.kind), ["dial"]);
-  equal(blocks[0].entries[0].cards, [[{ mark: "first" }], [{ mark: "second" }]]);
+  const cost: PageBlock = { kind: "cost", text: "1 in" };
+  setBlocks(0, [[0, card], [1, cost], [2, { kind: "step", keep: 0, entries: [] }]]);
+  equal(kinds(), ["card"]);
+  setBlocks(1, [[1, step("read")], [2, cost], [3, step("grep")]]);
+  equal(kinds(), ["card", "step cost step"]);
+  setBlocks(0, [[0, step("read")]]);
+  addSystemMessage("no picture");
+  setBlocks(1, [[1, cost]]);
+  equal([body(1), body(2)], [["read"], ["read", "1 in"]]);
 });
 
-Deno.test("busy helpers are counted in the dial that shows them, though a card has closed it", () => {
+Deno.test("an unfinished answer is hidden by no block, and its bubble is the answer's", () => {
   resetDocument();
-  dialAddHelpers(1);
-  addCardBlock([{ mark: "card" }]);
-  dialAddHelpers(0);
-  equal(blocks.map((b) => [b.kind, b.helpers]), [["dial", 0], ["card", undefined]]);
+  const say = (more: boolean, text: string) => setLive({ state: "awaiting_model", helpers: 0, more, text });
+  say(false, "one");
+  const [[bubble]] = groups();
+  setBlocks(0, [[0, card]]);
+  say(true, " two");
+  setLive(null);
+  equal([kinds(), bubble.text, bubble.open], [["card", "answer"], "one two", false]);
+  setBlocks(1, [[1, { kind: "answer", text: "one two three" }]]);
+  equal([kinds(), groups()[1][0] === bubble], [["card", "answer"], true]);
+});
+
+Deno.test("an entry shows its head at one rung and the rest at the next, an urgent one always", () => {
+  resetDocument();
+  const beneath = (text: string): Entry["beneath"] => [{ mark: "text", spans: [{ text }] }];
+  const entries = [
+    entry("Look", { script: "ls", beneath: beneath(" a.txt") }),
+    entry("error", { beneath: beneath(" refused"), urgent: true }),
+  ];
+  setBlocks(0, [[0, { kind: "step", keep: 0, entries }]]);
+  equal([body(0), body(1), body(2)], [
+    ["error refused"],
+    ["Look", "error refused"],
+    ["Lookls a.txt", "error refused"],
+  ]);
 });
 
 /** As much of an element as a dial or a file's row is built from. */
@@ -58,7 +94,7 @@ class Node {
   textContent = "";
   className = "";
   dataset = {};
-  classList = { toggle() {} };
+  classList = { add() {}, toggle() {} };
   disabled = false;
   click = () => {};
   replaceWith = (_: Node) => {};
@@ -69,6 +105,7 @@ class Node {
     this.kids.push(kid);
   }
   setAttribute() {}
+  replaceChildren() {}
   addEventListener(_: string, call: () => void) {
     this.click = call;
   }
@@ -79,47 +116,6 @@ class Node {
     return this.textContent + this.kids.map((k) => k.text()).join("");
   }
 }
-
-/** The body of the one dial at `rung`, a line for each entry. */
-function body(rung: number) {
-  const dial = blocks[0] as Extract<typeof blocks[number], { kind: "dial" }>;
-  dial.rung = rung;
-  const el = renderDialBlock(dial) as unknown as Node;
-  return el.kids[1].kids.map((entry) => entry.text());
-}
-
-Deno.test("an event shows its head at one rung and the rest at the next, an urgent one always", () => {
-  const document = globalThis.document;
-  globalThis.document = { createElement: () => new Node() } as unknown as Document;
-  const event = (verb: string, beneath: string, urgent: boolean) =>
-    dialAddEvent({
-      type: "event",
-      sign: urgent ? "╳" : "↗",
-      marks: [
-        { mark: "text", spans: [{ role: urgent ? "bad" : "muted", text: verb }] },
-        { mark: "text", spans: [{ text: beneath }] },
-      ],
-      hint: urgent ? "sign in" : null,
-      urgent,
-    });
-  try {
-    resetDocument();
-    event("spawn", " audit", false);
-    event("error", " refused", true);
-    const urgent = "╳ error refused↳ sign in";
-    equal(body(0), [urgent]);
-    equal(body(1), ["↗ spawn", urgent]);
-    equal(body(2), ["↗ spawn audit", urgent]);
-    const tip = () => (renderDialBlock(blocks[0]) as unknown as Node).kids[0].kids[1].text();
-    (blocks[0] as { rung: number }).rung = 0;
-    equal(tip(), "↗ spawn");
-    dialAddCall({ tool: "ral", cmd: "ls", summary: "Look" });
-    event("errand", "", false);
-    equal(tip(), "Look");
-  } finally {
-    globalThis.document = document;
-  }
-});
 
 Deno.test("a file's name is shown as text, and Save says where it went or stays", async () => {
   const document = globalThis.document;

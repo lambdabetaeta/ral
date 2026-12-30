@@ -27,7 +27,7 @@ pub(crate) enum DrawnObservation {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Effect {
+pub enum Effect {
     Read(Read),
     Command(Command),
     Grep(Grep),
@@ -53,7 +53,7 @@ impl DrawnObservation {
 
 /// The one line an [`Effect`] reads as: a muted verb, the path or program as
 /// its [`Role::Path`] subject, and a status roled by its level.
-fn observation_spans(what: &Effect) -> Vec<Span> {
+pub fn observation_spans(what: &Effect) -> Vec<Span> {
     match what {
         Effect::Read(r) => reads_listing(&[&r.path]).spans(),
         Effect::Command(c) => {

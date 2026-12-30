@@ -1,682 +1,571 @@
-//! The page shows the log slices of the root and its helpers and, of the live state,
-//! the root's unfinished answer and state and the number of busy helpers.
+//! The page only draws: it is told how the `Blocks` of the root and its helpers have changed,
+//! and, of the live state, the root's unfinished answer and state and the number of busy helpers.
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use super::messages::{DesktopEvent, marks_dto};
-use exarch::card::{Card, change_card, observation_display_card};
-use exarch::provider::Usage;
+use super::messages::{Entry, Live, PageBlock, marks_dto};
+use exarch::card::change_card;
 use exarch::record::{
-    AgentId, AgentState, Commit, EnquiryAction, Event, Forensic, Record, Sign, Transcript,
-    ViewEvent, Voice, prose,
+    AgentId, AgentState, Block, BlockKind, Blocks, Commit, Delta, EnquiryAction, Event, Forensic,
+    Record, Recorded, Sign, Transcript, UserMessage, ViewEvent,
 };
 use exarch::window::Window;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::mem;
 
+/// The one agent that a person speaks to here.
+pub(crate) const ROOT: AgentId = AgentId::new(0);
+
+#[derive(Default)]
 pub(crate) struct PageView {
-    root: AgentId,
     /// The exarchate's folder, if it lies on this machine.
     run: Option<String>,
-    helpers: BTreeSet<AgentId>,
-    busy: u32,
-    state: Option<AgentState>,
+    /// A slot says what is drawn of its block where the kind does not; such a block never changes.
+    blocks: Blocks<Option<PageBlock>>,
+    /// The line of the root's last clear or rewind: a helper's older line is taken away too.
+    cut: u64,
+    /// How many blocks the page has rightly.
+    keep: usize,
+    /// Those below `keep` that have moved, each from which entry on.
+    changed: BTreeMap<usize, usize>,
+    /// What the page was last told of the root's state and the busy helpers.
+    told: Option<(AgentState, u32)>,
     /// The page's copy of the root's unfinished answer.
     open: String,
-    /// Something has been drawn since `open` was said, which may have hidden it.
-    hidden: bool,
 }
 
 impl PageView {
-    pub(crate) fn new(root: AgentId, run: Option<String>) -> Self {
+    pub(crate) fn new(run: Option<String>) -> Self {
         Self {
-            root,
             run,
-            helpers: BTreeSet::new(),
-            busy: 0,
-            state: None,
-            open: String::new(),
-            hidden: false,
+            ..Self::default()
         }
     }
 
-    pub(crate) fn born(&mut self, agent: AgentId) {
-        if agent != self.root {
-            let _ = self.helpers.insert(agent);
+    pub(crate) fn slice(&mut self, commit: &Commit) {
+        if commit.number() < self.cut {
+            return;
         }
-    }
-
-    /// `asked` where this window asked for what the line takes up.
-    pub(crate) fn slice(&mut self, commit: &Commit, asked: bool) -> Vec<DesktopEvent> {
-        let of_root = commit.agent() == self.root;
-        let mut events = Vec::new();
+        let line = self.blocks.blocks().len();
         for row in commit.records() {
-            // It follows its message in its line; one of a resume follows none.
-            if let Record::Transcript(Transcript::Attached(picture)) = row.value() {
-                if let Some(DesktopEvent::Human { pictures, .. }) = events.last_mut() {
-                    pictures.push(picture.clone());
+            match row.value() {
+                Record::Forensic(Forensic::UsageDelta { usage, .. }) if usage.unreported == 0 => {
+                    let parts = usage.parts();
+                    let text =
+                        format!("{} in / {} out · {}", parts.input, parts.output, parts.cost);
+                    self.blocks.aside(Some(PageBlock::Cost { text }));
                 }
-            } else {
-                let projected = project(of_root, self.run.as_deref(), asked, row.value());
-                events.extend(projected.into_iter().flatten());
+                // Either ends the conversation, and the driver says why.
+                Record::Forensic(
+                    Forensic::TeardownFailed { .. } | Forensic::EngineDisconnected { .. },
+                ) => {}
+                Record::Display(ViewEvent::Change { .. } | ViewEvent::Card { .. }) => {
+                    self.step(row, line);
+                }
+                Record::Transcript(_)
+                | Record::Control(_)
+                | Record::Display(_)
+                | Record::Forensic(_) => {
+                    if commit.agent() == ROOT {
+                        self.step(row, line);
+                    }
+                }
             }
         }
-        self.drawn(&events);
-        events
     }
 
-    pub(crate) fn drawn(&mut self, events: &[DesktopEvent]) {
-        if events
-            .iter()
-            .any(|e| matches!(e, DesktopEvent::Answer { .. }))
-        {
+    /// Fold `row`, whose line found `line` blocks here.
+    fn step(&mut self, row: &Recorded<Record>, line: usize) {
+        let (delta, _) = self.blocks.step(row);
+        let last = self.blocks.blocks().len().saturating_sub(1);
+        match delta {
+            Delta::Opened(_) => {
+                let above = self.blocks.blocks().get(line..last).and_then(<[_]>::last);
+                let own = self.own(row.value(), above);
+                if let Some((_, slot)) = self.blocks.slot_mut(last) {
+                    *slot = own;
+                }
+            }
+            Delta::Joined => self.touch(last),
+            Delta::Observed(at) => self.touch(at),
+            // A burst may have been cut within.
+            Delta::Rewound | Delta::Cleared => {
+                self.cut = row.locus().seq().commit();
+                self.keep = self.keep.min(last);
+                self.touch(last.saturating_sub(1));
+            }
+            // The page draws no verdict.
+            Delta::Patched(_) | Delta::Quiet => {}
+        }
+    }
+
+    /// What is drawn of the block that `record` opened, where its kind does not say it; `above` is
+    /// the one before it in its line.
+    fn own(&self, record: &Record, above: Option<&Block<Option<PageBlock>>>) -> Option<PageBlock> {
+        let worded = |above: &Block<_>| {
+            matches!(above.kind(), BlockKind::Prompt { arrival: None, .. })
+                || matches!(above.slot(), Some(PageBlock::Picture { .. }))
+        };
+        match record {
+            Record::Transcript(Transcript::Attached(picture)) if above.is_some_and(worded) => {
+                Some(PageBlock::Picture {
+                    picture: picture.clone(),
+                })
+            }
+            Record::Display(ViewEvent::HarnessCall {
+                verb: EnquiryAction::Give,
+                subject: Some(name),
+                outcome: Ok(_),
+            }) => self.run.clone().map(|run| PageBlock::File {
+                run,
+                name: name.clone(),
+            }),
+            // No act of the agent's asked for it.
+            Record::Forensic(_) => Event::of(record)
+                .filter(|event| event.sign == Sign::Fault)
+                .map(|event| Entry::event(event, true).alone()),
+            Record::Transcript(_) | Record::Control(_) | Record::Display(_) => None,
+        }
+    }
+
+    /// A failure that no line of the log says.
+    pub(crate) fn error(&mut self, message: &str) {
+        let failure = Entry::event(Event::error(message), true).alone();
+        self.blocks.aside(Some(failure));
+    }
+
+    /// The block at `at` stands but for its last entry: whatever joins a burst changes no other.
+    fn touch(&mut self, at: usize) {
+        let stands = match self.blocks.blocks().get(at).map(Block::kind) {
+            Some(BlockKind::Burst(burst)) => burst.calls().count().saturating_sub(1),
+            _ => 0,
+        };
+        let from = self.changed.entry(at).or_insert(stands);
+        *from = stands.min(*from);
+    }
+
+    /// How the page's blocks have changed since it was last asked: how many stand, and then what
+    /// goes to which place.
+    pub(crate) fn news(&mut self) -> Option<(usize, Vec<(usize, PageBlock)>)> {
+        let blocks = self.blocks.blocks();
+        let keep = mem::replace(&mut self.keep, blocks.len());
+        let changed = mem::take(&mut self.changed);
+        let below = changed.range(..keep).map(|(&at, &from)| (at, from));
+        let put: Vec<_> = below
+            .chain((keep..blocks.len()).map(|at| (at, 0)))
+            .map(|(at, from)| {
+                let block = &blocks[at];
+                let own = block.slot().clone();
+                (at, own.unwrap_or_else(|| drawn(block.kind(), from)))
+            })
+            .collect();
+        // The page takes a new answer for the unfinished one.
+        let mut new = blocks[keep..].iter().map(Block::kind);
+        if new.any(|kind| matches!(kind, BlockKind::Answer { .. })) {
             self.open.clear();
         }
-        // Each event may end the page's "thinking" mark.
-        if !events.is_empty() {
-            self.hidden = true;
-            let _ = self.state.take_if(|state| state.pending());
-        }
+        (!put.is_empty()).then_some((keep, put))
     }
 
-    /// Return live updates since the last draw.
-    pub(crate) fn live_updates(&mut self, window: &Window) -> Vec<DesktopEvent> {
-        let mut events = Vec::new();
-        let works = |&&helper: &&AgentId| {
-            window.lives(helper)
-                && (window.live_state(helper)).is_some_and(|state| state.vitals.state.pending())
+    /// What has changed of the present, if anything.
+    pub(crate) fn live(&mut self, window: &Window) -> Option<Live> {
+        // An answer in the news takes the unfinished text, so the news is said first.
+        debug_assert_eq!(self.keep, self.blocks.blocks().len());
+        let root = window.live_state(ROOT)?;
+        // Of one that is closed or out of reach, what it did last is no more what it does.
+        let state = match window.lost_link() {
+            None if window.lives(ROOT) => root.vitals.state,
+            _ => AgentState::Ready,
         };
-        let busy = u32::try_from(self.helpers.iter().filter(works).count())
-            .expect("busy helper count exceeds u32::MAX");
-        if busy != self.busy {
-            self.busy = busy;
-            self.hidden = true;
-            events.push(DesktopEvent::Helpers { busy });
-        }
-        if let Some(state) = window.live_state(self.root) {
-            events.extend(self.grown(&state.answer));
-            events.extend(self.told(state.vitals.state));
-        }
-        events
-    }
-
-    fn grown(&mut self, answer: &str) -> Option<DesktopEvent> {
-        let hidden = std::mem::take(&mut self.hidden) && !answer.is_empty();
-        if answer == self.open && !hidden {
+        let now = (state, window.others_at_work(ROOT));
+        if self.told == Some(now) && root.answer == self.open {
             return None;
         }
-        let (keep, add) = (answer.strip_prefix(&self.open))
-            .map_or((0, answer), |add| (self.open.encode_utf16().count(), add));
-        let event = DesktopEvent::Open {
-            keep: u32::try_from(keep).expect("unfinished answer exceeds u32::MAX"),
-            text: add.to_owned(),
+        let more = root.answer.strip_prefix(&self.open);
+        let live = Live {
+            state: now.0.into(),
+            helpers: now.1,
+            more: more.is_some(),
+            text: more.unwrap_or(&root.answer).to_owned(),
         };
-        answer.clone_into(&mut self.open);
-        Some(event)
+        self.told = Some(now);
+        root.answer.clone_into(&mut self.open);
+        Some(live)
     }
 
-    fn told(&mut self, state: AgentState) -> Option<DesktopEvent> {
-        (self.state.replace(state) != Some(state)).then(|| DesktopEvent::State {
-            state: state.into(),
-        })
-    }
-}
-
-/// Project a record to page events. A root message includes its prose before its event.
-fn project(
-    of_root: bool,
-    run: Option<&str>,
-    asked: bool,
-    record: &Record,
-) -> [Option<DesktopEvent>; 2] {
-    if !of_root {
-        return [of_helper(record), None];
-    }
-    let answered = match record {
-        Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
-            prose(message).map(|text| DesktopEvent::Answer { text })
-        }
-        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
-            None
-        }
-    };
-    // Either ends the conversation, whose `Failure` says it.
-    let said = matches!(
-        record,
-        Record::Forensic(Forensic::TeardownFailed { .. } | Forensic::EngineDisconnected { .. })
-    );
-    let told = match record {
-        Record::Transcript(Transcript::Rewound { anchor }) => Some(DesktopEvent::Rewound {
-            turn: *anchor,
-            asked,
-        }),
-        Record::Display(ViewEvent::HarnessCall {
-            verb: EnquiryAction::Give,
-            subject: Some(name),
-            outcome: Ok(_),
-        }) if let Some(run) = run => Some(DesktopEvent::File {
-            run: run.to_owned(),
-            name: name.clone(),
-        }),
-        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
-            event(record).filter(|_| !said).or_else(|| fact(record))
-        }
-    };
-    [answered, told]
-}
-
-/// Of a helper the page is told what it changed, what it surfaced, which the user can read nowhere
-/// else, and what it cost. (That it works is of the present.)
-fn of_helper(record: &Record) -> Option<DesktopEvent> {
-    match record {
-        // The step that is open is the root's.
-        Record::Display(ViewEvent::Change { change, .. }) => {
-            Some(standalone_card(change_card(change)))
-        }
-        Record::Display(ViewEvent::Card { card }) => Some(process_card(card.clone())),
-        Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
-        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
-            None
-        }
+    /// The words of a person that opened `turn`, with the pictures under them.
+    pub(crate) fn prompt(&self, turn: u64) -> Option<UserMessage> {
+        let mut blocks = self.blocks.blocks().iter();
+        let text = blocks.find_map(|block| {
+            if let BlockKind::Prompt {
+                text,
+                turn: Some(opened),
+                arrival: None,
+            } = block.kind()
+                && *opened == turn
+            {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })?;
+        let picture = |block: &Block<_>| match block.slot() {
+            Some(PageBlock::Picture { picture }) => Some(picture.clone()),
+            _ => None,
+        };
+        let pictures = blocks.map_while(picture).collect();
+        Some(UserMessage { text, pictures })
     }
 }
 
-/// Urgent where it failed and no act of the agent's asked for it.
-fn event(record: &Record) -> Option<DesktopEvent> {
-    let event = Event::of(record)?;
-    let urgent = event.sign == Sign::Fault && matches!(record, Record::Forensic(_));
-    Some(DesktopEvent::event(event, urgent))
-}
-
-/// Project a root record that is not already an event.
-fn fact(record: &Record) -> Option<DesktopEvent> {
-    match record {
-        Record::Transcript(Transcript::UserPrompt {
+/// A block by its kind, a step from the entry `from` on.
+fn drawn(kind: &BlockKind, from: usize) -> PageBlock {
+    match kind {
+        BlockKind::Prompt {
             text,
             turn,
-            voice: Voice::Human,
-            ..
-        }) => Some(DesktopEvent::Human {
+            arrival: None,
+        } => PageBlock::Prompt {
             text: text.clone(),
-            turn: Some(*turn),
-            pictures: Vec::new(),
-        }),
-        Record::Transcript(Transcript::Steering {
-            text,
-            voice: Voice::Human,
-            ..
-        }) => Some(DesktopEvent::Human {
-            text: text.clone(),
-            turn: None,
-            pictures: Vec::new(),
-        }),
-        Record::Display(display) => drawn_display(display),
-        Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
-        Record::Transcript(_) | Record::Control(_) | Record::Forensic(_) => None,
-    }
-}
-
-fn drawn_display(display: &ViewEvent) -> Option<DesktopEvent> {
-    Some(match display {
-        ViewEvent::ToolCall { tool, cmd, summary } => DesktopEvent::ToolCall {
-            tool: tool.clone(),
-            cmd: cmd.clone(),
-            summary: summary.clone(),
+            turn: *turn,
         },
-        ViewEvent::Observation { value, deferred } => {
-            in_step(*deferred, observation_display_card(value)?)
+        BlockKind::Prompt {
+            arrival: Some(event),
+            ..
         }
-        ViewEvent::Change { change, .. } => standalone_card(change_card(change)),
-        ViewEvent::Card { card } => standalone_card(card.clone()),
-        ViewEvent::Readout { card } => process_card(card.clone()),
-        // Events, or nothing to draw.
-        ViewEvent::HarnessCall { .. }
-        | ViewEvent::Skill { .. }
-        | ViewEvent::SubagentDone { .. }
-        | ViewEvent::Done { .. }
-        | ViewEvent::Thinking { .. }
-        | ViewEvent::Verdict { .. } => return None,
-    })
-}
-
-fn process_card(card: Card) -> DesktopEvent {
-    DesktopEvent::ProcessCard {
-        marks: marks_dto(card),
+        | BlockKind::Event(event) => Entry::event(event.clone(), false).alone(),
+        BlockKind::Answer { text } => PageBlock::Answer { text: text.clone() },
+        BlockKind::Tool { cmd } => Entry::call("ral", cmd, &[]).alone(),
+        BlockKind::Effect(effect) => Entry::effect(effect).alone(),
+        BlockKind::Changes { changes, .. } => PageBlock::Card {
+            marks: marks_dto(changes.iter().flat_map(|change| change_card(change).0)),
+        },
+        BlockKind::Card { card } if !card.0.is_empty() => PageBlock::Card {
+            marks: marks_dto(card.0.clone()),
+        },
+        BlockKind::Burst(burst) => PageBlock::Step {
+            keep: from,
+            entries: (burst.calls().skip(from))
+                .map(|call| Entry::call(call.intent(), call.cmd(), call.effects()))
+                .collect(),
+        },
+        // Nothing is drawn, but places stay the fold's.
+        BlockKind::Card { .. } | BlockKind::Turn { .. } | BlockKind::Aside => PageBlock::Step {
+            keep: 0,
+            entries: Vec::new(),
+        },
     }
-}
-
-fn standalone_card(card: Card) -> DesktopEvent {
-    DesktopEvent::Card {
-        marks: marks_dto(card),
-    }
-}
-
-/// A deferred fact has no step to be read in, so it stands alone.
-fn in_step(deferred: bool, card: Card) -> DesktopEvent {
-    if deferred {
-        standalone_card(card)
-    } else {
-        process_card(card)
-    }
-}
-
-/// An unreported turn carries no figures.
-fn spent(usage: &Usage) -> Option<DesktopEvent> {
-    (usage.unreported == 0).then(|| DesktopEvent::Usage {
-        input: usage.input,
-        output: usage.output,
-        dollars: usage.exact_dollars().filter(|_| !usage.unmetered),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exarch::card::{Change, Mark, RawBytes};
-    use exarch::provider::ProviderError;
-    use exarch::record::{Cause, Control, NonEmpty, Picture, Status};
+    use crate::test_fixture::pictures;
+    use exarch::card::{Card, Change, Mark, RawBytes};
+    use exarch::provider::Usage;
+    use exarch::record::{NonEmpty, Voice};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
     use serde_json::{Value, json};
 
-    fn as_json(event: Option<DesktopEvent>) -> Value {
-        serde_json::to_value(event).unwrap()
+    const HELPER: AgentId = AgentId::new(1);
+
+    fn view() -> PageView {
+        PageView::new(Some("kept".into()))
     }
 
-    fn words(value: &Value) -> String {
-        match value {
-            Value::Array(all) => all.iter().map(words).collect(),
-            Value::Object(map) => (map.iter())
-                .map(|(key, value)| {
-                    let said = value.as_str().filter(|_| key == "text" || key == "label");
-                    said.map_or_else(|| words(value), str::to_owned)
-                })
-                .collect(),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => String::new(),
-        }
+    fn commit(agent: AgentId, line: u64, records: Vec<Record>) -> Commit {
+        let mut records = records.into_iter();
+        let first = records.next().unwrap();
+        let rest = records.collect();
+        Commit::placeholder(agent, line, NonEmpty { first, rest })
     }
 
-    /// An event as `[sign, head, beneath, urgent, hint]`, a card as `[type, words]`.
-    fn gist(event: &Value) -> Value {
-        let marks = event["marks"].as_array();
-        match event["type"].as_str() {
-            Some("event") => {
-                let (head, beneath) = marks.unwrap().split_first().unwrap();
-                let beneath: String = beneath.iter().map(words).collect();
-                json!([
-                    event["sign"],
-                    words(head),
-                    beneath,
-                    event["urgent"],
-                    event["hint"]
-                ])
+    fn slice(view: &mut PageView, agent: AgentId, line: u64, records: Vec<Record>) {
+        view.slice(&commit(agent, line, records));
+    }
+
+    /// The page's `setBlocks`.
+    fn set(page: &mut Vec<Value>, view: &mut PageView) {
+        let Some((keep, put)) = view.news() else {
+            return;
+        };
+        page.truncate(keep);
+        for (at, block) in put {
+            let mut block = json!(block);
+            if block["kind"] == "step" {
+                let stand = usize::try_from(block["keep"].as_u64().unwrap()).unwrap();
+                let mut entries = (page.get(at))
+                    .map_or_else(Vec::new, |old| old["entries"].as_array().unwrap().clone());
+                entries = entries[..stand].to_vec();
+                entries.extend(block["entries"].as_array().unwrap().clone());
+                block["entries"] = entries.into();
+                block["keep"] = 0.into();
             }
-            Some(kind @ ("card" | "process_card")) => json!([kind, words(&event["marks"])]),
-            _ => event.clone(),
+            if at == page.len() {
+                page.push(block);
+            } else {
+                page[at] = block;
+            }
         }
     }
 
-    /// How `record` appears on the page for the root and for a helper.
-    fn shown(record: impl Into<Record>) -> [Value; 2] {
-        let record = record.into();
-        [true, false].map(|of_root| {
-            (project(of_root, None, false, &record).into_iter().flatten())
-                .map(|event| gist(&as_json(Some(event))))
-                .collect()
-        })
-    }
-
-    fn change(deferred: bool) -> ViewEvent {
-        ViewEvent::Change {
-            deferred,
-            change: Change {
-                path: "result.txt".into(),
-                outcome: WriteOutcome::Committed,
-                diff: None,
-            },
+    /// What a window that opens now is told of `lines`.
+    fn told(lines: Vec<(AgentId, Vec<Record>)>) -> Vec<Value> {
+        let (mut view, mut page) = (view(), Vec::new());
+        for (line, (agent, records)) in (1..).zip(lines) {
+            slice(&mut view, agent, line, records);
         }
+        set(&mut page, &mut view);
+        page
     }
 
-    fn observation(deferred: bool) -> ViewEvent {
-        let read = Observed::Read(Read {
-            path: "source.txt".into(),
-        });
-        let site = ral_core::test_helper::site();
-        ViewEvent::Observation {
-            deferred,
-            value: Observation::instant(site, "/work".into(), None, read).encode(),
-        }
+    fn prompt(turn: u64, text: &str, voice: Voice) -> Record {
+        let text = text.into();
+        Transcript::UserPrompt { turn, text, voice }.into()
     }
 
-    fn usage(unreported: u32, unmetered: bool, unpriced: u32) -> Forensic {
-        Forensic::UsageDelta {
-            usage: Usage {
-                input: 7,
-                unreported,
-                unmetered,
-                unpriced,
-                ..Usage::default()
-            },
-            generation: None,
-            provider: None,
-        }
-    }
-
-    fn answer(text: &str, stop_reason: &str) -> Record {
+    fn answer(text: &str) -> Record {
         let message = json!({"role": "Assistant", "content": [{"Text": text}]});
         Transcript::AssistantMessage {
             turn: 1,
             message: serde_json::from_value(message).unwrap(),
-            stop_reason: Some(stop_reason.into()),
+            stop_reason: None,
             reply_author: None,
         }
         .into()
     }
 
-    #[test]
-    fn what_the_page_is_told_of_each_record() {
-        use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
-        let human = |turn: Option<u64>| json!({"type": "human", "text": "hello", "turn": turn, "pictures": []});
-        let spent =
-            |dollars: Value| json!({"type": "usage", "input": 7, "output": 0, "dollars": dollars});
-        let text = || "hello".to_owned();
-        let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
-        let call = ViewEvent::ToolCall {
+    fn call(intent: Option<&str>) -> Record {
+        Record::Display(ViewEvent::ToolCall {
             tool: "ral".into(),
             cmd: "ls".into(),
-            summary: None,
+            summary: intent.map(str::to_owned),
+        })
+    }
+
+    fn read(path: &str) -> Record {
+        let what = Observed::Read(Read { path: path.into() });
+        let site = ral_core::test_helper::site();
+        Record::Display(ViewEvent::Observation {
+            deferred: false,
+            value: Observation::instant(site, "/work".into(), None, what).encode(),
+        })
+    }
+
+    fn change(path: &str) -> Record {
+        Record::Display(ViewEvent::Change {
+            deferred: false,
+            change: Change {
+                path: path.into(),
+                outcome: WriteOutcome::Committed,
+                diff: None,
+            },
+        })
+    }
+
+    fn card() -> Record {
+        let bytes = RawBytes(b"seen".to_vec());
+        let card = Card(vec![Mark::Raw { bytes }]);
+        Record::Display(ViewEvent::Card { card })
+    }
+
+    fn give(outcome: Result<&str, &str>) -> Record {
+        Record::Display(ViewEvent::HarnessCall {
+            verb: EnquiryAction::Give,
+            subject: Some("poster.pdf".into()),
+            outcome: outcome.map(str::to_owned).map_err(str::to_owned),
+        })
+    }
+
+    fn error(text: &str) -> Record {
+        Record::Forensic(Forensic::Error { text: text.into() })
+    }
+
+    fn spent(unreported: u32) -> Record {
+        let usage = Usage {
+            input: 7,
+            dollars: 0.5,
+            unreported,
+            ..Usage::default()
         };
-        let card = ViewEvent::Card {
-            card: Card(vec![Mark::Raw {
-                bytes: RawBytes(vec![0xff, 0xfe]),
-            }]),
-        };
-        let refused = ViewEvent::HarnessCall {
-            verb: EnquiryAction::Message,
-            subject: Some("bob".into()),
-            outcome: Err("no live agent by that name".into()),
-        };
-        let done = |outcome| ViewEvent::SubagentDone {
-            name: "hunter".into(),
-            outcome,
-            elapsed_ms: 72_000,
-        };
-        let rows: [(Record, Value, Value); 19] = [
-            (
-                Transcript::UserPrompt {
-                    turn: 1,
-                    text: text(),
-                    voice: Voice::Human,
-                }
-                .into(),
-                json!([human(Some(1))]),
-                json!([]),
-            ),
-            (
-                // Steering joins a turn, so it is no anchor for a rewind.
-                Transcript::Steering {
-                    text: text(),
-                    voice: Voice::Human,
-                }
-                .into(),
-                json!([human(None)]),
-                json!([]),
-            ),
-            (
-                Transcript::Rewound { anchor: 3 }.into(),
-                json!([{"type": "rewound", "turn": 3, "asked": false}]),
-                json!([]),
-            ),
-            (
-                answer("hello", "content_filter"),
-                json!([
-                    {"type": "answer", "text": "hello"},
-                    ["▪", "turn stopped: content_filter", "", false, null]
-                ]),
-                json!([]),
-            ),
-            (
-                Forensic::Cancelled.into(),
-                json!([["╳", "turn cancelled", "", true, null]]),
-                json!([]),
-            ),
-            (
-                Forensic::TeardownFailed {
-                    failure: "still there".into(),
-                }
-                .into(),
-                json!([]),
-                json!([]),
-            ),
-            (
-                call.into(),
-                json!([{"type": "tool_call", "tool": "ral", "cmd": "ls", "summary": null}]),
-                json!([]),
-            ),
-            (
-                card.into(),
-                json!([["card", "\u{fffd}\u{fffd}"]]),
-                json!([["process_card", "\u{fffd}\u{fffd}"]]),
-            ),
-            (
-                change(false).into(),
-                json!([["card", "write result.txt committed"]]),
-                json!([["card", "write result.txt committed"]]),
-            ),
-            (
-                change(true).into(),
-                json!([["card", "write result.txt committed"]]),
-                json!([["card", "write result.txt committed"]]),
-            ),
-            (
-                observation(false).into(),
-                json!([["process_card", "read source.txt"]]),
-                json!([]),
-            ),
-            (
-                observation(true).into(),
-                json!([["card", "read source.txt"]]),
-                json!([]),
-            ),
-            (
-                refused.into(),
-                json!([[
-                    "╳",
-                    "message [bob] refused: no live agent by that name",
-                    "",
-                    false,
-                    null
-                ]]),
-                json!([]),
-            ),
-            (
-                done(Status::Failed(Cause::Panicked("boom".into()))).into(),
-                json!([[
-                    "╳",
-                    "agent [hunter] failed after 1 min 12 secs: panicked: boom",
-                    "",
-                    false,
-                    null
-                ]]),
-                json!([]),
-            ),
-            (
-                Forensic::Error {
-                    text: "boom".into(),
-                }
-                .into(),
-                json!([["╳", "error boom", "", true, null]]),
-                json!([]),
-            ),
-            (
-                Forensic::ProviderError {
-                    error: ProviderError::Truncated {
-                        stop_reason: "max_tokens".into(),
-                    },
-                }
-                .into(),
-                json!([["╳", "error truncated", "stop_reasonmax_tokens", true, null]]),
-                json!([]),
-            ),
-            (
-                Forensic::EngineReplacing {
-                    cause: ral_core::carrier::Disconnect::Lost(closed),
-                }
-                .into(),
-                json!([[
-                    "╳",
-                    "engine lost and being replaced: the connection to the engine closed: end of stream from the engine",
-                    "",
-                    true,
-                    null
-                ]]),
-                json!([]),
-            ),
-            (
-                usage(0, false, 0).into(),
-                json!([spent(json!(0.0))]),
-                json!([spent(json!(0.0))]),
-            ),
-            // On a plan there is no price to tell.
-            (
-                usage(0, true, 0).into(),
-                json!([spent(Value::Null)]),
-                json!([spent(Value::Null)]),
-            ),
-        ];
-        for (record, root, helper) in rows {
-            let what = format!("{record:?}");
-            assert_eq!(shown(record), [root, helper], "{what}");
-        }
-        for (unreported, unpriced, root) in [(1, 0, json!([])), (0, 1, json!([spent(Value::Null)]))]
-        {
-            assert_eq!(shown(usage(unreported, false, unpriced))[0], root);
+        Record::Forensic(Forensic::UsageDelta {
+            usage,
+            generation: None,
+            provider: None,
+        })
+    }
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) % n
         }
     }
 
-    #[test]
-    fn an_event_crosses_with_its_head_first() {
-        let cancelled = Record::Forensic(Forensic::Cancelled);
-        assert_eq!(
-            as_json(event(&cancelled)),
-            json!({
-                "type": "event",
-                "sign": "╳",
-                "marks": [{"mark": "text", "spans": [
-                    {"role": "bad", "text": "turn"},
-                    {"text": " "},
-                    {"text": "cancelled"},
-                ]}],
-                "hint": null,
-                "urgent": true,
-            })
-        );
-    }
-
-    const ROOT: AgentId = AgentId::new(7);
-
-    fn slice(picture: &mut PageView, records: NonEmpty<Record>) -> Value {
-        json!(picture.slice(&Commit::placeholder(ROOT, 1, records), false))
-    }
-
-    #[test]
-    fn a_picture_goes_to_the_message_before_it_and_has_no_event() {
-        let both = crate::test_fixture::pictures();
-        let [low, high] = &both;
-        let picture = |p: &Picture| Record::Transcript(Transcript::Attached(p.clone()));
-        let steering = |text: &str| {
-            Record::Transcript(Transcript::Steering {
+    /// Any record a line may bear; `turn` is the last one begun.
+    fn any(dice: &mut Dice, turn: &mut u64) -> Record {
+        let text = ["one", "two", " "][usize::try_from(dice.below(3)).unwrap()];
+        match dice.below(16) {
+            0 => {
+                *turn += 1;
+                let voice = [Voice::Human, Voice::Wakeup][usize::from(dice.below(2) == 0)];
+                prompt(*turn, text, voice)
+            }
+            1 => Transcript::Steering {
                 text: text.into(),
                 voice: Voice::Human,
-            })
-        };
-        let mut view = PageView::new(ROOT, None);
-        let records = NonEmpty {
-            first: steering("two"),
-            rest: vec![picture(low), picture(high), steering("one"), picture(high)],
-        };
-        let human = |text: &str, pictures: &[Picture]| json!({"type": "human", "text": text, "turn": null, "pictures": pictures});
-        let told = slice(&mut view, records);
-        assert_eq!(told, json!([human("two", &both), human("one", &both[1..])]));
-        assert_eq!(slice(&mut view, NonEmpty::one(picture(low))), json!([]));
-    }
-
-    #[test]
-    fn a_line_is_one_ordered_batch() {
-        let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
-        let mut picture = PageView::new(ROOT, None);
-        let records = NonEmpty {
-            first: error("first"),
-            rest: vec![error("second"), Record::Forensic(Forensic::Cancelled)],
-        };
-        let told = slice(&mut picture, records);
-        let told: Vec<_> = told.as_array().unwrap().iter().map(gist).collect();
-        assert_eq!(
-            json!(told),
-            json!([
-                ["╳", "error first", "", true, null],
-                ["╳", "error second", "", true, null],
-                ["╳", "turn cancelled", "", true, null],
-            ])
-        );
-    }
-
-    #[test]
-    fn a_file_the_root_gave_is_one_to_save_only_from_here() {
-        let row = |outcome: Result<&str, &str>| {
-            NonEmpty::one(Record::Display(ViewEvent::HarnessCall {
-                verb: EnquiryAction::Give,
-                subject: Some("poster.pdf".into()),
-                outcome: outcome.map(str::to_owned).map_err(str::to_owned),
-            }))
-        };
-        let given = || row(Ok("/kept/poster.pdf"));
-        let told = |run: Option<&str>, records| {
-            let mut picture = PageView::new(ROOT, run.map(str::to_owned));
-            slice(&mut picture, records)
-        };
-        assert_eq!(
-            told(Some("r"), given()),
-            json!([{"type": "file", "run": "r", "name": "poster.pdf"}])
-        );
-        assert_eq!(told(None, given())[0]["type"], "event");
-        assert_eq!(told(Some("r"), row(Err("too large")))[0]["type"], "event");
-        let mut picture = PageView::new(ROOT, Some("r".into()));
-        let helper = Commit::placeholder(AgentId::new(8), 1, given());
-        assert!(picture.slice(&helper, false).is_empty());
-    }
-
-    #[test]
-    fn open_sends_growth_and_is_said_again_after_what_may_hide_it() {
-        let mut picture = PageView::new(ROOT, None);
-        let open = |keep: u32, text: &str| json!({"type": "open", "keep": keep, "text": text});
-        assert_eq!(as_json(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
-        assert_eq!(as_json(picture.grown("a\u{1f600}")), Value::Null);
-        assert_eq!(as_json(picture.grown("a\u{1f600}b")), open(3, "b"));
-        picture.drawn(&[DesktopEvent::Helpers { busy: 1 }]);
-        assert_eq!(as_json(picture.grown("a\u{1f600}b")), open(4, ""));
-        assert_eq!(as_json(picture.grown("c")), open(0, "c"));
-        assert_eq!(
-            slice(&mut picture, NonEmpty::one(answer("c\n", "end_turn"))),
-            json!([{"type": "answer", "text": "c\n"}])
-        );
-        assert_eq!(as_json(picture.grown("d")), open(0, "d"));
-    }
-
-    #[test]
-    fn a_pending_state_is_told_again_after_a_slice_that_drew() {
-        let mut picture = PageView::new(ROOT, None);
-        let drawn = || NonEmpty::one(Record::Forensic(Forensic::Error { text: "e".into() }));
-        let unshown = NonEmpty::one(Record::Control(Control::Cleared));
-        for (state, again) in [
-            (AgentState::AwaitingModel, true),
-            (AgentState::Ready, false),
-        ] {
-            assert!(picture.told(state).is_some());
-            assert!(picture.told(state).is_none());
-            let _ = slice(&mut picture, unshown.clone());
-            assert!(picture.told(state).is_none());
-            let _ = slice(&mut picture, drawn());
-            assert_eq!(picture.told(state).is_some(), again);
+            }
+            .into(),
+            2 => {
+                *turn += 1;
+                Record::Forensic(Forensic::TurnStarted {
+                    turn: *turn,
+                    tuning: exarch::provider::Tuning::default(),
+                    via: None,
+                })
+            }
+            3 => Record::Display(ViewEvent::Thinking { text: text.into() }),
+            4 => call((dice.below(4) > 0).then_some(text)),
+            5..=7 => read(["a", "b", "c"][usize::try_from(dice.below(3)).unwrap()]),
+            8 => change(text),
+            9 => card(),
+            10 => answer(text),
+            11 => error(text),
+            12 => spent(0),
+            13 => Transcript::Rewound {
+                anchor: 1 + dice.below(*turn + 1),
+            }
+            .into(),
+            14 if dice.below(3) == 0 => Transcript::Cleared.into(),
+            _ => call(Some(text)),
         }
+    }
+
+    /// The design rests on this: a page told in pieces, as the lines come, has what a window
+    /// opened late is told at once.
+    #[test]
+    fn the_page_has_what_the_fold_has_however_often_it_is_told() {
+        for seed in 1..=500 {
+            let mut dice = Dice(seed * 0x9E37_79B9 + 1);
+            let (mut watching, mut late) = (view(), view());
+            let (mut page, mut turn, mut held) = (Vec::new(), 0, Vec::new());
+            for line in 1..=60 {
+                let agent = if dice.below(4) == 0 { HELPER } else { ROOT };
+                let records = (0..=dice.below(2))
+                    .map(|_| any(&mut dice, &mut turn))
+                    .collect();
+                let said = commit(agent, line, records);
+                let mut heard = Vec::new();
+                // A helper's line may come after later ones.
+                if agent == ROOT {
+                    heard.push(said);
+                } else {
+                    held.push(said);
+                }
+                if dice.below(3) == 0 {
+                    heard.append(&mut held);
+                }
+                for said in heard {
+                    watching.slice(&said);
+                    late.slice(&said);
+                }
+                if dice.below(2) == 0 {
+                    set(&mut page, &mut watching);
+                }
+            }
+            set(&mut page, &mut watching);
+            let mut at_once = Vec::new();
+            set(&mut at_once, &mut late);
+            assert_eq!(page, at_once, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn what_was_withdrawn_is_gone_and_a_helper_s_older_line_adds_nothing() {
+        for withdraw in [Transcript::Cleared, Transcript::Rewound { anchor: 1 }] {
+            let (mut view, mut page) = (view(), Vec::new());
+            let asked = vec![prompt(1, "withdrawn", Voice::Wakeup), answer("withdrawn")];
+            slice(&mut view, ROOT, 1, asked);
+            set(&mut page, &mut view);
+            slice(&mut view, ROOT, 3, vec![withdraw.into()]);
+            set(&mut page, &mut view);
+            assert_eq!(page.len(), 1);
+            assert!(!json!(page).to_string().contains("withdrawn"), "{page:?}");
+            slice(&mut view, HELPER, 2, vec![card()]);
+            assert!(view.news().is_none());
+        }
+    }
+
+    #[test]
+    fn a_helper_s_edit_stands_alone_while_the_root_s_step_goes_on() {
+        let (mut view, mut page) = (view(), Vec::new());
+        slice(&mut view, ROOT, 1, vec![call(Some("look"))]);
+        set(&mut page, &mut view);
+        // Older than the root's last line, and shown.
+        slice(&mut view, ROOT, 3, vec![read("a")]);
+        slice(&mut view, HELPER, 2, vec![change("found")]);
+        set(&mut page, &mut view);
+        slice(&mut view, ROOT, 4, vec![read("b")]);
+        set(&mut page, &mut view);
+        let kinds: Vec<_> = page.iter().map(|block| &block["kind"]).collect();
+        assert_eq!(kinds, ["step", "card"]);
+        let seen = page[0]["entries"][0]["beneath"].as_array().unwrap();
+        assert_eq!(seen.len(), 2, "{page:?}");
+        let unseen = vec![call(Some("own")), answer("own"), error("own")];
+        slice(&mut view, HELPER, 5, unseen);
+        assert!(view.news().is_none());
+    }
+
+    #[test]
+    fn what_is_drawn_of_what_the_kind_does_not_say() {
+        // Urgent where it failed unasked; what ends the conversation, the driver says.
+        let lost = Forensic::TeardownFailed {
+            failure: "still there".into(),
+        };
+        let page = told(vec![(
+            ROOT,
+            vec![error("boom"), give(Err("too large")), lost.into()],
+        )]);
+        let urgent: Vec<_> = page.iter().map(|b| &b["entries"][0]["urgent"]).collect();
+        assert_eq!(urgent, [true, false]);
+
+        let [low, high] = pictures();
+        let attached =
+            |p: &exarch::record::Picture| Record::Transcript(Transcript::Attached(p.clone()));
+        let (mut view, mut page) = (view(), Vec::new());
+        let sent = vec![
+            prompt(1, "see", Voice::Human),
+            attached(&low),
+            attached(&high),
+        ];
+        slice(&mut view, ROOT, 1, sent);
+        // A resume brings one with no words.
+        slice(&mut view, ROOT, 2, vec![attached(&low)]);
+        set(&mut page, &mut view);
+        let kinds: Vec<_> = page.iter().map(|block| &block["kind"]).collect();
+        assert_eq!(kinds, ["prompt", "picture", "picture", "step"]);
+        let back = view.prompt(1).unwrap();
+        assert_eq!(
+            (back.text.as_str(), back.pictures),
+            ("see", vec![low, high])
+        );
+
+        let given = || vec![(ROOT, vec![give(Ok("/kept/poster.pdf"))])];
+        let file = json!({"kind": "file", "run": "kept", "name": "poster.pdf"});
+        assert_eq!(told(given()), [file]);
+        let mut elsewhere = PageView::new(None);
+        slice(&mut elsewhere, ROOT, 1, given().remove(0).1);
+        assert_eq!(json!(elsewhere.news().unwrap().1[0].1)["kind"], "step");
+
+        let page = told(vec![(HELPER, vec![spent(0)]), (ROOT, vec![spent(1)])]);
+        assert_eq!(
+            page,
+            [json!({"kind": "cost", "text": "7 in / 0 out · $0.5000"})]
+        );
     }
 }

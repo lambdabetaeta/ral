@@ -1,36 +1,15 @@
 import { growProse } from "./prose.js";
-import {
-  bump,
-  blocks,
-  onChange,
-  streamingProse,
-  renderDialBlock,
-  clearOpenDial,
-  addAnswer,
-  setUnfinished,
-  addSystemMessage,
-  addUserMessage,
-  dropUnfinished,
-  dialAddNote,
-  dialAddCall,
-  dialAddEvent,
-  addCardBlock,
-  addFileBlock,
-  rotateRung,
-  thinking,
-  setThinking,
-  preparing,
-  setPreparing,
-  dialAddProcessCard,
-  dialAddHelpers,
-} from "./chat-document.js";
+import { bump, groups, live, onChange, rotateRung } from "./chat-document.js";
 import { renderMarkCard } from "./card-renderer.js";
+import { highlightRal } from "./ral-highlight.js";
 import { waitingEl, setWaitingLine, startArmillary, stopArmillary } from "./armillary.js";
 import { transcriptEl, pinTranscript } from "./core.js";
-import { setStatus } from "./status.js";
 import { actionButton, span } from "./dom.js";
 import { saveFile } from "./ipc.js";
 import { image } from "./pictures.js";
+
+/** @typedef {import("./chat-document.js").Block} Block */
+/** @typedef {import("./bindings/Entry.ts").Entry} Entry */
 
 /** @type {(turn: number) => void} */
 let requestRewind = () => {};
@@ -43,19 +22,22 @@ export function onRewind(fn) {
 // Unchanged revisions retain their nodes and animations; replacements are marked settled.
 const memo = new WeakMap();
 
-function projectBlock(block) {
-  const known = memo.get(block);
-  if (known && known.rev === block.rev) return known.el;
+/** @param {Block[]} group @param {number} helpers */
+function project(group, helpers) {
+  const [first] = group;
+  const rev = group.reduce((latest, block) => Math.max(latest, block.rev), 0);
+  const key = `${rev} ${group.length} ${helpers}`;
+  const known = memo.get(first);
+  if (known?.key === key) return known.el;
   // Update prose in place; settled markdown and typeset math must not be rebuilt.
-  if (block.kind === "assistant" && known) {
-    growProse(/** @type {HTMLElement} */ (known.el.firstElementChild), block);
-    memo.set(block, { el: known.el, rev: block.rev });
+  if (first.kind === "answer" && known) {
+    growProse(/** @type {HTMLElement} */ (known.el.firstElementChild), first);
+    known.key = key;
     return known.el;
   }
-  const el = renderBlock(block);
-  // renderBlock is exhaustive; TypeScript cannot infer that without its default arm.
-  if (known) /** @type {HTMLElement} */ (el).classList.add("settled");
-  memo.set(block, { el, rev: block.rev });
+  const el = /** @type {HTMLElement} */ (renderGroup(group, helpers));
+  if (known) el.classList.add("settled");
+  memo.set(first, { el, key });
   return el;
 }
 
@@ -73,10 +55,13 @@ let armillaryShown = false;
 
 function renderNow() {
   renderScheduled = false;
-  const desired = blocks.map(projectBlock);
-  const showArmillary = preparing !== null || (thinking && blocks.length > 0);
+  const drawn = groups();
+  const now = typeof live === "string" ? null : live;
+  const dial = drawn.findLast(([first]) => first.kind === "step");
+  const desired = drawn.map((group) => project(group, group === dial ? now?.helpers ?? 0 : 0));
+  const showArmillary = typeof live === "string" || (now?.state === "awaiting_model" && !drawn.at(-1)?.[0].open);
   if (showArmillary) desired.push(waitingEl);
-  setWaitingLine(preparing);
+  setWaitingLine(typeof live === "string" ? live : null);
   const wanted = new Set(desired);
   desired.forEach((el, i) => {
     while (transcriptEl.children[i] && transcriptEl.children[i] !== el && !wanted.has(transcriptEl.children[i])) {
@@ -97,9 +82,11 @@ function renderNow() {
   pinTranscript();
 }
 
-function renderBlock(block) {
+/** @param {Block[]} group @param {number} [helpers] those at work, for the last dial */
+export function renderGroup(group, helpers = 0) {
+  const [block] = group;
   switch (block.kind) {
-    case "user": {
+    case "prompt": {
       const { msg, bubble } = messageShell("msg user");
       bubble.textContent = block.text;
       const actions = messageActions(() => block.text, block.turn);
@@ -108,8 +95,8 @@ function renderBlock(block) {
         bubble.remove();
         actions.firstChild?.remove();
       }
-      const pictures = block.pictures.map((picture, i) => {
-        const img = image(picture, `Picture ${i + 1} of ${block.pictures.length} in your message`);
+      const pictures = group.slice(1).map(({ picture }, i) => {
+        const img = image(picture, `Picture ${i + 1} of ${group.length - 1} in your message`);
         img.className = "sent-picture";
         // Until then it has no height.
         img.addEventListener("load", pinTranscript);
@@ -118,19 +105,15 @@ function renderBlock(block) {
       msg.append(...pictures, actions);
       return msg;
     }
-    case "assistant": {
+    case "answer": {
       const { msg, bubble } = messageShell("msg assistant");
       growProse(bubble, block);
       msg.appendChild(messageActions(() => block.text, null));
       return msg;
     }
-    case "system": {
-      const { msg, bubble } = messageShell("msg system");
-      bubble.textContent = block.text;
-      return msg;
-    }
+    case "system":
     case "notice": {
-      const { msg, bubble } = messageShell("msg notice");
+      const { msg, bubble } = messageShell("msg " + block.kind);
       bubble.textContent = block.text;
       if (block.act) {
         const { label, run } = block.act;
@@ -150,9 +133,69 @@ function renderBlock(block) {
     }
     case "file":
       return fileRow(block.run, block.name);
-    case "dial":
-      return renderDialBlock(block);
+    case "step":
+      return renderDial(group, helpers);
   }
+}
+
+const RUNG_LABELS = ["", "all steps", "all scripts"];
+
+/** @param {Block[]} group @param {number} helpers */
+function renderDial(group, helpers) {
+  const [first] = group;
+  const entries = group.flatMap((block) => block.entries);
+  const costs = group.filter((block) => block.kind === "cost");
+  const el = document.createElement("div");
+  el.className = "dial";
+  el.dataset.rung = String(first.rung);
+
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = "dial-head";
+  head.setAttribute("aria-expanded", String(first.rung > 0));
+  head.addEventListener("click", () => rotateRung(first));
+
+  const mark = span("dial-mark", "");
+  mark.setAttribute("aria-hidden", "true");
+  // The latest call, or without one the latest step that the body may hide.
+  const latest = entries.findLast((e) => e.script !== null) ?? entries.findLast((e) => !e.urgent);
+  const tip = latest?.head.map((s) => s.text).join("") ?? "";
+  head.append(mark, span("dial-tip", tip), span("dial-rung", RUNG_LABELS[first.rung]));
+  if (helpers) head.appendChild(span("dial-helpers", helpers + (helpers === 1 ? " helper" : " helpers")));
+
+  const body = document.createElement("div");
+  body.className = "dial-body";
+  for (const entry of entries) {
+    if (first.rung > 0 || entry.urgent) body.appendChild(renderEntry(entry, first.rung === 2 || entry.urgent));
+  }
+  if (first.rung === 2 && costs.length) {
+    const box = span("dial-notes", "");
+    box.append(...costs.map(({ text }) => span("dial-note", text)));
+    body.appendChild(box);
+  }
+
+  el.append(head, body);
+  el.classList.toggle("empty-body", body.childElementCount === 0);
+  return el;
+}
+
+/** Its head, and where it is `whole` the script and what is beneath. @param {Entry} entry @param {boolean} whole */
+function renderEntry({ head, script, beneath }, whole) {
+  const item = document.createElement("div");
+  item.className = "dial-entry";
+  const heading = renderMarkCard([{ mark: "text", spans: head }]);
+  if (script !== null) heading.classList.add("dial-entry-head");
+  item.append(heading);
+  if (!whole) return item;
+  if (script) {
+    const pre = document.createElement("pre");
+    pre.className = "dial-script";
+    pre.textContent = script;
+    highlightRal(pre);
+    item.append(pre);
+  }
+  if (beneath.length) item.append(renderMarkCard(beneath));
+  return item;
 }
 
 /** The name is whole, so that its ending shows. @param {string} run @param {string} name */
@@ -212,100 +255,4 @@ function messageShell(cls) {
   bubble.className = "bubble";
   msg.appendChild(bubble);
   return { msg, bubble };
-}
-
-// Intl compact notation gives 1.5K; the status line uses lowercase.
-function formatK(n) {
-  return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-}
-
-function formatUsage(p) {
-  let s = formatK(p.input ?? 0) + " in · " + formatK(p.output ?? 0) + " out";
-  if (p.dollars !== null) {
-    s += " · $" + p.dollars.toFixed(2);
-  }
-  return s;
-}
-
-/** @param {import("./bindings/AgentStateDto.ts").AgentStateDto} state */
-function stateText(state) {
-  switch (state) {
-    case "ready":
-      return "";
-    case "awaiting_model":
-      return "Awaiting model…";
-    case "waiting_to_retry":
-      return "The model does not answer; asking again…";
-    case "evaluating":
-      return "Evaluating…";
-    case "waiting_on_agents":
-      return "Waiting on agents…";
-    default: {
-      /** @type {never} */
-      const unhandled = state;
-      return unhandled;
-    }
-  }
-}
-
-/** A rewind changes the composer too, so conversation.js takes it.
- * @param {Exclude<import("./bindings/DesktopEvent.ts").DesktopEvent, { type: "rewound" }>} p */
-export function onDesktopEvent(p) {
-  switch (p.type) {
-    case "human":
-      dropUnfinished();
-      clearOpenDial();
-      addUserMessage(p.text, p.turn, p.pictures);
-      break;
-    case "answer":
-      addAnswer(p.text);
-      setThinking(false);
-      break;
-    case "open":
-      setUnfinished(p.keep, p.text);
-      if (streamingProse) setThinking(false);
-      break;
-    case "state":
-      // The state is said again mid-answer, when the mark must stay out.
-      setPreparing(null);
-      setThinking(p.state === "awaiting_model" && !streamingProse);
-      setStatus(stateText(p.state));
-      break;
-    case "tool_call":
-      setThinking(false);
-      dialAddCall(p);
-      break;
-    case "event":
-      setThinking(false);
-      dialAddEvent(p);
-      break;
-    case "card":
-      setThinking(false);
-      addCardBlock(p.marks);
-      break;
-    case "file":
-      setThinking(false);
-      addFileBlock(p.run, p.name);
-      break;
-    case "process_card":
-      setThinking(false);
-      dialAddProcessCard(p.marks);
-      break;
-    case "helpers":
-      dialAddHelpers(p.busy);
-      break;
-    case "usage":
-      dialAddNote(formatUsage(p));
-      break;
-    case "failure":
-      setPreparing(null);
-      setThinking(false);
-      addSystemMessage(p.message);
-      break;
-    default: {
-      /** @type {never} */
-      const _unhandled = p;
-      break;
-    }
-  }
 }

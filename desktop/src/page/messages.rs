@@ -1,6 +1,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use exarch::card::{Card, Diff, Field, FileDiff, Hunk, Mark, Measure, Span};
+use exarch::card::{
+    Diff, Effect, Field, FileDiff, Hunk, Mark, Measure, Role, Span, observation_spans,
+};
 use exarch::provider::accounts::{self, AccountRow};
 use exarch::record::fault::Remedy;
 use exarch::record::{
@@ -379,8 +381,8 @@ pub(crate) enum MarkDto {
     },
 }
 
-pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
-    card.0
+pub(crate) fn marks_dto(marks: impl IntoIterator<Item = Mark>) -> Vec<MarkDto> {
+    marks
         .into_iter()
         .map(|mark| match mark {
             Mark::Text { spans } => MarkDto::Text { spans },
@@ -439,52 +441,34 @@ impl From<AgentState> for AgentStateDto {
     }
 }
 
+/// One block of the conversation, as `exarch::record::Blocks` has it. Steps in a row are one dial.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum DesktopEvent {
-    /// A user message, shown where the root took it up; `turn` is the one a prompt
-    /// opened.
-    Human {
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PageBlock {
+    /// A person's words; `turn` is the one they opened.
+    Prompt {
         text: String,
         #[ts(type = "number | null")]
         turn: Option<u64>,
-        #[ts(type = "import('../pictures.js').Picture[]")]
-        pictures: Vec<Picture>,
     },
-    /// Turn `turn` and every turn after it left the agent's context.
-    Rewound {
-        #[ts(type = "number")]
-        turn: u64,
-        /// This window asked for it, so the prompt is its composer's again.
-        asked: bool,
+    /// It came with the words above it.
+    Picture {
+        #[ts(type = "import('../pictures.js').Picture")]
+        picture: Picture,
     },
-    /// The prose of an answer that has ended, in place of the unfinished one.
     Answer {
         text: String,
     },
-    /// The unfinished answer. The page's copy, empty at first and after each `Answer`, keeps its
-    /// first `keep` UTF-16 units and then has `text`.
-    Open {
-        keep: u32,
+    /// The first `keep` entries stand, and then come these.
+    Step {
+        #[ts(as = "u32")]
+        keep: usize,
+        entries: Vec<Entry>,
+    },
+    /// What a request cost, read at the foot of the step before it.
+    Cost {
         text: String,
-    },
-    /// The status bar holds this state until replaced.
-    State {
-        state: AgentStateDto,
-    },
-    ToolCall {
-        tool: String,
-        cmd: String,
-        summary: Option<String>,
-    },
-    /// An event: `marks` is its head, then what is beneath; an `urgent` one is shown whole
-    /// however far the step is closed.
-    Event {
-        sign: &'static str,
-        marks: Vec<MarkDto>,
-        hint: Option<&'static str>,
-        urgent: bool,
     },
     Card {
         marks: Vec<MarkDto>,
@@ -494,37 +478,75 @@ pub(crate) enum DesktopEvent {
         run: String,
         name: String,
     },
-    /// Process cards belong in the dial, never the transcript.
-    ProcessCard {
-        marks: Vec<MarkDto>,
-    },
-    /// Busy helpers counted by identity; emitted only when the count changes.
-    Helpers {
-        busy: u32,
-    },
-    Usage {
-        input: u64,
-        output: u64,
-        /// The turn cost, if priced and not covered by a plan.
-        dollars: Option<f64>,
-    },
-    /// Invalidates the cumulative account and explains the failure.
-    Failure {
-        message: String,
-    },
 }
 
-impl DesktopEvent {
+/// A line of a step: its head, and what is seen where the step is open or the entry `urgent`.
+#[derive(Clone, Default, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct Entry {
+    #[ts(type = "Record<string, any>[]")]
+    head: Vec<Span>,
+    /// Of a call.
+    script: Option<String>,
+    beneath: Vec<MarkDto>,
+    urgent: bool,
+}
+
+impl Entry {
     pub(crate) fn event(event: Event, urgent: bool) -> Self {
-        let head = Mark::Text { spans: event.head };
-        let marks = std::iter::once(head).chain(event.beneath).collect();
-        Self::Event {
-            sign: event.sign.glyph(),
-            marks: marks_dto(Card(marks)),
-            hint: event.remedy.and_then(hint),
+        let ink = event.head.first().map_or(Role::Muted, |verb| verb.role);
+        let glyph = Span::new(ink, format!("{} ", event.sign.glyph()));
+        let head = std::iter::once(glyph).chain(event.head).collect();
+        let hint = event.remedy.and_then(hint).map(|hint| Mark::Text {
+            spans: vec![Span::new(Role::Muted, format!("↳ {hint}"))],
+        });
+        Self {
+            head,
+            beneath: marks_dto(event.beneath.into_iter().chain(hint)),
             urgent,
+            ..Self::default()
         }
     }
+
+    pub(crate) fn call(intent: &str, script: &str, effects: &[Effect]) -> Self {
+        let seen = effects.iter().map(|effect| Mark::Text {
+            spans: observation_spans(effect),
+        });
+        Self {
+            head: vec![Span::new(Role::Plain, intent)],
+            script: Some(script.to_owned()),
+            beneath: marks_dto(seen),
+            ..Self::default()
+        }
+    }
+
+    /// An effect that no call owns.
+    pub(crate) fn effect(effect: &Effect) -> Self {
+        Self {
+            head: observation_spans(effect),
+            ..Self::default()
+        }
+    }
+
+    /// A step of this entry alone.
+    pub(crate) fn alone(self) -> PageBlock {
+        PageBlock::Step {
+            keep: 0,
+            entries: vec![self],
+        }
+    }
+}
+
+/// What no line of the log says, whole each time but for the unfinished answer.
+#[derive(Clone, Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct Live {
+    pub(crate) state: AgentStateDto,
+    /// The helpers at work.
+    pub(crate) helpers: u32,
+    /// Whether `text` goes on from what the page has of the unfinished answer.
+    pub(crate) more: bool,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -562,8 +584,19 @@ pub(crate) enum ConversationUpdate {
     ModelChanged {
         opening: Opening,
     },
-    Events {
-        events: Vec<DesktopEvent>,
+    /// The first `keep` blocks stand and no other; then each of these goes to its place.
+    Blocks {
+        #[ts(as = "u32")]
+        keep: usize,
+        #[ts(as = "Vec<(u32, PageBlock)>")]
+        blocks: Vec<(usize, PageBlock)>,
+    },
+    Live {
+        now: Live,
+    },
+    /// Why the conversation ends.
+    Failure {
+        message: String,
     },
     JobBegan {
         job: JobId,

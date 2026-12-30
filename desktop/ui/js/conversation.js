@@ -18,17 +18,8 @@ import {
   rememberedModel,
 } from "./ipc.js";
 import { setStatus } from "./status.js";
-import {
-  addSystemMessage,
-  addNotice,
-  resetDocument,
-  clearOpenDial,
-  dropUnfinished,
-  setThinking,
-  setPreparing,
-  rewindTo,
-} from "./chat-document.js";
-import { onDesktopEvent, onRewind } from "./projector.js";
+import { addSystemMessage, addNotice, live, resetDocument, setBlocks, setLive } from "./chat-document.js";
+import { onRewind } from "./projector.js";
 import { chipNote, chips, notice, settle } from "./folders.js";
 import { cannotStart, holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu, rememberedOr, sees } from "./model-menu.js";
@@ -115,6 +106,7 @@ function become(next) {
   refreshControls();
   refreshBar();
   renderFolders();
+  showStatus();
 }
 
 /** @param {Action} action */
@@ -192,7 +184,6 @@ function clearConversation() {
   sharedFolders = [];
   pending = [];
   choseModel = false;
-  setStatus("");
   showEnding(null);
   resetDocument();
   renderQueue([]);
@@ -205,7 +196,7 @@ function clearConversation() {
 async function launch(wait, send) {
   const attempt = crypto.randomUUID();
   become({ attempt, phase: "starting" });
-  setPreparing(wait);
+  setLive(wait);
   try {
     await send(attempt);
     // Accepted messages queue until boot; acceptance is not readiness, and the opening may come first.
@@ -213,7 +204,7 @@ async function launch(wait, send) {
     return acceptsUpdate(assistant, attempt) ? attempt : null;
   } catch (err) {
     if (transition({ attempt, type: "ended" })) {
-      settleJob();
+      setLive(null);
       addSystemMessage(String(err));
     }
     return null;
@@ -289,12 +280,18 @@ export const holds = (key) => key === inHand && assistant.phase === "ready";
 
 export const endHeld = () => endConversation(assistant.attempt, false);
 
-function settleJob() {
-  dropUnfinished();
-  clearOpenDial();
-  setThinking(false);
-  setPreparing(null);
-  setStatus("");
+/** @type {Record<import("./bindings/AgentStateDto.ts").AgentStateDto, string>} */
+const STATE_TEXT = {
+  ready: "",
+  awaiting_model: "Awaiting model…",
+  waiting_to_retry: "The model does not answer; asking again…",
+  evaluating: "Evaluating…",
+  waiting_on_agents: "Waiting on agents…",
+};
+
+function showStatus() {
+  const said = live === null || typeof live === "string" ? "" : STATE_TEXT[live.state];
+  setStatus(said || (busy() ? "Working…" : ""));
 }
 
 // Composer enablement must not overwrite the shell's current status narration.
@@ -359,13 +356,6 @@ async function heed(attempt, sent) {
 }
 
 onRewind(requestRewind);
-
-/** The shell made a rewind: the transcript is cut, and a prompt this window asked back returns for editing.
- * @param {number} turn @param {boolean} asked */
-function rewound(turn, asked) {
-  const prompt = rewindTo(turn);
-  if (asked && prompt !== null) giveBack(inHand ?? "", [prompt]);
-}
 
 /** @returns {Mode} */
 function pickerMode() {
@@ -435,14 +425,6 @@ function syncConfirmedChoice({ account, model, effort, via }) {
   refreshControls();
 }
 
-/** @param {import("./bindings/ConversationUpdate.ts").ConversationUpdate} update */
-function heardLeft(update) {
-  if (update.type !== "events") return;
-  for (const event of update.events) {
-    if (event.type === "failure") addSystemMessage(`In the conversation before: ${event.message}`);
-  }
-}
-
 onConversationEvent(({ attempt, update }) => {
   // Of any attempt: these change what the list shows.
   if (["opening", "job_began", "job_done"].includes(update.type)) refreshList();
@@ -459,7 +441,10 @@ onConversationEvent(({ attempt, update }) => {
     }
     return;
   }
-  if (attempt === left) return heardLeft(update);
+  if (attempt === left) {
+    if (update.type === "failure") addSystemMessage(`In the conversation before: ${update.message}`);
+    return;
+  }
   if (!acceptsUpdate(assistant, attempt)) return;
   switch (update.type) {
     case "opening": {
@@ -469,8 +454,7 @@ onConversationEvent(({ attempt, update }) => {
       runs.set(attempt, key);
       hold(key);
       syncConfirmedChoice(update.opening);
-      // A past transcript ends calm.
-      if (!busy()) settleJob();
+      if (typeof live === "string") setLive(null);
       whys.get(key)?.forEach(addSystemMessage);
       whys.delete(key);
       break;
@@ -478,11 +462,15 @@ onConversationEvent(({ attempt, update }) => {
     case "model_changed":
       syncConfirmedChoice(update.opening);
       break;
-    case "events":
-      for (const event of update.events) {
-        if (event.type === "rewound") rewound(event.turn, event.asked);
-        else onDesktopEvent(event);
-      }
+    case "blocks":
+      setBlocks(update.keep, update.blocks);
+      break;
+    case "live":
+      setLive(update.now);
+      showStatus();
+      break;
+    case "failure":
+      addSystemMessage(update.message);
       break;
     case "link":
       if (elsewhere) elsewhere.away = update.away;
@@ -493,16 +481,13 @@ onConversationEvent(({ attempt, update }) => {
       refreshControls();
       break;
     case "job_began":
-      if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");
+      transition({ attempt, type: "job_began", job: update.job });
       break;
     case "queue":
       renderQueue(update.messages);
       break;
     case "job_done":
-      if (transition({ attempt, type: "job_done", job: update.job })) {
-        settleJob();
-        if (update.stopped) addSystemMessage("Stopped.");
-      }
+      if (transition({ attempt, type: "job_done", job: update.job }) && update.stopped) addSystemMessage("Stopped.");
       break;
     case "folders":
       sharedFolders = update.folders;
@@ -522,7 +507,8 @@ onConversationEvent(({ attempt, update }) => {
         setTimeout(askPlace, 500, elsewhere.place);
       }
       if (!transition({ attempt, type: "ended" })) return;
-      settleJob();
+      setLive(null);
+      showStatus();
       renderQueue([]);
       if (!update.explained) addSystemMessage("This conversation was closed. Open it from the list to go on.");
       break;
