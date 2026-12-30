@@ -2,7 +2,7 @@
 
 use super::pricing::{ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
-use super::{ModelSelection, Toolset};
+use super::{ModelSelection, Reader, Toolset};
 use genai::adapter::AdapterKind;
 use genai::chat::{CacheControl, ChatMessage, ChatOptions, ReasoningEffort};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy)]
 pub(crate) struct Request<'a> {
     pub system: &'a str,
-    pub transcript: &'a [ChatMessage],
+    /// The messages, as they are sent to this reader.
+    pub transcript: &'a dyn Fn(&Reader) -> Vec<ChatMessage>,
     pub tools: Toolset,
     pub search: bool,
     /// Whether a Claude's cache is asked to keep this for an hour, not five minutes.
@@ -283,7 +284,7 @@ mod tests {
             assert_eq!(sent["model"], model);
             assert_eq!(sent.get("reasoning_effort"), None, "{model}");
             assert_eq!(sent["cache_control"], mark, "{model}");
-            assert_eq!(sent["messages"][1]["content"], "hello");
+            assert_eq!(sent["messages"][1]["role"], "user");
         }
     }
 }

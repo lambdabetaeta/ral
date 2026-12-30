@@ -1,4 +1,5 @@
-//! Which of its own thoughts a Claude takes back.
+//! How the log is fitted to who reads it, above all: which of its own thoughts
+//! a Claude takes back.
 //!
 //! It signs each over all that came before, the system prompt and the tools
 //! included, and refuses the request that sends one behind anything else
@@ -13,44 +14,102 @@
 //! which passes over those it can't read; for others it is safe with the same
 //! model under the same credential alone. So are the blocks of a tool that
 //! Gemini ran itself, which are signed and which no one else can read.
+//!
+//! A Claude takes in a call's id only letters, digits, `_` and `-`, and no id
+//! twice, which other makers do not promise: their calls are named anew for it,
+//! as for any other model. A model's own ids go back unchanged, for it may want
+//! its own form, and a Claude's thoughts are signed over every Claude's.
 
+use super::genai_request::{digest, tool_defs};
 use super::identity::is_claude;
-use super::{ModelProtocol, Provider, ReplyAuthor};
+use super::{ModelProtocol, Provider, ReplyAuthor, Toolset};
 use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use std::collections::HashMap;
+
+/// Who reads a request, and so writes its reply under `label`.
+pub(crate) struct Reader {
+    pub(crate) label: ReplyAuthor,
+    sees: bool,
+    /// Its service refuses a reply that says nothing of reasoning (`DeepSeek`).
+    wants_reasoning: bool,
+}
 
 impl Provider {
-    /// Leave in `message`, written by `reply_author`, only what this model takes:
-    /// a line for each picture it cannot see, and the thoughts it takes back; and
-    /// stand a stub in for an assistant's message with nothing substantive.
-    /// `moved` says that what came before the message has changed.
-    pub(crate) fn screen(
+    /// Who would read a request sent now. A cleared credential signs as nobody (`""`).
+    pub(crate) fn reader(&self, offered: Toolset, search: bool) -> Reader {
+        let service = &self.account.service;
+        let adapter = service.model_protocol.adapter_for_model(self.model());
+        let tools = tool_defs(adapter, service.hosted_search, offered, search);
+        let held = self.account.credential();
+        let signer = held.map_or_default(|held| held.signer.clone());
+        self.reader_under(signer, digest(&tools))
+    }
+
+    /// The reader under the credential `signer`, offered the tools of digest `tools`.
+    pub(super) fn reader_under(&self, signer: String, tools: String) -> Reader {
+        let protocol = &self.account.service.model_protocol;
+        Reader {
+            label: ReplyAuthor {
+                signer,
+                model: self.model().to_owned(),
+                tools,
+                sendable: None,
+            },
+            sees: self.selected.sees,
+            wants_reasoning: *protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek),
+        }
+    }
+}
+
+impl Reader {
+    /// Leave in `messages`, turn `turn` written by `by`, what this reader takes.
+    /// `folded` says that what came before them has changed since.
+    pub(crate) fn fit(
         &self,
-        message: &mut ChatMessage,
-        reply_author: Option<&ReplyAuthor>,
-        moved: bool,
+        turn: u64,
+        messages: &mut [ChatMessage],
+        by: Option<&ReplyAuthor>,
+        folded: bool,
     ) {
+        let me = &self.label.model;
+        if by.is_some_and(|by| by.model != *me && !(is_claude(&by.model) && is_claude(me))) {
+            name_calls(turn, messages);
+        }
+        for message in messages {
+            self.screen(message, by, folded);
+        }
+    }
+
+    /// Leave in `message` a line for each picture this reader cannot see and the
+    /// thoughts it takes back, and stand a stub in for an assistant's message
+    /// with nothing substantive.
+    fn screen(&self, message: &mut ChatMessage, by: Option<&ReplyAuthor>, folded: bool) {
         // Whoever reads them: the others are signed over less than was sent.
-        if let Some(kept) = reply_author.and_then(|reply_author| reply_author.sendable) {
+        if let Some(kept) = by.and_then(|by| by.sendable) {
             keep_thoughts(message, kept);
         }
-        if !self.selected.sees {
+        if !self.sees {
             for part in &mut message.content {
                 if matches!(part, ContentPart::Binary(_)) {
                     *part = ContentPart::Text("[not shown: you cannot see pictures]".into());
                 }
             }
         }
-        if !reply_author.is_some_and(|by| self.is(by)) {
+        let own =
+            by.is_some_and(|by| by.model == self.label.model && by.signer == self.label.signer);
+        if !own {
             drop_server_blocks(message);
         }
-        if self.binds_thinking() {
-            if moved || !reply_author.is_some_and(|by| is_claude(&by.model)) {
+        if is_claude(&self.label.model) {
+            let signed_here =
+                by.is_some_and(|by| is_claude(&by.model) && by.tools == self.label.tools);
+            if folded || !signed_here {
                 keep_thoughts(message, 0);
             }
-        } else if !reply_author.is_some_and(|by| self.is(by)) {
+        } else if !own {
             unsign(message);
         }
         if message.role != ChatRole::Assistant {
@@ -64,18 +123,30 @@ impl Provider {
             message.content = thoughts.chain([stub]).collect();
         }
         // It wants the field on every turn, and a stopped answer has no thoughts.
-        if self.account.service.model_protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek)
-            && !message.content.contains_reasoning_content()
-        {
+        if self.wants_reasoning && !message.content.contains_reasoning_content() {
             let empty = ContentPart::ReasoningContent(String::new());
             message.content.push(empty);
         }
     }
+}
 
-    fn is(&self, reply_author: &ReplyAuthor) -> bool {
-        let held = self.account.credential();
-        reply_author.model == self.model()
-            && held.is_some_and(|held| held.signer == reply_author.signer)
+/// Name each call by its turn and its place in it, `t12_0`, and each result as
+/// its call.
+fn name_calls(turn: u64, messages: &mut [ChatMessage]) {
+    let mut names = HashMap::new();
+    for part in messages.iter_mut().flat_map(|message| &mut message.content) {
+        match part {
+            ContentPart::ToolCall(call) => {
+                let name = format!("t{turn}_{}", names.len());
+                names.insert(std::mem::replace(&mut call.call_id, name.clone()), name);
+            }
+            ContentPart::ToolResponse(response) => {
+                if let Some(name) = names.get(&response.call_id) {
+                    response.call_id.clone_from(name);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -310,24 +381,19 @@ mod tests {
         let engine = Pool::direct_for_test();
         let claude = "claude-opus-5-6";
         let provider = engine.keyed_for_test(&Account::built_in("anthropic"), "key", claude);
-        let by = ReplyAuthor {
-            signer: "key".into(),
-            model: claude.into(),
-            tools: String::new(),
-            sendable: None,
-        };
+        let reader = provider.reader(Toolset::default(), false);
         let thought = [
             ContentPart::ThoughtSignature("signed".into()),
             ContentPart::ReasoningContent("weighing".into()),
         ];
         let stub = ContentPart::Text(EMPTY_ASSISTANT_STUB.into());
         let thought = |last: ContentPart| MessageContent::from([&thought[..], &[last]].concat());
-        for (moved, sent) in [
+        for (folded, sent) in [
             (false, thought(stub.clone())),
             (true, MessageContent::from(vec![stub])),
         ] {
             let mut message = ChatMessage::assistant(thought(ContentPart::Text("\n".into())));
-            provider.screen(&mut message, Some(&by), moved);
+            reader.screen(&mut message, Some(&reader.label), folded);
             assert_eq!(
                 serde_json::to_value(message.content).unwrap(),
                 serde_json::to_value(sent).unwrap()
@@ -341,7 +407,8 @@ mod tests {
         for (service, sent) in [("deepseek", &[""][..]), ("openrouter", &[])] {
             let mut stopped = ChatMessage::assistant("half an answer");
             let provider = engine.keyed_for_test(&Account::built_in(service), "key", "m");
-            provider.screen(&mut stopped, None, false);
+            let reader = provider.reader(Toolset::default(), false);
+            reader.screen(&mut stopped, None, false);
             assert_eq!(stopped.content.reasoning_contents(), sent, "{service}");
         }
     }

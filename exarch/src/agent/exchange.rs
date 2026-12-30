@@ -9,6 +9,7 @@
 use crate::agent::arrival::prepare;
 use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
+use crate::agent::fleet::Fleet;
 use crate::agent::gauge::Warning;
 use crate::agent::gauge::judge::{ContextAction, judge};
 use crate::agent::nudge::{IdleQuestion, ask_for_gists};
@@ -18,13 +19,16 @@ use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
 use crate::bus::OfferedItem;
 use crate::failure::RecordingFailure;
-use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
+use crate::provider::{
+    Admission, Delta, ProviderError, Reader, StepOut, StopReason, Submission, ToolCall,
+};
 use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -36,6 +40,14 @@ enum Turn {
     Calls(Vec<ToolCall>),
     /// An overflow a fold relieved: the round-trip is taken again.
     Retry,
+}
+
+impl Fleet {
+    /// Whether the provider's web search is offered: not where the engine's grants withhold the
+    /// network.
+    pub(super) fn may_search(&self, engine: Option<&Engine>) -> bool {
+        self.launch.policy.search && engine.is_some_and(|engine| engine.grants().online())
+    }
 }
 
 impl Agent {
@@ -72,14 +84,15 @@ impl Agent {
             if self.fuse() {
                 return Ok(Outcome::Complete);
             }
-            self.fold_on_changed_tools()?;
+            // The request carries this grant, so the context is weighed for its tools.
+            let laid = self.take_grant().is_ok();
             // Nobody asked for more than the gists it was opened to ask for.
             if let IdleQuestion::Asking(left) = &mut self.body.nudges.rest {
                 *left -= 1;
             } else if !retried {
                 self.mind_context()?;
             }
-            self.brief()?;
+            self.brief(laid)?;
             match self.round_trip(exchange, retried)? {
                 Turn::Ends(outcome) => return Ok(outcome),
                 Turn::Retry => retried = true,
@@ -108,11 +121,9 @@ impl Agent {
 
     /// Add the host's brief to the turn, or the grant that the person has given since, unless the
     /// request would carry it already.
-    fn brief(&mut self) -> Result<(), Fault> {
+    fn brief(&mut self, laid: bool) -> Result<(), Fault> {
         // Else the next command says why.
-        if self.take_grant().is_ok()
-            && let Some(row) = self.new_grant()
-        {
+        if laid && let Some(row) = self.new_grant() {
             self.body.log.extend_turn(NonEmpty::one(row))?;
         }
         let brief = self.address().inspect(|view| view.brief().cloned())?;
@@ -139,14 +150,11 @@ impl Agent {
             (selected.tuning.clone(), selected.via.clone())
         })?;
         let recorder = self.emitter().clone();
-        let turn = self.body.log.context().next_id();
+        let context = self.body.log.to_answer().map_err(Fault::Refused)?;
+        let turn = context.next_id();
         recorder
             .emit(Forensic::TurnStarted { turn, tuning, via })
             .map(drop)?;
-        let messages = (self.body.log)
-            .render_messages(provider)
-            .map_err(Fault::Refused)?;
-        let sent = self.body.log.context().request_bytes(&messages);
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let admit: Admission = Arc::new({
             let recorder = recorder.clone();
@@ -168,16 +176,23 @@ impl Agent {
                 }
             }
         });
-        let (sent_at, mut heard, mut failed) = (now_unix_ms(), false, false);
+        let (mut heard, mut failed) = (false, false);
+        let (search, lasting, cache_key) = (self.may_search(), self.lasting(), self.cache_key());
+        // The bytes and the moment of the attempt that was made.
+        let sent = Cell::new((0, 0));
         let mut said = String::new();
         let taken = provider.complete(
             crate::provider::Request {
-                system: self.body.log.context().system(),
-                transcript: &messages,
+                system: context.system(),
+                transcript: &|reader| {
+                    let messages = context.rendered_for(reader);
+                    sent.set((context.request_bytes(&messages), now_unix_ms()));
+                    messages
+                },
                 tools: self.fleet.launch.policy.tools,
-                search: self.may_search(),
-                lasting: self.lasting(),
-                cache_key: &self.cache_key(),
+                search,
+                lasting,
+                cache_key: &cache_key,
             },
             &mut |delta: Delta<'_>| match delta {
                 Delta::Answer(t) => {
@@ -207,6 +222,7 @@ impl Agent {
             &admit,
             exchange,
         );
+        let (sent, sent_at) = sent.get();
         if heard || taken.is_ok() {
             self.body
                 .gauges
@@ -447,8 +463,9 @@ impl Agent {
     /// Do what is to be done about the context before a request. A fold comes
     /// with a second judgment, of what it left.
     fn mind_context(&mut self) -> Result<(), Fault> {
+        let reader = self.reader();
         loop {
-            let reading = self.body.reading(self.window()?);
+            let reading = self.body.reading(&reader, self.window()?);
             let lost = self.body.cache_lost(self.lasting(), now_unix_ms());
             let (step, history) = judge(reading, lost, self.body.nudges.history);
             // An account on hold is sent nothing, so nothing is said or copied.
@@ -485,11 +502,12 @@ impl Agent {
     /// the window, or was `heavy`, which tokens do not measure, copy lines too.
     /// Whether the request is smaller.
     fn force_fold(&mut self, heavy: bool) -> Result<bool, Unavailable> {
-        let reading = self.body.reading(self.window()?);
+        let reader = self.reader();
+        let reading = self.body.reading(&reader, self.window()?);
         let rate = self.body.gauges.rate();
         let body = &mut self.body;
-        let before = body.sent();
-        let folded = body.log.context().bytes_folded(&body.client);
+        let before = body.sent(&reader);
+        let folded = body.log.context().bytes_folded(&reader);
         if folded < before {
             body.fold(None)?;
             if !heavy && rate.request_tokens(folded) < reading.window / 2 {
@@ -498,28 +516,20 @@ impl Agent {
         }
         let context = body.log.context();
         let keep = (rate.request_bytes(reading.target())).saturating_sub(context.system().len());
-        if let Some(lines) = context.copied(keep, &body.client) {
+        if let Some(lines) = context.copied(keep, &reader) {
             body.fold(Some(lines))?;
         }
-        Ok(body.sent() < before)
+        Ok(body.sent(&reader) < before)
     }
 
-    /// Whether the provider's web search is offered: not where the engine's grants withhold the
-    /// network.
     pub(super) fn may_search(&self) -> bool {
-        self.fleet.launch.policy.search
-            && (self.live_engine()).is_some_and(|engine| engine.grants().online())
+        self.fleet.may_search(self.live_engine())
     }
 
-    /// A Claude refuses a thought signed under other tools than the request
-    /// carries, so a fold first leaves those behind.
-    fn fold_on_changed_tools(&mut self) -> Result<(), Unavailable> {
-        let provider = &self.body.client;
-        let tools = provider.tools_digest(self.fleet.launch.policy.tools, self.may_search());
-        if (self.body.log.context()).thought_under_other_tools(provider, &tools) {
-            self.body.fold(None)?;
-        }
-        Ok(())
+    /// Who would read a request sent now.
+    pub(super) fn reader(&self) -> Reader {
+        let tools = self.fleet.launch.policy.tools;
+        self.body.client.reader(tools, self.may_search())
     }
 
     /// Answer each call before starting the next, on one engine generation.
@@ -594,19 +604,11 @@ fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
             continue;
         };
         if call.call_id.is_empty() || !seen.insert(call.call_id.clone()) {
-            let stem = if call.call_id.is_empty() {
-                "call"
-            } else {
-                &call.call_id
-            };
-            let mut n = calls.len();
-            call.call_id = loop {
-                let id = format!("{stem}_{n}");
-                if reserved.insert(id.clone()) {
-                    break id;
-                }
-                n += 1;
-            };
+            // No `_`: genai takes `call#ral#0_1` for no stand-in of its own.
+            let free = (0..=reserved.len())
+                .map(|n| format!("{}{n}", call.call_id))
+                .find(|id| reserved.insert(id.clone()));
+            call.call_id = free.expect("more are tried than are taken");
         }
         calls.push(call.clone());
         if !call.fn_arguments.is_object() {
@@ -619,10 +621,10 @@ fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
 #[cfg(test)]
 thread_local! {
     /// Runs once, after the next drained line is recorded.
-    static AFTER_STEERING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
-    static AFTER_RESULT: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
+    static AFTER_STEERING: Cell<Option<Box<dyn FnOnce()>>> =
+        const { Cell::new(None) };
+    static AFTER_RESULT: Cell<Option<Box<dyn FnOnce()>>> =
+        const { Cell::new(None) };
 }
 
 #[cfg(test)]

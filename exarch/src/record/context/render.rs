@@ -3,45 +3,48 @@
 
 use super::tree::{Author, Gist, Node};
 use super::{Context, Span, message_bytes, resident_messages};
-use crate::provider::Provider;
+use crate::provider::Reader;
 use genai::chat::ChatMessage;
 
 impl Context {
-    /// What `provider` is sent: when the agent began, then the shown nodes in
-    /// order, each gist as its one message and every turn as it lies, less the
-    /// thoughts the model does not take back. The record keeps those.
+    /// What `reader` is sent: when the agent began, then the shown nodes in
+    /// order, each gist as its one message and every turn fitted to him. The
+    /// record keeps turns as they were said.
     ///
     /// A turn interrupted short of a reply renders whole too — it is the work
     /// the model did, and the next prompt following its last tool results is
     /// the interruption's own mark. Nothing is synthesised in its
     /// place: quiesce answers outstanding calls before the next request.
-    pub(crate) fn rendered_for(&self, provider: &Provider) -> Vec<ChatMessage> {
-        self.rendered_at(self.tree.folded(), provider)
+    pub(crate) fn rendered_for(&self, reader: &Reader) -> Vec<ChatMessage> {
+        self.rendered_at(self.tree.folded(), reader)
     }
 
     /// The same as of a fold at turn `folded`.
-    fn rendered_at(&self, folded: u64, provider: &Provider) -> Vec<ChatMessage> {
+    fn rendered_at(&self, folded: u64, reader: &Reader) -> Vec<ChatMessage> {
         let shown = self.tree.shown_at(folded);
-        let shown = shown.flat_map(|node| self.messages_of(node, folded, provider));
+        let shown = shown.flat_map(|node| self.messages_of(node, folded, reader));
         self.began.iter().cloned().chain(shown).collect()
     }
 
-    fn messages_of(&self, node: Node<'_>, folded: u64, provider: &Provider) -> Vec<ChatMessage> {
+    fn messages_of(&self, node: Node<'_>, folded: u64, reader: &Reader) -> Vec<ChatMessage> {
         match node {
             Node::Turn(turn) => {
                 let mut messages = resident_messages(turn.records());
-                for message in &mut messages {
-                    provider.screen(message, turn.reply_author(), turn.id <= folded);
-                }
+                reader.fit(
+                    turn.id,
+                    &mut messages,
+                    turn.reply_author(),
+                    turn.id <= folded,
+                );
                 messages
             }
             Node::Gist(span, gist) => vec![self.gist_message(span, gist, folded)],
         }
     }
 
-    /// What `node` weighs after a fold, as `provider` would be sent it.
-    pub(super) fn folded_bytes(&self, node: Node<'_>, provider: &Provider) -> usize {
-        message_bytes(&self.messages_of(node, self.last, provider))
+    /// What `node` weighs after a fold, as `reader` would be sent it.
+    pub(super) fn folded_bytes(&self, node: Node<'_>, reader: &Reader) -> usize {
+        message_bytes(&self.messages_of(node, self.last, reader))
     }
 
     /// The same, with every thought.
@@ -54,30 +57,19 @@ impl Context {
         self.began.iter().cloned().chain(shown).collect()
     }
 
-    /// Whether a turn whose thoughts `provider` would be sent was thought under
-    /// tools other than `tools`, so that it would refuse them.
-    pub(crate) fn thought_under_other_tools(&self, provider: &Provider, tools: &str) -> bool {
-        // Every turn since the last fold is shown.
-        self.tree
-            .turns()
-            .filter(|turn| turn.id > self.tree.folded())
-            .filter_map(super::Turn::reply_author)
-            .any(|reply_author| provider.binds_other_tools(reply_author, tools))
-    }
-
     /// The bytes a request carrying `messages` renders.
     pub(crate) fn request_bytes(&self, messages: &[ChatMessage]) -> usize {
         self.system.len() + message_bytes(messages)
     }
 
-    /// The bytes of the request `provider` would be sent now.
-    pub(crate) fn bytes_now(&self, provider: &Provider) -> usize {
-        self.request_bytes(&self.rendered_for(provider))
+    /// The bytes of the request `reader` would be sent now.
+    pub(crate) fn bytes_now(&self, reader: &Reader) -> usize {
+        self.request_bytes(&self.rendered_for(reader))
     }
 
-    /// The bytes of the request `provider` would be sent after a fold.
-    pub(crate) fn bytes_folded(&self, provider: &Provider) -> usize {
-        self.request_bytes(&self.rendered_at(self.last, provider))
+    /// The bytes of the request `reader` would be sent after a fold.
+    pub(crate) fn bytes_folded(&self, reader: &Reader) -> usize {
+        self.request_bytes(&self.rendered_at(self.last, reader))
     }
 
     /// The largest run of turns that a fold would leave whole, and its weight;

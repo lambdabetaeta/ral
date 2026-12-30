@@ -1,6 +1,6 @@
 # The context changes only at a fold
 
-**Between two folds each request to a model is the one before it with something more at the end, unless a rewind or a clear took from it.**
+**Between two folds each request to one reader is his last one with something more at the end, unless a rewind or a clear took from it.**
 
 ## Why
 

@@ -3,7 +3,7 @@
 use super::allowance;
 use super::credential::Kind;
 use super::genai_request::{digest, manufacture, tool_defs};
-use super::identity::Auth;
+use super::identity::{Auth, is_claude};
 use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
 use super::thinking::Order;
@@ -99,9 +99,9 @@ fn shows_search(frame: &Value) -> bool {
 }
 
 impl Frames {
-    fn of(binds_thinking: bool) -> Self {
+    fn of(model: &str) -> Self {
         Self {
-            order: binds_thinking.then(Mutex::default),
+            order: is_claude(model).then(Mutex::default),
             ..Self::default()
         }
     }
@@ -145,6 +145,8 @@ impl Provider {
                     return Err(ProviderError::Cancelled);
                 }
                 admit(Submission::Model).map_err(ProviderError::Unavailable)?;
+                // Rendered all the same: the caller weighs what is rendered.
+                (request.transcript)(&self.reader(request.tools, request.search));
                 return script.complete(on_delta);
             }
         };
@@ -191,15 +193,15 @@ impl Provider {
                 auth,
                 model: ModelIden::new(adapter, model),
             };
+            let reader = self.reader_under(credential.signer.clone(), offered.clone());
             let chat_request = manufacture(
                 adapter,
                 request.system,
-                request.transcript,
+                (request.transcript)(&reader),
                 &tools,
                 mark.as_ref(),
-            )
-            .into_request();
-            let frames = Arc::new(Frames::of(self.binds_thinking()));
+            );
+            let frames = Arc::new(Frames::of(model));
             let options = options.clone().with_raw_frame_sink_arc(frames.clone());
             let mut heard = false;
             let failed = |error: genai::Error| {
@@ -281,10 +283,8 @@ impl Provider {
                     let mut step = step_out_from_end(model, end, reason, served, billing, lasting);
                     step.usage.searched = frames.searched.load(Ordering::Relaxed);
                     step.reply_author = Some(ReplyAuthor {
-                        signer: credential.signer.clone(),
-                        model: model.to_owned(),
-                        tools: offered.clone(),
                         sendable: frames.sendable(),
+                        ..reader.label
                     });
                     Ok(step)
                 }
@@ -335,7 +335,7 @@ mod tests {
     use crate::provider::fixture::{Peer, greet};
     use crate::provider::{Account, Pool};
     use genai::adapter::AdapterKind;
-    use genai::chat::{ContentPart, MessageContent, ToolCall};
+    use genai::chat::{ContentPart, MessageContent};
     use serde_json::json;
 
     fn frame(data: &str) -> RawFrameRef<'_> {
@@ -525,26 +525,5 @@ mod tests {
             assert_eq!(reasoning, kept);
             assert_eq!(content.first_text(), Some("answer"));
         }
-    }
-
-    /// The case `scripted::Reply::cut` imitates: the cap
-    /// lands with tool calls already captured, and both reach the agent.
-    #[test]
-    fn an_output_cap_keeps_its_stop_reason_and_its_tool_calls() {
-        let out = step(
-            StreamEnd {
-                captured_content: Some(MessageContent::from(vec![ToolCall {
-                    call_id: "call-1".into(),
-                    fn_name: "ral".into(),
-                    fn_arguments: serde_json::json!({ "command": "echo hi" }),
-                    thought_signatures: None,
-                }])),
-                ..Default::default()
-            },
-            StopReason::MaxTokens("length".into()),
-        );
-        assert!(matches!(out.stop_reason, StopReason::MaxTokens(_)));
-        let calls = out.assistant_message.content.tool_calls();
-        assert!(matches!(calls.as_slice(), [call] if call.fn_name == "ral"));
     }
 }

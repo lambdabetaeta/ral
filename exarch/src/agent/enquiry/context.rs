@@ -23,7 +23,9 @@ impl Dispatch<'_> {
             .address()
             .inspect(|view| view.model().window())
             .map_err(|why| recording(&why))?;
-        Ok(self.body.reading(window))
+        let tools = self.fleet.launch.policy.tools;
+        let reader = self.body.client.reader(tools, self.search);
+        Ok(self.body.reading(&reader, window))
     }
 
     pub(super) fn context_list(&self) -> FOValue {

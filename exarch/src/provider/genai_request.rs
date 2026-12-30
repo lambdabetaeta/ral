@@ -17,44 +17,30 @@ const REMINDER_CLOSE: &str = " [/EXARCH_REMINDER]";
 
 /// `message` as it is sent where it stands. A system message goes as a
 /// bracketed user one, because genai lifts system messages to the top.
-fn in_place(message: &ChatMessage) -> ChatMessage {
+fn in_place(message: ChatMessage) -> ChatMessage {
     if message.role != ChatRole::System {
-        return message.clone();
+        return message;
     }
     let text = message.content.first_text().unwrap_or_default();
     ChatMessage::user(format!("{REMINDER_OPEN}{text}{REMINDER_CLOSE}"))
 }
 
-/// One built request, sent once.
-pub(super) struct Sealed(ChatRequest); // deliberately not Clone
-
-impl Sealed {
-    pub(super) fn into_request(self) -> ChatRequest {
-        self.0
-    }
-}
-
-/// The one whole-history deep copy: the shared transcript → genai's owned
-/// request. Call inside the attempt, so a retry re-manufactures and no
-/// pre-made template is ever cloned.
+/// The request that sends `messages`, marked for prompt caching.
 ///
-/// Shapes the transcript for prompt caching. Breakpoints are
-/// Anthropic-only: on `OpenAI` the same `CacheControl` selects the
-/// metered explicit cache, which the `ChatGPT` plan route rejects
-/// outright; a Claude behind `OpenRouter` is marked by the request's options,
-/// and elsewhere the prompt-cache key carries the intent alone.
-/// Marking the system prompt and the last two messages leaves two anchors
-/// of different depths: the shallower is free (it writes the same
-/// tokens), and it saves the rewrite whenever the next tail diverges
-/// rather than extends — a retry, a fork, a fold.
+/// Breakpoints are Anthropic-only: on `OpenAI` the same `CacheControl` selects
+/// the metered explicit cache, which the `ChatGPT` plan route rejects; a Claude
+/// behind `OpenRouter` is marked by the request's options, and elsewhere the
+/// prompt-cache key carries the intent alone. Marking the system prompt and the
+/// last two messages leaves two anchors: the shallower writes no more tokens,
+/// and saves the rewrite when the next tail diverges (a retry, a fork, a fold).
 pub(super) fn manufacture(
     adapter: AdapterKind,
     system: &str,
-    transcript: &[ChatMessage],
+    messages: Vec<ChatMessage>,
     tools: &[Tool],
     mark: Option<&CacheControl>,
-) -> Sealed {
-    let mut owned: Vec<ChatMessage> = transcript.iter().map(in_place).collect();
+) -> ChatRequest {
+    let mut owned: Vec<ChatMessage> = messages.into_iter().map(in_place).collect();
     let mark = mark.filter(|_| adapter == AdapterKind::Anthropic);
     let mut request = if let Some(mark) = mark {
         for message in owned.iter_mut().rev().take(2) {
@@ -71,7 +57,7 @@ pub(super) fn manufacture(
         ChatRequest::new(owned).with_system(system)
     };
     request.tools = (!tools.is_empty()).then(|| tools.to_vec());
-    Sealed(request)
+    request
 }
 
 /// The tools a request carries: the agent's own set, and the provider's
@@ -128,11 +114,10 @@ mod tests {
             let request = manufacture(
                 AdapterKind::Anthropic,
                 "SYS",
-                &transcript,
+                transcript,
                 &[],
                 Some(&CacheControl::Ephemeral),
             );
-            let request = request.into_request();
             assert!(request.system.is_none());
             assert_eq!(request.messages[0].role, ChatRole::System);
             let marked = |message: &ChatMessage| {
@@ -170,11 +155,10 @@ mod tests {
             let request = manufacture(
                 adapter,
                 "SYS",
-                &transcript,
+                transcript.to_vec(),
                 &[],
                 Some(&CacheControl::Ephemeral),
-            )
-            .into_request();
+            );
             let anthropic = adapter == AdapterKind::Anthropic;
             let messages = &request.messages[usize::from(anthropic)..];
             assert_eq!(

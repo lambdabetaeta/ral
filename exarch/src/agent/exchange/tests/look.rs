@@ -3,7 +3,7 @@
 use super::*;
 use crate::bus::UserAction;
 use crate::picture::tests::{SEEN, pictured};
-use crate::provider::Provider;
+use crate::provider::{Provider, Toolset};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use genai::chat::ChatMessage;
@@ -49,7 +49,8 @@ fn batch(session: &mut Agent, calls: &[&str]) -> Vec<String> {
 }
 
 fn sent_to(session: &Agent, provider: &Provider) -> Vec<ChatMessage> {
-    session.body.log.context().rendered_for(provider)
+    let reader = provider.reader(Toolset::default(), false);
+    session.body.log.context().rendered_for(&reader)
 }
 
 fn pictures(messages: &[ChatMessage]) -> usize {

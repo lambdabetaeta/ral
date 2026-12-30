@@ -2,8 +2,8 @@
 
 use super::Emitter;
 use crate::failure::{ContextFailure, ContextOperation};
+use crate::provider::ReplyAuthor;
 use crate::provider::tools::RAL_TOOL;
-use crate::provider::{Provider, ReplyAuthor};
 use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
     AgentId, Authored, Commit, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, RECORD,
@@ -162,17 +162,17 @@ impl AgentLog {
         &mut self.context
     }
 
-    /// Render the context for the next request to `provider`.
+    /// The context, where it is a reply that it waits for.
     ///
     /// # Errors
     /// The session is not awaiting an assistant reply.
-    pub fn render_messages(&self, provider: &Provider) -> Result<Vec<ChatMessage>, ContextFailure> {
+    pub(crate) fn to_answer(&self) -> Result<&Context, ContextFailure> {
         if !self.context.is_awaiting_assistant() {
             return Err(self
                 .context
                 .mutation_failure(ContextOperation::RenderRequest));
         }
-        Ok(self.context.rendered_for(provider))
+        Ok(&self.context)
     }
 
     // ── Transcript mutations ────────────────────────────────────────────────

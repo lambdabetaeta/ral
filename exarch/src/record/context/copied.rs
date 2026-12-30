@@ -2,7 +2,7 @@
 
 use super::tree::{Author, Node, RecordedGist, Tree, WIDEST};
 use super::{Context, Kind, Span, message_bytes, opening_line};
-use crate::provider::Provider;
+use crate::provider::Reader;
 use crate::record::NonEmpty;
 
 /// A node a copied gist opens into, and its opening line.
@@ -16,14 +16,10 @@ impl Context {
     /// more than half: gists over the oldest nodes a fold would show, by twenties
     /// until one stands over all, and never over the newest turn. `None` when
     /// that would take nothing, or a lone gist, or not make the request to
-    /// `provider` smaller than it is, and than the fold alone would.
-    pub(crate) fn copied(
-        &self,
-        keep: usize,
-        provider: &Provider,
-    ) -> Option<NonEmpty<RecordedGist>> {
+    /// `reader` smaller than it is, and than the fold alone would.
+    pub(crate) fn copied(&self, keep: usize, reader: &Reader) -> Option<NonEmpty<RecordedGist>> {
         let shown: Vec<_> = self.tree.shown_at(self.last).collect();
-        let weights = shown.iter().map(|&node| self.folded_bytes(node, provider));
+        let weights = shown.iter().map(|&node| self.folded_bytes(node, reader));
         let weights: Vec<usize> = weights.collect();
         let keep = keep.min(weights.iter().sum::<usize>() / 2);
         let (newest, older) = weights.split_last()?;
@@ -40,9 +36,9 @@ impl Context {
         let RecordedGist { span, text, by } = list.last()?;
         // It opens into no more than `WIDEST`, so it weighs no more than this.
         let copy = message_bytes(&[self.framed(*span, *by, WIDEST, text)]);
-        let folded = self.bytes_folded(provider);
+        let folded = self.bytes_folded(reader);
         let left = folded - weights[..=through].iter().sum::<usize>() + copy;
-        let saves = left < folded.min(self.bytes_now(provider));
+        let saves = left < folded.min(self.bytes_now(reader));
         NonEmpty::collect(list).filter(|_| saves)
     }
 }

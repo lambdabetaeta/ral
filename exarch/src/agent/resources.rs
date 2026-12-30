@@ -148,8 +148,10 @@ fn resource_rows(
         Some("counts the events the context still owns".to_string()),
     ));
     let window = address.inspect(|view| view.model().window()).ok().flatten();
-    let sent = body.sent() as u64;
-    rows.extend(pressure_rows(body.reading(window), sent));
+    let search = fleet.may_search(Some(engine));
+    let reader = body.client.reader(fleet.launch.policy.tools, search);
+    let sent = body.sent(&reader) as u64;
+    rows.extend(pressure_rows(body.reading(&reader, window), sent));
 
     rows.push(ProbeRow::new(
         "bindings.count",

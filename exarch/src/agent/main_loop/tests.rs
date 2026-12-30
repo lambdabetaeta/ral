@@ -504,7 +504,7 @@ fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
     assert_eq!(requests(&agent), 1);
     assert!(agent.body.log.context().any_waiting());
     assert!(agent.asks_at().is_none(), "once in a rest");
-    let reading = agent.body.reading(Some(64_000));
+    let reading = agent.body.reading(&agent.reader(), Some(64_000));
     assert!(!reading.worth_asking(), "the gists suffice");
 }
 
@@ -576,7 +576,7 @@ fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
     let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     assert_eq!(requests(&agent), 4);
-    assert!(agent.body.reading(Some(64_000)).suffices());
+    assert!(agent.body.reading(&agent.reader(), Some(64_000)).suffices());
 }
 
 #[test]

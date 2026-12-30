@@ -23,7 +23,16 @@ enum Sent {
     Changes,
 }
 
-fn thought_reply(text: &str) -> (ChatMessage, Option<ReplyAuthor>) {
+fn claude(tools: Toolset) -> Reader {
+    Provider::scripted("claude-opus-5-6", Script::new()).reader(tools, false)
+}
+
+/// The tools a reply may have been written under.
+fn toolsets() -> [Toolset; 2] {
+    [Toolset::default(), Toolset::offered(false)]
+}
+
+fn thought_reply(text: &str, tools: Toolset) -> (ChatMessage, Option<ReplyAuthor>) {
     let parts = vec![
         ContentPart::ThoughtSignature("signed".into()),
         ContentPart::ReasoningContent("thought".into()),
@@ -33,7 +42,7 @@ fn thought_reply(text: &str) -> (ChatMessage, Option<ReplyAuthor>) {
         signer: "key".into(),
         model: "claude-opus-5-6".into(),
         sendable: None,
-        tools: "tools".into(),
+        tools: claude(tools).label.tools,
     };
     (
         ChatMessage::assistant(MessageContent::from(parts)),
@@ -79,7 +88,8 @@ impl Run {
         {
             self.log.append_steering(text, Voice::Human).unwrap();
         } else if self.rng.bool() {
-            let (message, reply_author) = thought_reply(&text);
+            let tools = toolsets()[self.rng.usize(..2)];
+            let (message, reply_author) = thought_reply(&text, tools);
             self.log
                 .append_assistant(message, None, reply_author)
                 .unwrap();
@@ -133,8 +143,7 @@ impl Run {
 
     fn fold(&mut self) {
         let context = self.log.context();
-        let models = ["claude-opus-5-6", "glm-6"];
-        let models = models.map(|model| Provider::scripted(model, Script::new()));
+        let models = [claude(Toolset::default()), reader("glm-6")];
         let foreseen = models.each_ref().map(|to| context.bytes_folded(to));
         let now = models.each_ref().map(|to| context.bytes_now(to));
         let copier = self.rng.usize(..2);
@@ -192,13 +201,13 @@ impl Run {
 
 #[test]
 fn a_request_only_grows_between_folds_and_the_file_folds_to_the_same() {
-    let claude = Provider::scripted("claude-opus-5-6", Script::new());
-    let other = Provider::scripted("glm-6", Script::new());
+    let [bare, ral] = toolsets().map(claude);
+    let readers = [bare, ral, reader("glm-6")];
     for seed in 0..6 {
         let mut run = Run::new(seed);
         let requests = |log: &AgentLog| {
-            [&claude, &other].map(|provider| {
-                let messages = log.context().rendered_for(provider);
+            readers.each_ref().map(|reader| {
+                let messages = log.context().rendered_for(reader);
                 messages
                     .iter()
                     .map(|message| serde_json::to_string(message).unwrap())

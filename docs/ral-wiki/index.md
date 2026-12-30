@@ -331,7 +331,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/one-lock-surrounds-the-run|one-lock-surrounds-the-run]] — One mutex holds the run's log and volatile state, only its guard reaches them, and a panic under it ends the run.
 - [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]] — What a service has said to a credential (its listing, its meter, its holds) is kept on that credential alone.
 - [[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]] — A request to a Claude carries a thought only behind the prefix the model wrote it after.
-- [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only in `genai_request`, inside the retry closure, once per HTTP attempt.
+- [[invariants/a-request-is-made-for-its-reader|a-request-is-made-for-its-reader]] — Each attempt takes the credential, makes the reader from it, fits the log to that reader, and labels the reply with him.
 - [[invariants/nothing-that-prints-waits-on-the-editor|nothing-that-prints-waits-on-the-editor]] — While a line is edited, a thread that prints waits for the editor a bounded time at each text, and the editing thread never.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or reported is read from the variant, status, headers and body of the typed error, never its `Display` string.

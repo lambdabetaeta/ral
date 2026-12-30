@@ -44,7 +44,7 @@ fn with_fleet_enquiries<R>(
     let address = agent.address().clone();
     let owner = address.as_owner();
     let exchange = ral_core::process::SessionScope::default();
-    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, &exchange, later());
+    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, &exchange, later(), false);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
     fleet.log.exit_root(address.id(), Cause::Ended);
     let failures = agent.body.nursery.join_all();

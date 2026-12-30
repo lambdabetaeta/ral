@@ -546,10 +546,7 @@ fn retried(record: &Record) -> bool {
 #[test]
 fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
     let mut sse = start(true);
-    for (index, id) in ["dup", "dup", "dup_1", "", "call_3"]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, id) in ["dup", "dup", "dup0", "", "0"].into_iter().enumerate() {
         sse.push_str(&tool_block(index, id, "[]"));
     }
     sse.push_str(&tool_end(true));
@@ -565,7 +562,7 @@ fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
         .filter_map(|message| message["content"].as_array())
         .flatten()
         .collect();
-    let ids = ["dup", "dup_2", "dup_1", "call_4", "call_3"];
+    let ids = ["dup", "dup1", "dup0", "1", "0"];
     let uses: Vec<_> = parts
         .iter()
         .filter(|part| part["type"] == "tool_use")
@@ -719,7 +716,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
         let ended = server.provider(Billing::Metered(Prices::Catalog)).complete(
             crate::provider::Request {
                 system: "system",
-                transcript: &[ChatMessage::user("think")],
+                transcript: &|_| vec![ChatMessage::user("think")],
                 tools: Toolset::default(),
                 search: false,
                 lasting: false,
@@ -764,7 +761,7 @@ fn a_reply_that_searched_is_billed_but_does_not_size_the_request() {
         .complete(
             crate::provider::Request {
                 system: "system",
-                transcript: &[ChatMessage::user("search")],
+                transcript: &|_| vec![ChatMessage::user("search")],
                 tools: Toolset::default(),
                 search: true,
                 lasting: false,

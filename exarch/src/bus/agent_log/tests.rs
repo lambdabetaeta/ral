@@ -3,7 +3,7 @@ use crate::bus::emitter::rows_of;
 use crate::bus::{Run, commits};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::scripted::Script;
-use crate::provider::{Provider, Tuning};
+use crate::provider::{Provider, Reader, Toolset, Tuning};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     AgentCommand, Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life,
@@ -27,6 +27,10 @@ mod dispatch;
 mod fork;
 mod laws;
 mod repeat;
+
+fn reader(model: &str) -> Reader {
+    Provider::scripted(model, Script::new()).reader(Toolset::default(), false)
+}
 
 fn fixture_dir(tag: &str) -> TestDir {
     OwnDir::for_test(&format!("record-{tag}")).expect("run directory")
@@ -486,8 +490,7 @@ fn resume_matches_live_after_every_edit() {
             });
         }),
         ("copied lines", |log| {
-            let provider = Provider::scripted("glm-6", Script::new());
-            let copied = log.context().copied(0, &provider);
+            let copied = log.context().copied(0, &reader("glm-6"));
             log.fold(copied).unwrap();
         }),
         ("a clear", clear_root),
@@ -814,9 +817,7 @@ fn a_reply_closes_its_turn_with_an_answer_that_says_nothing() {
     complete_tool(&mut s, "call", "done");
     s.quiesce(QuiesceReason::Replied).unwrap();
     complete_round(&mut s, "follow-up", "answer");
-    let sent = s
-        .context()
-        .rendered_for(&Provider::scripted("m", Script::new()));
+    let sent = s.context().rendered_for(&reader("m"));
     assert!(
         sent.iter()
             .any(|message| message.content.first_text() == Some("(no content)")),
@@ -829,8 +830,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     use crate::failure::{ContextOperation, ContextState};
     let mut log = fresh_root();
     assert_eq!(
-        log.render_messages(&Provider::scripted("m", Script::new()))
-            .unwrap_err(),
+        log.to_answer().map(drop).unwrap_err(),
         ContextFailure::Mutation {
             operation: ContextOperation::RenderRequest,
             state: ContextState::ReadyForUser,

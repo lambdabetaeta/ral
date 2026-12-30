@@ -203,7 +203,7 @@ impl Agent {
     /// Open an exchange that asks for gists, if they are still worth asking for.
     /// One look to a rest, unless somebody has come before it.
     fn ask_at_rest(&mut self) -> Result<Option<Lease>, Unavailable> {
-        let reading = self.body.reading(self.window()?);
+        let reading = self.body.reading(&self.reader(), self.window()?);
         // The machine may have slept past the cache's life.
         if self.body.cache_lost(true, now_unix_ms())
             || self.body.client.on_hold()

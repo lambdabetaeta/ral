@@ -2,6 +2,7 @@
 //! each is signed over the system prompt, the tools, every earlier block and the
 //! thought before it, and a request that sends one behind anything else is a 400.
 //! Another maker's, which would be a 400 too, is seen by the count of those sent.
+//! A call's description says which model was given which id.
 
 use super::provider_stream::{Sse, config, end, event, run_json, start, thinking, tool_block};
 use super::*;
@@ -12,6 +13,7 @@ use crate::provider::{Billing, Prices};
 use crate::record::{Memory, SeedKind, recover};
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone, Copy)]
@@ -49,13 +51,35 @@ impl Prefix {
     }
 }
 
-/// The prefix `request` ends in and its last thought's signature, or which block
-/// was signed over something else.
+/// Refuse a call or a result as `model`'s service would.
+fn check_call(model: &str, block: &Value, seen: &mut HashSet<String>) -> Result<(), String> {
+    let claude = model.starts_with("claude");
+    if let Some(id) = block["id"].as_str() {
+        let fresh = seen.insert(id.into());
+        let legal = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
+        let described = block["input"]["description"].as_str();
+        let given = described.and_then(|described| described.split_once(' '));
+        if claude && !(fresh && id.bytes().all(legal))
+            || given.is_some_and(|(to, given)| to == model && given != id)
+        {
+            return Err(format!("{model} takes no call under the id {id:?}"));
+        }
+    }
+    match block["tool_use_id"].as_str() {
+        Some(id) if claude && !seen.contains(id) => Err(format!("the result {id:?} has no call")),
+        _ => Ok(()),
+    }
+}
+
+/// The prefix `request` ends in and its last thought's signature, or why the
+/// request is refused.
 fn checked(request: &Value) -> Result<(Prefix, Option<String>), String> {
     let mut prefix = Prefix(vec![request["tools"].clone()]);
     for block in request["system"].as_array().expect("a marked prompt") {
         prefix.push("system", block.clone());
     }
+    let model = request["model"].as_str().unwrap();
+    let mut seen = HashSet::new();
     let mut last: Option<String> = None;
     for message in request["messages"].as_array().unwrap() {
         let role = message["role"].as_str().unwrap();
@@ -63,6 +87,7 @@ fn checked(request: &Value) -> Result<(Prefix, Option<String>), String> {
         let blocks = message["content"].as_array().or(whole.as_array()).unwrap();
         for block in blocks {
             if block["type"] != "thinking" {
+                check_call(model, block, &mut seen)?;
                 prefix.push(role, block.clone());
                 continue;
             }
@@ -70,7 +95,9 @@ fn checked(request: &Value) -> Result<(Prefix, Option<String>), String> {
             let signed = prefix.sign(last.as_ref());
             // The oldest thoughts may be left out, so the first sent has none before it.
             let halves = [&signature, &signed].map(|s| s.split_once('/').unwrap());
-            if halves[0].0 != halves[1].0 || (last.is_some() && halves[0].1 != halves[1].1) {
+            let moved = halves[0].0 != halves[1].0 || last.is_some() && halves[0].1 != halves[1].1;
+            // No other maker binds a thought to what came before it.
+            if moved && model.starts_with("claude") {
                 return Err(format!(
                     "block {} is bound to a different conversation",
                     prefix.0.len()
@@ -90,6 +117,7 @@ fn answer(request: &Value, reply: &[Block]) -> (u16, String) {
             return (400, error.to_string());
         }
     };
+    let model = request["model"].as_str().unwrap();
     let mut sse = start(true);
     for (index, block) in reply.iter().enumerate() {
         match block {
@@ -122,8 +150,13 @@ fn answer(request: &Value, reply: &[Block]) -> (u16, String) {
                 prefix.push("assistant", json!({"type": "text", "text": text}));
             }
             Call(command) => {
-                let input = json!({"command": command, "description": "fixture"});
-                let id = format!("call-{}", prefix.0.len());
+                let id = if model.starts_with("claude") {
+                    format!("call-{}", prefix.0.len())
+                } else {
+                    let made = reply[..index].iter().filter(|b| matches!(b, Call(_)));
+                    format!("call#ral#{}", made.count())
+                };
+                let input = json!({"command": command, "description": format!("{model} {id}")});
                 sse.push_str(&tool_block(index, &id, &input.to_string()));
                 prefix.push(
                     "assistant",
@@ -163,15 +196,21 @@ fn thoughts(requests: &[Value]) -> Vec<usize> {
     requests.iter().map(count).collect()
 }
 
+/// An agent that may search, where its provider offers it.
+fn searcher() -> Agent {
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.policy.search = true;
+    Agent::for_test_with(launch).unwrap()
+}
+
 /// Every request is accepted over gists, a fold, a rewind and switches between
-/// providers that offer different tools. A waiting gist keeps every thought; a
-/// fold, the changed tools' too, sends none older than itself.
+/// providers that offer different tools. A waiting gist keeps every thought, a
+/// fold sends none older than itself, and a request sends those written under
+/// its own tools.
 #[test]
 fn a_fold_sends_no_older_thought_and_a_waiting_gist_keeps_them_all() {
     let server = claude([&[Think, Say("so")]; 10]);
-    let mut launch = crate::agent::TestLaunch::new("system");
-    launch.policy.search = true;
-    let mut root = Agent::for_test_with(launch).unwrap();
+    let mut root = searcher();
     let searching = server.provider(Billing::Metered(Prices::Catalog));
     let plain = Arc::new(searching.without_hosted_search());
     set_provider(&mut root, searching.clone());
@@ -192,7 +231,7 @@ fn a_fold_sends_no_older_thought_and_a_waiting_gist_keeps_them_all() {
     say(&mut root, "nine");
 
     let requests = server.finish();
-    assert_eq!(thoughts(&requests), [0, 1, 2, 0, 1, 1, 0, 1, 0, 1]);
+    assert_eq!(thoughts(&requests), [0, 1, 2, 0, 1, 1, 0, 1, 2, 3]);
     let offered: Vec<_> = requests
         .iter()
         .map(|request| request["tools"].as_array().unwrap().len())
@@ -226,23 +265,39 @@ fn a_branch_sends_only_the_thoughts_it_had_itself() {
 
 #[test]
 fn a_thought_is_sent_to_who_can_read_it() {
-    let models = [
-        (0, "glm-6", 0),
-        (0, "claude-opus-5-6", 0),
-        (1, "claude-sonnet-5-6", 1),
-        (0, "glm-6", 1),
-        (0, "glm-6-air", 0),
-        (1, "glm-6", 0),
-        (1, "claude-opus-5-6", 2),
+    const CALLS: &[Block] = &[Think, Call("echo 1"), Call("echo 2")];
+    const ENDS: &[Block] = &[Say("so")];
+    // The key, the model, whether the search is offered, and the thoughts sent
+    // with the row's first request; its second has the row's own besides.
+    let rows = [
+        (0, "glm-6", true, 0),
+        (0, "claude-opus-5-6", true, 0),
+        (1, "claude-sonnet-5-6", true, 1),
+        (0, "glm-6", true, 1),
+        (0, "glm-6-air", true, 0),
+        (1, "glm-6", true, 0),
+        (1, "claude-opus-5-6", true, 2),
+        // Other tools, and the first ones again.
+        (1, "claude-opus-5-6", false, 0),
+        (1, "claude-opus-5-6", true, 3),
+        // A glm again, whose thoughts no tools bind.
+        (0, "glm-6", false, 2),
     ];
-    let server = claude([&[Think, Say("so")]; 7]);
-    let mut root = testkit::trunk(false);
+    let server = claude::<20>(std::array::from_fn(|i| [CALLS, ENDS][i % 2]));
+    let mut root = searcher();
     let keys = [(); 2].map(|()| server.provider(Billing::Metered(Prices::Catalog)));
-    for (key, model, _) in models {
-        set_provider(&mut root, Arc::new(keys[key].of_model(model)));
+    for (key, model, searches, _) in rows {
+        let provider = keys[key].of_model(model);
+        let provider = if searches {
+            provider
+        } else {
+            provider.without_hosted_search()
+        };
+        set_provider(&mut root, Arc::new(provider));
         say(&mut root, model);
     }
-    assert_eq!(thoughts(&server.finish()), models.map(|(.., sent)| sent));
+    let sent: Vec<_> = rows.iter().flat_map(|&(.., n)| [n, n + 1]).collect();
+    assert_eq!(thoughts(&server.finish()), sent);
 }
 
 #[test]

@@ -69,7 +69,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
 - A stop ends the wait within 50 ms.
 - When retries run out, the last failure is reported as a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
-- Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
+- Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is made anew for each attempt, for the reader that its credential makes ([[invariants/a-request-is-made-for-its-reader|a-request-is-made-for-its-reader]]).
 
 ## Liveness follows response bytes
 

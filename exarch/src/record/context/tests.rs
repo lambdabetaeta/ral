@@ -1,7 +1,7 @@
 use super::*;
 use crate::failure::ContextFailure;
 use crate::picture::{Picture, tests::SEEN};
-use crate::provider::Provider;
+use crate::provider::{Provider, Reader, Toolset};
 use crate::record::{AgentId, NonEmpty, RecordedGist, Refusal, Seq, ToolResult, fixture_dir};
 use genai::chat::ChatRole;
 
@@ -130,12 +130,13 @@ fn shown(context: &Context) -> Vec<(u64, u64)> {
     context.rows().iter().map(ends).collect()
 }
 
-fn provider(model: &str) -> Provider {
-    Provider::scripted(model, crate::provider::scripted::Script::new())
+fn reader(model: &str) -> Reader {
+    let script = crate::provider::scripted::Script::new();
+    Provider::scripted(model, script).reader(Toolset::default(), false)
 }
 
 fn copied(context: &Context, keep: usize) -> Vec<(u64, u64, String)> {
-    let gists = context.copied(keep, &provider("glm-6"));
+    let gists = context.copied(keep, &reader("glm-6"));
     let gists = gists.into_iter().flatten();
     gists
         .map(|gist| (gist.span.from(), gist.span.to(), gist.text))
@@ -306,7 +307,7 @@ fn copied_lines_are_grouped_by_twenties_under_one_gist() {
         for k in 1..=turns {
             prompt(&mut context, &format!("prompt {k}"));
         }
-        let list = (context.copied(0, &provider("glm-6"))).expect("older turns");
+        let list = (context.copied(0, &reader("glm-6"))).expect("older turns");
         let found: Vec<_> = list.iter().map(|g| (g.span.from(), g.span.to())).collect();
         assert_eq!(found, spans, "{turns}");
         for gist in &list {
@@ -327,7 +328,7 @@ fn copied_lines_are_grouped_by_twenties_under_one_gist() {
 fn copied_lines_are_weighed_as_a_fold_would_show_them() {
     let mut context = exchanges(4);
     gist(&mut context, vec![stretch(1, 4, "two")]).expect("closed turns");
-    let list = context.copied(0, &provider("glm-6")).expect("older turns");
+    let list = context.copied(0, &reader("glm-6")).expect("older turns");
     assert_eq!(list.first.span, span(1, 7));
     step(&mut context, Transcript::Gisted { gists: list }).expect("a gist waits");
     fold(&mut context);
@@ -360,7 +361,7 @@ fn copied_lines_are_weighed_as_a_fold_would_show_them() {
     )
     .expect("a reply");
     prompt(&mut context, "next");
-    let saves = |model| context.copied(0, &provider(model)).is_some();
+    let saves = |model| context.copied(0, &reader(model)).is_some();
     assert!(saves("glm-6") && !saves("claude-opus-5-6"));
 }
 

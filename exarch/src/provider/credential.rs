@@ -681,13 +681,12 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &credential(&moved)));
     }
 
-    /// The `authorization` of the request `peer` heard next.
-    fn bearer(engine: &Pool, peer: &mut Peer) -> String {
-        let head = engine.block_on(peer.request()).head;
-        let value = head
-            .lines()
-            .find_map(|line| line.strip_prefix("authorization: bearer "));
-        value.expect("a bearer").to_owned()
+    /// The `authorization` of the request `peer` heard next, and its body, which names the signer.
+    fn bearer(engine: &Pool, peer: &mut Peer) -> (String, String) {
+        let request = engine.block_on(peer.request());
+        let mut lines = request.head.lines();
+        let value = lines.find_map(|line| line.strip_prefix("authorization: bearer "));
+        (value.expect("a bearer").to_owned(), request.body)
     }
 
     /// Over one provider, what changes between two requests, or between a 429
@@ -725,9 +724,12 @@ mod tests {
                     change(&account);
                     ask(&|| {})
                 };
-                assert_eq!(bearer(&engine, &mut peer), first);
+                let (sent, body) = bearer(&engine, &mut peer);
+                assert_eq!(sent, first);
                 if let Some(next) = next {
-                    assert_eq!(bearer(&engine, &mut peer), next);
+                    let (sent, other) = bearer(&engine, &mut peer);
+                    assert_eq!(sent, next);
+                    assert_eq!(body == other, first == next, "made for each signer");
                 } else {
                     assert_eq!(peer.waiting(), 0);
                     assert!(

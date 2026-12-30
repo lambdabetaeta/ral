@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 68f73c650
-generated_at_date: 2026-12-29
+generated_at_commit: aa65c3b6c
+generated_at_date: 2026-12-30
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
 
@@ -30,7 +30,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 - `state.rs`: `State` (account, model, via; tuning never persisted), `InitialChoice` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `ProviderSource::build`.
 - `via.rs`: `UpstreamList`, the ordered upstream tags sent as `provider.order` with fallbacks off. `TryFrom<Vec<String>>` is its one constructor, so the flag, the saved state, a record and the picker all meet its checks.
-- `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec`, `Toolset`, `RAL`, `THINKING`, `CALL_TIMEOUT_SECS` (60 s default) and `DESCRIPTION_MAX` (60 characters); dispatch is on [[map/exarch/tools|tools]].
+- `request.rs`: `Request<'a>`, with the transcript as a function of the `Reader`; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec`, `Toolset`, `RAL`, `THINKING`, `CALL_TIMEOUT_SECS` (60 s default) and `DESCRIPTION_MAX` (60 characters); dispatch is on [[map/exarch/tools|tools]].
 
 ## Allowances and cost
 
@@ -43,12 +43,12 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_
 
 - `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it; `await_pricing`. The prompt-cache key names the agent and its exarchate, and comes with each request (`Agent::cache_key`).
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served` and `step_out_from_end`.
-- `thinking.rs`: `Provider::screen`, what of a past message the model asked takes: a line for each picture it cannot see, and the thoughts it takes back, by their `ReplyAuthor`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be sent back.
-- `genai_request.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.
+- `thinking.rs`: `Reader`, who reads a request and so writes its reply under `Reader::label`; `Reader::fit`, what of a past turn he takes: the ids of its calls, a line for each picture he cannot see, and the thoughts he takes back, by their `ReplyAuthor`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be sent back.
+- `genai_request.rs`: `manufacture`, the one builder of a `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `PATIENCE`, `Refusal::deferred`.
 - `error.rs`: `ProviderError`, `Refusal`, `Limit`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`, `worded_struck`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
 - `tls.rs`: bundled-root `client` with redirects and transport retries disabled; `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
 
 ## See also
 
-[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]], [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].
+[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/a-request-is-made-for-its-reader|a-request-is-made-for-its-reader]], [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].

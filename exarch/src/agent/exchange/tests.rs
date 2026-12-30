@@ -100,7 +100,7 @@ fn requests(records: &[Record]) -> usize {
 /// Render the agent's turns for the selected model.
 fn sent(session: &Agent) -> Vec<ChatMessage> {
     let context = session.body.log.context();
-    context.rendered_for(&session.body.client)
+    context.rendered_for(&session.reader())
 }
 
 /// The texts of the turns the model is shown, in order.
@@ -440,8 +440,8 @@ fn an_overflow_narrows_the_window_folds_and_retries_once() {
 fn what_came_since_a_count_is_counted_and_what_a_fold_took_is_not() {
     let mut session = chat_trunk();
     close_exchange(&mut session, &"w ".repeat(200_000), "answer");
-    let used = |session: &Agent| session.body.reading(None).used;
-    let sent = |session: &Agent| session.body.log.context().bytes_now(&session.body.client);
+    let used = |session: &Agent| session.body.reading(&session.reader(), None).used;
+    let sent = |session: &Agent| session.body.log.context().bytes_now(&session.reader());
     let bytes = sent(&session);
     session.body.gauges.record_measure(100_000, bytes);
     assert_eq!(used(&session), 100_000, "the count itself");
@@ -474,7 +474,7 @@ fn what_a_count_holds_beside_the_text_does_not_grow_with_it() {
     run_script(&mut session, Script::new().then(answer));
     let outcome = deliberate(&mut session, "hi");
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    let used = session.body.reading(None).used;
+    let used = session.body.reading(&session.reader(), None).used;
     assert!((7_000..14_000).contains(&used), "{used}");
 }
 

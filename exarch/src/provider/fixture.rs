@@ -45,12 +45,12 @@ pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
-/// What `provider` is refused with when it is greeted; `on_retry` runs before
-/// each retry.
+/// What `provider` is refused with when it is sent its own signer; `on_retry` runs
+/// before each retry.
 pub(crate) fn greet(provider: &Provider, on_retry: &dyn Fn()) -> ProviderError {
     let request = super::Request {
         system: "system",
-        transcript: &[ChatMessage::user("hello")],
+        transcript: &|reader| vec![ChatMessage::user(reader.label.signer.as_str())],
         tools: Toolset::default(),
         search: false,
         lasting: true,
@@ -211,7 +211,7 @@ pub(crate) fn sent(service: &str, model: &str, transcript: &[ChatMessage]) -> se
     peer.reply(400, "{}");
     let request = super::Request {
         system: "system",
-        transcript,
+        transcript: &|_| transcript.to_vec(),
         tools: Toolset::default(),
         search: false,
         lasting: true,

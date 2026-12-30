@@ -26,6 +26,8 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) fleet: &'a Arc<Fleet>,
     /// The scope of the shell call: the exchange's, timed out with the call.
     call: ScopeNode,
+    /// Whether the provider's search is offered, asked before the run borrows the engine.
+    search: bool,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
@@ -37,6 +39,7 @@ impl<'a> Dispatch<'a> {
         fleet: &'a Arc<Fleet>,
         exchange: &Scope,
         limit: Duration,
+        search: bool,
     ) -> Self {
         let surface = SurfaceApplier::new(body.log.emitter().clone());
         Self {
@@ -44,6 +47,7 @@ impl<'a> Dispatch<'a> {
             owner,
             fleet,
             call: exchange.child_for(limit),
+            search,
             acts: Vec::new(),
             surface,
         }

@@ -400,7 +400,12 @@ fn a_retry_is_smaller_and_says_nothing_new() {
     let Drive { outcome, facts, .. } = drive(&mut session, &mut since, &prompt, script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(told(&facts), ["ask", "copied", "fold", "ask"]);
-    assert!(session.body.reading(Some(40_000)).past_forced_threshold());
+    assert!(
+        session
+            .body
+            .reading(&session.reader(), Some(40_000))
+            .past_forced_threshold()
+    );
 }
 
 /// A fold leaves a Claude's old thoughts behind, which is enough by itself;
@@ -416,8 +421,7 @@ fn an_overflow_by_old_thoughts_is_relieved() {
             .then(Reply::error(overflow(190_000)))
             .then(Reply::text("done"));
         set_provider(&mut session, scripted(model, script));
-        let policy = &session.fleet.launch.policy;
-        let tools = (session.body.client).tools_digest(policy.tools, policy.search);
+        let tools = session.reader().label.tools;
         let reply_author = crate::provider::ReplyAuthor {
             signer: "key".into(),
             model: model.into(),
@@ -433,12 +437,12 @@ fn an_overflow_by_old_thoughts_is_relieved() {
         log.append_user("think".into(), Voice::Human).unwrap();
         log.append_assistant(thought, None, Some(reply_author))
             .unwrap();
-        let before = session.body.log.context().bytes_now(&session.body.client);
+        let before = session.body.log.context().bytes_now(&session.reader());
         let outcome = deliberate(&mut session, "go");
         assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
         let expected = [&["ask"], relief, &["ask"]].concat();
         assert_eq!(told(&records(&session)), expected, "{model}");
-        let after = session.body.log.context().bytes_now(&session.body.client);
+        let after = session.body.log.context().bytes_now(&session.reader());
         assert!(before > 100_000 && after < 2_000, "{model}: {after}");
     }
 }

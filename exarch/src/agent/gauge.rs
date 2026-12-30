@@ -9,7 +9,7 @@ pub(crate) mod ration;
 use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
-use crate::provider::{ModelSelection, Served, Usage};
+use crate::provider::{ModelSelection, Reader, Served, Usage};
 use crate::record::{Forensic, NonEmpty, RecordedGist, Unavailable};
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
@@ -175,15 +175,15 @@ const DISK_WALK_INTERVAL: Duration = Duration::from_secs(60);
 
 impl Body {
     /// The figures the context is judged by, under a model's `window`.
-    pub(super) fn reading(&self, window: Option<u64>) -> Reading {
+    pub(super) fn reading(&self, reader: &Reader, window: Option<u64>) -> Reading {
         let context = self.log.context();
         let rate = self.gauges.rate();
         let folded = context
             .any_waiting()
-            .then(|| rate.request_tokens(context.bytes_folded(&self.client)));
+            .then(|| rate.request_tokens(context.bytes_folded(reader)));
         Reading {
             window: Reading::assumed_window(window),
-            used: rate.request_tokens(self.sent()),
+            used: rate.request_tokens(self.sent(reader)),
             folded,
             turn: context.current_turn().unwrap_or_default(),
             tools: self.nudges.steers,
@@ -191,8 +191,8 @@ impl Body {
     }
 
     /// The bytes of the request that would be sent now.
-    pub(super) fn sent(&self) -> usize {
-        self.log.context().bytes_now(&self.client)
+    pub(super) fn sent(&self, reader: &Reader) -> usize {
+        self.log.context().bytes_now(reader)
     }
 
     /// Fold, with `copied` lines if any.

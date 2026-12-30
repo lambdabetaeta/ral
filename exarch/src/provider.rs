@@ -50,7 +50,7 @@ pub use source::{Choice, Pick, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};
 #[cfg(test)]
 pub(crate) use thinking::EMPTY_ASSISTANT_STUB;
-pub(crate) use thinking::keep_thoughts;
+pub(crate) use thinking::{Reader, keep_thoughts};
 pub use tools::Toolset;
 pub use transport::Pool;
 pub use usage::{Usage, UsageParts, humanize_tokens};
@@ -257,8 +257,8 @@ impl ModelSelection {
     }
 }
 
-/// Who wrote a reply, and so can read the signed thoughts in it, and the
-/// tools it was offered.
+/// Who reads a request, and so writes its reply: by this a later reader tells
+/// whether it can read the signed thoughts in it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyAuthor {
@@ -312,32 +312,6 @@ impl Provider {
     /// The resolved model name.
     pub fn model(&self) -> &str {
         &self.selected.model
-    }
-
-    /// Whether the model takes a thought back only behind the prefix it was
-    /// signed over ([`thinking`]).
-    pub(crate) fn binds_thinking(&self) -> bool {
-        identity::is_claude(self.model())
-    }
-
-    /// The digest of the tools a request under these choices would carry.
-    pub(crate) fn tools_digest(&self, offered: Toolset, search: bool) -> String {
-        let service = &self.account.service;
-        let adapter = service.model_protocol.adapter_for_model(self.model());
-        genai_request::digest(&genai_request::tool_defs(
-            adapter,
-            service.hosted_search,
-            offered,
-            search,
-        ))
-    }
-
-    /// Whether this model would refuse a thought of `reply_author` for a request
-    /// whose tools have the digest `tools`.
-    pub(crate) fn binds_other_tools(&self, reply_author: &ReplyAuthor, tools: &str) -> bool {
-        self.binds_thinking()
-            && identity::is_claude(&reply_author.model)
-            && reply_author.tools != tools
     }
 
     #[cfg(test)]
