@@ -116,10 +116,12 @@ fn sweep(cache: &Path) -> std::io::Result<()> {
             && let asked = lease.metadata()?.modified()?
             && asked.elapsed().is_ok_and(|age| age > IMAGE_LIFETIME)
         {
-            let _ = site!(
-                Silent::ImageSweep,
-                std::fs::remove_file(lock_path.with_extension(""))
-            );
+            for made in ["", "part"] {
+                let _ = site!(
+                    Silent::ImageSweep,
+                    std::fs::remove_file(lock_path.with_extension(made))
+                );
+            }
         }
     }
     Ok(())
@@ -375,12 +377,14 @@ mod tests {
         };
         let image = |digit: &str| format!("rootfs-{}.img", digit.repeat(64));
         let (stale, _) = laid(image("a"), old);
+        let half = at(&format!("{}.part", image("a")));
+        std::fs::write(&half, b"of a killed start").unwrap();
         let (recent, _) = laid(image("b"), SystemTime::now());
         let (held, lock) = laid(image("c"), old);
         lock.lock().unwrap();
         let (foreign, _) = laid("rootfs-mine.img".into(), old);
         assert_eq!(packed.ready().unwrap().rootfs, current);
-        assert!(!stale.exists());
+        assert!(!stale.exists() && !half.exists());
         assert_eq!(
             [&current, &recent, &held, &foreign].map(|path| path.exists()),
             [true; 4]

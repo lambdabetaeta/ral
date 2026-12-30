@@ -12,7 +12,7 @@ An installed rootfs ships compressed, with its checksum, and is inflated once in
 - `inflate` writes into that file and compares the digest of what it wrote with the expected checksum before `write_once` places it; a mismatch is `Error::CorruptGuestImage`.
 - `Layout::ready` refuses a checksum token that is not 64 hex digits before touching the cache, and derives the leaf from the checksum.
 - Unpacked media (a checkout's `rootfs.img`) never enters the cache and is used where it stands.
-- A crash can leave a `.part` in the cache, never a half-made file under an image name. The next start that wants that image writes over it.
+- A crash can leave a `.part` in the cache, never a half-made file under an image name. The next start that wants that image writes over it, and one that sweeps the image removes it.
 - Pinned by `a_mismatched_checksum_caches_no_image`, `invalid_checksum_tokens_are_refused_before_inflation`, `failed_preparation_leaves_no_image_and_can_be_retried` and `concurrent_writers_prepare_one_complete_image` in `media.rs`.
 
 ## See also
