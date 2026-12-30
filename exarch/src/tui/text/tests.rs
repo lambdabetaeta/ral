@@ -44,7 +44,8 @@ fn a_truncation_is_a_prefix_that_fits() {
 /// The painter's own count, which a string's width is not where letters join.
 #[test]
 fn a_text_measures_what_is_painted() {
-    for held in ["abc de", "لا إله إلا", "ｶﾞｷﾞ ﾊﾟ", "🇬🇷 界", "e\u{301} x"] {
+    for held in ["abc de", "لا إله إلا", "ｶﾞｷﾞ ﾊﾟ", "🇬🇷 界", "e\u{301} x"]
+    {
         let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
         let (end, _) = buf.set_line(0, 0, &Line::raw(held), 40);
         assert_eq!(cells(held), usize::from(end), "{held}");

@@ -442,33 +442,33 @@ impl ProvidersOverlay {
         match &self.mode {
             Mode::List => {}
             Mode::Key { entry, field } => {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("▸ key for {}  ", entry.label), HOT),
-                    Span::styled(format!("{}▏", field.shown()), HOT),
-                ]));
+                let asked = Span::styled(format!("▸ key for {}: ", entry.label), HOT);
+                let typed = Span::styled(format!("{}▏", field.shown()), HOT);
+                lines.extend(text::hang(&[asked], vec![typed], width));
                 if let Some(note) = entry.environment_note() {
                     lines.extend(say(note, DIM));
                 }
             }
-            Mode::Form(form) => lines.extend(form.fields.iter().enumerate().map(|(i, field)| {
-                let on = i == form.focus;
-                let value = match (on, i) {
-                    (true, PROTOCOL) => format!("‹ {} ›", field.text),
-                    (true, _) => format!("{}▏", field.shown()),
-                    _ => field.shown(),
-                };
-                Line::from(vec![
-                    Span::styled(
+            Mode::Form(form) => {
+                lines.extend(form.fields.iter().enumerate().flat_map(|(i, field)| {
+                    let on = i == form.focus;
+                    let value = match (on, i) {
+                        (true, PROTOCOL) => format!("‹ {} ›", field.text),
+                        (true, _) => format!("{}▏", field.shown()),
+                        _ => field.shown(),
+                    };
+                    let label = Span::styled(
                         format!(
                             "{}{}",
                             if on { "▸ " } else { "  " },
                             FORM_LABEL.left(FORM[i])
                         ),
                         if on { HOT } else { DIM },
-                    ),
-                    Span::styled(value, if on { HOT } else { Style::default() }),
-                ])
-            })),
+                    );
+                    let value = Span::styled(value, if on { HOT } else { Style::default() });
+                    text::hang(&[label], vec![value], width)
+                }));
+            }
             Mode::Confirm { ask, .. } => lines.extend(say(
                 ask.clone(),
                 Style::new().fg(ORANGE).add_modifier(Modifier::BOLD),
