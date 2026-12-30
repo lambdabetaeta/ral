@@ -838,3 +838,28 @@ fn a_weak_field_of_a_shared_record_still_names_its_decoder() {
         ]
     );
 }
+
+/// A decoder is named where what it left undecided clashes, and nowhere else.
+#[test]
+fn a_shared_type_neither_hides_a_decoder_nor_takes_its_blame() {
+    let named = |src: &str| {
+        let [report] = &reports(src)[..] else {
+            panic!("one error: {src}")
+        };
+        report.contains("`from-json` left this shape undecided here")
+    };
+    assert!(named(
+        "let d = echo '[1]' | from-json\nlet n = $[[1]]\nlet _ = [$d, $n]\nlet _ = [$d, [true]]"
+    ));
+    assert!(!named(
+        "let n = $[1]\nlet r = [a: $n]\nlet pick = { |x| $x[a] }\npick $r\n\
+         let d = echo '1' | from-json\nlet _ = [$d, $n]\nupper $r[a]"
+    ));
+}
+
+#[test]
+fn a_record_taken_out_of_a_shared_one_is_marked_by_no_use() {
+    let src = "let box = [v: [a: true]]\nlet r = $box[v]\nlet f = { |x| $x[a] }\nf $r\n$[$r + 1]";
+    let also = "\nalso 2 `[v]`: this makes `r` a record";
+    assert_eq!(reports(src), [not_a_number("r", 5, also)]);
+}

@@ -710,11 +710,14 @@ impl Unifier {
         out
     }
 
+    /// Lowers what `start` reaches to `target`.  A `shared` class is passed
+    /// through and keeps its rank, for the use that lowers did not make it.
     fn lower(&mut self, start: impl Into<AnyId>, target: &Rank) {
         if matches!(target, Rank::Generic) {
             return;
         }
-        let roots = self.reach([start.into()], |r| self.rank_of(r).needs_lower(target));
+        let mut roots = self.reach([start.into()], |r| self.rank_of(r).needs_lower(target));
+        roots.retain(|r| !self.shared.contains(r));
         for r in roots {
             self.set_rank(r, target.clone());
         }
@@ -752,8 +755,8 @@ impl Unifier {
 
     fn weak_source(&self, root: AnyId) -> Option<WeakSource> {
         match self.rank_of(root) {
-            Rank::Weak(source) if !self.shared.contains(&root) => Some(source.clone()),
-            Rank::Weak(_) | Rank::Region(_) | Rank::Generic => None,
+            Rank::Weak(source) => Some(source.clone()),
+            Rank::Region(_) | Rank::Generic => None,
         }
     }
 
@@ -1033,7 +1036,15 @@ impl Unifier {
     }
 
     fn unify_ty_inner(&mut self, a: TyId, b: TyId, depth: u32) -> UnifyResult {
-        on_graph_stack(|| self.unify_ty_step(a, b, depth))
+        on_graph_stack(|| self.unify_ty_step(a, b, depth)).map_err(|mut err| {
+            // Of two types still being compared, a weak one had its parts from another use.
+            if err.weak.is_none() && !matches!(err.kind, TypeErrorKind::TypeTooDeep) {
+                err.weak = [a, b]
+                    .into_iter()
+                    .find_map(|ty| self.weak_source(self.root(ty).into()));
+            }
+            err
+        })
     }
 
     fn unify_ty_step(&mut self, a: TyId, b: TyId, depth: u32) -> UnifyResult {
@@ -1066,9 +1077,7 @@ impl Unifier {
                 // Two classes still, each with what fixed it, but one rank.
                 let rank = self.root_slot(ra).rank.meet(&self.root_slot(rb).rank);
                 for r in [ra, rb] {
-                    if self.root_slot(r).rank.needs_lower(&rank) {
-                        self.set_rank(r.into(), rank.clone());
-                    }
+                    self.lower(r, &rank);
                 }
                 Ok(())
             }
@@ -1641,10 +1650,6 @@ impl Unifier {
         if ra == rb {
             return Ok(());
         }
-        let target_rank = self.root_slot(ra).rank.meet(&self.root_slot(rb).rank);
-        self.lower(ra, &target_rank);
-        self.lower(rb, &target_rank);
-
         let (links_a, end_a) = self.row_spine(ra);
         let (links_b, end_b) = self.row_spine(rb);
         let [tail_a, tail_b] =
