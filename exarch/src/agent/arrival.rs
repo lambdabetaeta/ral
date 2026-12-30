@@ -73,7 +73,10 @@ fn admit(
 ) -> Option<(Option<ViewEvent>, Prompt)> {
     let voice = match sender {
         Sender::Human | Sender::Seed(SeedKind::Prompt) => Voice::Human,
-        Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => Voice::Relay,
+        Sender::Seed(SeedKind::Continue)
+        | Sender::Report { .. }
+        | Sender::Surface
+        | Sender::Answer { .. } => Voice::Relay,
         Sender::Agent { .. } | Sender::Server => Voice::Peer,
         Sender::Wakeup { .. } => Voice::Wakeup,
         Sender::Command(_) => return None,

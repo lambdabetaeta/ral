@@ -962,6 +962,8 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
         (Sender::Agent { from: id }, true, true),
         (Sender::Report { child: id }, true, true),
         (Sender::Seed(SeedKind::Prompt), true, true),
+        (Sender::Answer { done: false }, true, true),
+        (Sender::Answer { done: true }, true, true),
         (
             Sender::Wakeup {
                 booking: 1,

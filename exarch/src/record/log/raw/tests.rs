@@ -268,7 +268,8 @@ fn local_rows() -> Vec<LocalRow> {
     let heard = LocalSender::Server {
         cursor: Some("c".into()),
     };
-    let senders = [LocalSender::Human, LocalSender::Surface, heard]
+    let answer = LocalSender::Answer { done: false };
+    let senders = [LocalSender::Human, LocalSender::Surface, heard, answer]
         .into_iter()
         .chain(verbs.map(LocalSender::Command));
     add(
@@ -277,9 +278,10 @@ fn local_rows() -> Vec<LocalRow> {
             // A person's alone brings pictures.
             let pictures = match sender {
                 LocalSender::Human => vec![picture()],
-                LocalSender::Surface | LocalSender::Server { .. } | LocalSender::Command(_) => {
-                    Vec::new()
-                }
+                LocalSender::Surface
+                | LocalSender::Server { .. }
+                | LocalSender::Command(_)
+                | LocalSender::Answer { .. } => Vec::new(),
             };
             LocalControl::Posted(LocalPost {
                 sender,
@@ -907,7 +909,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "server", "command""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "server", "command", "answer""#,
         ),
         (
             control(r#"{"posted":{"sender":{"command":{"other":{"rewind":"3"}}},"text":""}}"#),

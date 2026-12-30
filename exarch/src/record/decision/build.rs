@@ -169,7 +169,7 @@ impl PreState<'_> {
             .pending()
             .filter(|(_, post)| match post.sender {
                 Sender::Report { .. } | Sender::Surface => true,
-                Sender::Wakeup { .. } => clearing,
+                Sender::Wakeup { .. } | Sender::Answer { .. } => clearing,
                 Sender::Agent { from } => below(from),
                 Sender::Human | Sender::Server | Sender::Command(_) | Sender::Seed(_) => false,
             })
@@ -205,6 +205,7 @@ pub(in crate::record) fn opening_mail(
             Sender::Human
             | Sender::Agent { .. }
             | Sender::Report { .. }
+            | Sender::Answer { .. }
             | Sender::Seed(SeedKind::Prompt) => {
                 interrupted = true;
                 imported.push(id);

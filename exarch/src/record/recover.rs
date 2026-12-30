@@ -817,6 +817,7 @@ fn describe(post: &Post) -> String {
             )
         }
         Sender::Server => "events".into(),
+        Sender::Answer { .. } => post.text.clone(),
         Sender::Surface => format!("surface: {}", post.text.lines().next().unwrap_or_default()),
         Sender::Seed(SeedKind::Continue) => "stale continuation".into(),
     }

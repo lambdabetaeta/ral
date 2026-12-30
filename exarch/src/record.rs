@@ -347,7 +347,6 @@ impl PostId {
         Self(commit.number())
     }
 
-    #[cfg(test)]
     pub(crate) fn at(line: u64) -> Self {
         Self(line)
     }
@@ -384,6 +383,11 @@ pub enum Sender {
     /// A server that the agent listens to.
     Server,
     Command(Verb),
+    /// What came of a question that this agent asked the person. Not `done` while a yes is being
+    /// carried out: until then nobody takes it up.
+    Answer {
+        done: bool,
+    },
     Seed(SeedKind),
 }
 
@@ -807,6 +811,9 @@ pub enum LocalSender {
         cursor: Option<String>,
     },
     Command(Verb),
+    Answer {
+        done: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1027,6 +1034,7 @@ impl From<LocalSender> for Sender {
             LocalSender::Surface => Self::Surface,
             LocalSender::Server { .. } => Self::Server,
             LocalSender::Command(verb) => Self::Command(verb),
+            LocalSender::Answer { done } => Self::Answer { done },
         }
     }
 }

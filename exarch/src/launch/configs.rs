@@ -101,7 +101,8 @@ impl Configs {
         })
     }
 
-    /// Answer what `agent` proposed in `line`, doing it at a yes. The answer's line.
+    /// Answer what `agent` proposed in `line`, doing it at a yes. The last line of the answer, or
+    /// `None` if the answer is void.
     ///
     /// # Errors
     /// It waits no longer, or the run could not record it.
@@ -112,32 +113,34 @@ impl Configs {
         (agent, line): (AgentId, u64),
         yes: bool,
     ) -> Result<Option<u64>, String> {
+        // Read before `judge` takes it, and asked for only if `judge` writes.
         let asked = (fleet.log.proposal(agent)).filter(|(at, _)| *at == line);
-        let (_, proposal) = asked.ok_or(
-            "that change was answered already, or another took its place; nothing was done",
-        )?;
+        let answer = UserAction::Answer { line, yes };
+        let judged = fleet.log.judge(id, agent, answer);
+        let Some(said) = judged.map_err(|why| why.to_string())? else {
+            return Ok(None);
+        };
+        if !yes {
+            return Ok(Some(said));
+        }
+        let (_, proposal) = asked.expect("`judge` wrote for the proposal of `line`");
         let of = proposal.of;
-        let done = yes.then(|| self.change(&proposal, fleet)).transpose();
-        let told = match &done {
-            Ok(Some(())) => format!(
-                "The person said yes to your change of {of}: go on. What it does: {}",
+        let told = match self.change(&proposal, fleet) {
+            Ok(()) => format!(
+                "[EXARCH // The person said yes to your change of {of}: go on. What it does: {}]",
                 proposal.does.join(" ")
             ),
-            Ok(None) => format!("The person said no to your change of {of}."),
             Err(why) => {
                 (fleet.log.live()).trouble(format!("your yes to a change of {of}: {why}"));
-                format!("The person said yes to your change of {of}, but it does not hold: {why}")
+                format!(
+                    "[EXARCH // The person said yes to your change of {of}, but it does not hold: \
+                     {why}]"
+                )
             }
         };
-        let changed = matches!(done, Ok(Some(())));
-        let answer = UserAction::Answer { line, told };
-        (fleet.log.judge(id, agent, answer)).map_err(|why| {
-            if changed {
-                format!("{of} is changed, but the log does not say so: {why}")
-            } else {
-                why.to_string()
-            }
-        })
+        // A line that cannot be written has failed the run, which says so itself.
+        let made = fleet.log.answered(agent, said, told).ok().flatten();
+        Ok(made.or(Some(said)))
     }
 
     /// Do what the person was shown: the grant first, so that nothing is written that cannot hold.

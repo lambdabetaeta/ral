@@ -1,12 +1,12 @@
 use super::*;
 use crate::agent::Agent;
-use crate::agent::testkit::{set_provider, settle_next, take_job};
+use crate::agent::testkit::{has_input, set_provider, settle_next, take_job};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::commits;
 use crate::picture::tests::pictured;
 use crate::provider::Provider;
 use crate::provider::scripted::Script;
-use crate::record::{Cause, Control, Record};
+use crate::record::{Cause, ConfigFile, Control, Proposal, Record};
 
 fn fixture() -> (Agent, AgentDirectory) {
     let agent = Agent::for_test("system").unwrap();
@@ -38,9 +38,28 @@ fn post() -> UserAction {
     UserAction::Post("go".into())
 }
 
+/// Have `agent` ask for a change of a config file: the line that did.
+fn asks(agent: &Agent) -> u64 {
+    let proposal = Proposal {
+        model: "m".into(),
+        of: ConfigFile::Project,
+        file: "f".into(),
+        was: String::new(),
+        text: "t".into(),
+        does: Vec::new(),
+        rationale: "r".into(),
+    };
+    let row = LocalControl::Proposed(Some(Box::new(proposal)));
+    (agent.address().as_owner())
+        .control(row, Vec::new())
+        .unwrap();
+    agent.fleet.log.proposal(agent.id()).expect("it waits").0
+}
+
 #[test]
 fn what_a_window_sent_before_it_came_back_is_void() {
     let (agent, agents) = fixture();
+    let line = asks(&agent);
     let window = |name| action_id(name, 0).window;
     let comes = |name, sent| agents.visit(false, &window(name), sent).unwrap().is_some();
     assert!(comes("a", None));
@@ -59,13 +78,33 @@ fn what_a_window_sent_before_it_came_back_is_void() {
         assert!(comes("a", Some(sent)));
     }
     let before = written(&agent);
-    for (number, action) in [(4, post()), (5, UserAction::Recall)] {
+    let yes = UserAction::Answer { line, yes: true };
+    for (number, action) in [(4, post()), (5, UserAction::Recall), (5, yes)] {
         let late = agents.act(action_id("a", number), agent.id(), action);
         assert_eq!((late.unwrap(), written(&agent)), (None, before));
     }
+    assert!(agent.fleet.log.proposal(agent.id()).is_some());
     taken(&agent, &agents, 6, post());
     assert_eq!(agent.address().queued(), ["go", "/context", "go"]);
     assert!(!comes("b", Some(0)), "it was another life that greeted it");
+}
+
+#[test]
+fn a_yes_is_offered_once_it_is_answered_and_is_said_once() {
+    let (mut agent, agents) = fixture();
+    let line = asks(&agent);
+    let yes = || UserAction::Answer { line, yes: true };
+    let said = agents.act(action_id("a", 1), agent.id(), yes()).unwrap();
+    assert!(!has_input(agent.address()));
+    let again = agents.act(action_id("b", 1), agent.id(), yes());
+    assert!(matches!(again, Err(Declined::Answered)));
+
+    let run = &agent.fleet.log;
+    let said = said.expect("a new window's act");
+    run.answered(agent.id(), said, "done".into()).unwrap();
+    assert!(has_input(agent.address()));
+    let ((post, _), _) = take_job(&mut agent.mailbox).expect("the answer");
+    assert_eq!(post.text, "done");
 }
 
 #[test]

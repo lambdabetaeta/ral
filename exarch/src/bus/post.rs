@@ -40,7 +40,7 @@ impl Source {
     pub(crate) fn of(sender: &Sender) -> Self {
         match sender {
             Sender::Human | Sender::Seed(_) => Self::User,
-            Sender::Agent { .. } | Sender::Server => Self::Message,
+            Sender::Agent { .. } | Sender::Server | Sender::Answer { .. } => Self::Message,
             Sender::Report { .. } => Self::Agent,
             Sender::Wakeup { .. } => Self::Schedule,
             Sender::Surface => Self::Surface,

@@ -8,10 +8,10 @@ use super::{AgentAddress, mailbox::waiting};
 use crate::provider::Pick;
 use crate::record::{
     AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, Proposal, Token, Unavailable, UserMessage, Verb,
+    NonEmpty, PostId, Proposal, Token, Unavailable, UserMessage, Verb,
 };
 #[cfg(test)]
-use crate::record::{PostId, listed, said};
+use crate::record::{listed, said};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -30,17 +30,14 @@ pub(crate) enum UserAction {
     /// Stop the job the window saw, or, where it saw none, the command in
     /// hand; and take them back.
     Stop(Option<JobId>),
-    /// The answer to the change of a config file that the agent asked for in `line`: what it is
-    /// told.
+    /// The person's answer to the change of a config file that the agent asked for in `line`.
     Answer {
         line: u64,
-        told: String,
+        yes: bool,
     },
 }
 
-/// The post that queues a command.
-fn queued(verb: Verb, text: String) -> LocalControl {
-    let sender = LocalSender::Command(verb);
+fn posted(sender: LocalSender, text: String) -> LocalControl {
     LocalControl::Posted(LocalPost {
         sender,
         text,
@@ -62,6 +59,8 @@ pub(crate) enum Declined {
     /// No prompt is queued.
     #[error("no prompt is queued; nothing was taken back")]
     Nothing,
+    #[error("that change was answered already, or another took its place; nothing was done")]
+    Answered,
     #[error(
         "{0} cannot see pictures, so the message was not sent: choose a model that can, or send \
          it without them"
@@ -102,9 +101,7 @@ impl Run {
             window,
             action: number,
         } = id;
-        // What it answers is done by now.
-        let done = matches!(action, UserAction::Answer { .. });
-        if !done && guard.void.get(&window).is_some_and(|&void| number <= void) {
+        if guard.void.get(&window).is_some_and(|&void| number <= void) {
             return Ok(None);
         }
         let _ = guard.live_agent(agent).map_err(declined)?;
@@ -122,11 +119,11 @@ impl Run {
             }
             UserAction::Command(command) => {
                 let text = command.to_string();
-                one(queued(Verb::Other(command), text))
+                one(posted(LocalSender::Command(Verb::Other(command)), text))
             }
             UserAction::Model(pick) => {
                 let text = format!("/model {}", pick.choice.model);
-                let post = queued(Verb::Model, text);
+                let post = posted(LocalSender::Command(Verb::Model), text);
                 (vec![post], Some(PostDetail::Model(pick)))
             }
             UserAction::Recall => {
@@ -140,18 +137,27 @@ impl Run {
                 let stop = guard.withdrawal(agent).into_iter();
                 (stop.chain([LocalControl::Stopped]).collect(), None)
             }
-            UserAction::Answer { line, told } => {
+            UserAction::Answer { line, yes } => {
                 let asked = guard.log.control(agent).and_then(ControlState::proposal);
-                // None after a clear, whose new conversation knows nothing of it.
-                let (over, told) = (asked.is_some_and(|(at, _)| at == line), asked.map(|_| told));
-                let post = |told| LocalPost {
-                    sender: LocalSender::Surface,
-                    text: format!("[EXARCH // {told}]"),
-                    pictures: Vec::new(),
+                let (_, proposal) = asked
+                    .filter(|&(at, _)| at == line)
+                    .ok_or(Declined::Answered)?;
+                let of = proposal.of;
+                // A yes is read only if a resume finds no second line.
+                let told = if yes {
+                    format!(
+                        "[EXARCH // The person said yes to your change of {of}, and exarch ended \
+                         before it said whether that was done. Your prompt says what you have now; \
+                         ask again for what is missing.]"
+                    )
+                } else {
+                    format!("[EXARCH // The person said no to your change of {of}.]")
                 };
-                let rows = (over.then_some(LocalControl::Proposed(None)).into_iter())
-                    .chain(told.map(|told| LocalControl::Posted(post(told))));
-                (rows.collect(), None)
+                let rows = vec![
+                    LocalControl::Proposed(None),
+                    posted(LocalSender::Answer { done: !yes }, told),
+                ];
+                (rows, None)
             }
         };
         let rows = NonEmpty {
@@ -166,6 +172,30 @@ impl Run {
             .map_err(declined)?;
         drop(guard);
         crate::crash::hit(crate::crash::Point::ActCommitted);
+        Ok(Some(commit.number()))
+    }
+
+    /// Say what came of the yes in line `yes`: the line that does, or `None` if a clear or a close
+    /// has taken that post.
+    pub(crate) fn answered(
+        &self,
+        agent: AgentId,
+        yes: u64,
+        told: String,
+    ) -> Result<Option<u64>, Unavailable> {
+        let mut guard = self.lock()?;
+        let post = PostId::at(yes);
+        if guard.log.post(agent, post).is_none() {
+            return Ok(None);
+        }
+        let rows = NonEmpty {
+            first: LocalControl::Taken {
+                posts: NonEmpty::one(post),
+            },
+            rest: vec![posted(LocalSender::Answer { done: true }, told)],
+        };
+        let commit = guard.local(agent, rows.map(LocalRow::Control), None, None)?;
+        drop(guard);
         Ok(Some(commit.number()))
     }
 }

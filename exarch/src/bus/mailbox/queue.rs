@@ -6,13 +6,14 @@ use super::AgentAddress;
 use crate::record::{Mail, Post, PostId, Sender, grouped};
 use strum::VariantArray as _;
 
-/// The pending posts that no `OfferedItems` holds.
+/// The pending posts that the owner may be offered.
 pub(in crate::bus) fn waiting<'a>(
     mail: &'a Mail,
     live: &'a LiveAgent,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
-    mail.pending()
-        .filter(|(id, _)| !live.offered_posts.contains(id))
+    mail.pending().filter(|(id, post)| {
+        !live.offered_posts.contains(id) && post.sender != Sender::Answer { done: false }
+    })
 }
 
 impl AgentAddress {
