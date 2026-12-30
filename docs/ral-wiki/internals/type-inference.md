@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
-verified_at_date: 2026-12-24
+verified_at_commit: 752a7818d
+verified_at_date: 2026-12-30
 anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
 
@@ -39,7 +39,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 ## Generalise by rank
 
 - Each node carries a `Rank`: `Region(n)` (the unit top level is 1, each region one deeper), `Weak(source)` or `Generic`. Merging takes the meet and lowers every reachable region node.
-- `generalizing` enters a region, runs its body, exits, and generalises the types the body names: every reachable node deeper than the current rank becomes `Generic`, yielding a `SchemeId`. No region exists without its generalisation. `let` and pattern binding use it.
+- `generalizing` enters a region, runs its body, exits, and generalises the types the body names: every reachable node deeper than the current rank that reaches a variable or a grade becomes `Generic`, yielding a `SchemeId`. The rest is plain data and is shared by every use: copied at each, a record that holds one value twice would double at every such step. No region exists without its generalisation. `let` and pattern binding use it.
 - A lambda parameter is monomorphic. `instantiate` copies only `Generic` nodes at the current rank and shares shallower ones, registering fresh grade watches on copied producers.
 - There is no value restriction and no scan of the environment for free variables: rank is the environment.
 - A recursive group is checked once under `generalizing`, monomorphic within itself, each member in a scope of its own, and each generalises on region exit. Group results are cached by source identity, so every projection shares one image.

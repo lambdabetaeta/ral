@@ -292,8 +292,7 @@ impl Generator {
             tys.fill_with(|| self.u.fresh_ty());
         }
         self.u.exit();
-        let schemes = tys.into_iter().map(|ty| self.u.generalize(ty)).collect();
-        (result, schemes)
+        (result, self.u.generalize(&tys))
     }
 
     /// `entry`'s declared scheme, imported once per unit.
@@ -1091,16 +1090,16 @@ impl Generator {
     /// The computation a thunk of type `ty` runs, naming `name` on refusal.
     pub(super) fn forced_name(&mut self, name: &str, ty: TyId, operator: bool) -> CompId {
         self.forced_under(ty, || Reason::Head {
-            operator,
             name: Some(name.to_owned()),
+            operator,
         })
     }
 
     /// The computation a thunk of type `ty` runs; a refusal names the written
     /// variable in `value` when there is one, and uses `unnamed` otherwise.
     pub(super) fn forced(&mut self, value: &Val, ty: TyId, unnamed: &Reason) -> CompId {
-        let operator = matches!(unnamed, Reason::Head { operator: true, .. });
         let name = written(value);
+        let operator = matches!(unnamed, Reason::Head { operator: true, .. });
         let cty = match name {
             Some(name) => self.forced_name(name, ty, operator),
             None => self.forced_under(ty, || unnamed.clone()),

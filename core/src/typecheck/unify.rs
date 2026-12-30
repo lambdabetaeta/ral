@@ -778,17 +778,31 @@ impl Unifier {
         SchemeId(r)
     }
 
-    pub(crate) fn generalize(&mut self, root: TyId) -> SchemeId {
-        let r = self.find(root);
+    /// The schemes of `tys`, generalised together, for they may share nodes.
+    /// Of this region's nodes those that reach a variable or a grade become
+    /// generic. The rest, plain data, is shared by every use: were it copied, a
+    /// record that holds one value twice would double.
+    pub(crate) fn generalize(&mut self, tys: &[TyId]) -> Vec<SchemeId> {
         let rank = self.rank;
-        let ids = self.reach(
-            [r.into()],
-            |id| matches!(self.rank_of(id), Rank::Region(cur) if *cur > rank),
+        let mut ids = self.reach(
+            tys.iter().map(|&ty| ty.into()),
+            |id| matches!(self.rank_of(id), Rank::Region(region) if *region > rank),
         );
-        for id in ids {
-            self.set_rank(id, Rank::Generic);
+        let mut parents: HashMap<AnyId, Vec<AnyId>> = HashMap::new();
+        for &id in &ids {
+            for child in self.children(id) {
+                parents.entry(self.canonical(child)).or_default().push(id);
+            }
         }
-        SchemeId(r)
+        for &id in &ids {
+            self.set_rank(id, Rank::Region(rank));
+        }
+        ids.retain(|&id| self.is_free(id) || matches!(id, AnyId::Grade(_)));
+        while let Some(id) = ids.pop() {
+            self.set_rank(id, Rank::Generic);
+            ids.extend(parents.remove(&id).into_iter().flatten());
+        }
+        tys.iter().map(|&ty| SchemeId(self.root(ty))).collect()
     }
 
     /// The adjunction's counit `F (U C) → C` at `comp`: its `C`, if `comp`
@@ -2141,7 +2155,14 @@ mod tests {
             (weak, u.thunk(fun))
         });
 
-        let generalized = u.generalize(scheme_ty);
+        let ground = u.in_region(|u| {
+            let string = u.string();
+            closed_record_id(u, &[("a", string), ("b", string)])
+        });
+        let shared = u.generalize(&[ground])[0];
+        assert_eq!(u.instantiate(shared), ground);
+
+        let generalized = u.generalize(&[scheme_ty])[0];
         // Two instantiations share the weak node but get independent `poly` and cyclic nodes.
         let i1 = u.instantiate(generalized);
         let i2 = u.instantiate(generalized);
@@ -2365,7 +2386,7 @@ mod tests {
             let named = u.lambda(&"n".into(), first, ret);
             u.thunk(named)
         });
-        let scheme = u.generalize(scheme);
+        let scheme = u.generalize(&[scheme])[0];
         u.at = at(9);
         let copy = u.instantiate(scheme);
         let stored = u.snapshot_scheme(scheme);
@@ -2432,7 +2453,7 @@ mod tests {
             u.unify_ty(elem, top).unwrap();
             list
         });
-        let scheme = u.generalize(scheme);
+        let scheme = u.generalize(&[scheme])[0];
         assert_eq!(u.weak_source_in([scheme.0]), None);
         assert_eq!(u.undecided_source_in_scheme(scheme), None);
         assert!(!u.snapshot_scheme(scheme).has_weak());
