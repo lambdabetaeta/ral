@@ -3,6 +3,7 @@
 use crate::bus::{AgentAddress, AgentIdentity, Emitter, Run};
 use crate::failure::McpFailure;
 use crate::mcp::{Address, McpToken, Polled, Server};
+use crate::provider::credential::Secret;
 use crate::record::{Forensic, Listening};
 use ral_core::process::Scope;
 use std::sync::Arc;
@@ -42,11 +43,14 @@ pub(super) fn listen(
                 thread::sleep(NAP);
             }
             let began = Instant::now();
-            let looked = if reached(&on.server) {
-                look(&on, &token, who.home())
+            // The vault may wait for a person, so it is read before the time runs.
+            let held = if reached(&on.server) {
+                token(&on.server)
             } else {
                 Err(McpFailure::Refused("its grant withholds the server".into()))
             };
+            let withheld = matches!(held, Err(McpFailure::Refused(_)));
+            let looked = held.and_then(|held| look(&on, held, who.home()));
             if who.home().is_cancelled() {
                 return None;
             }
@@ -73,7 +77,11 @@ pub(super) fn listen(
                 }
                 Err(McpFailure::Refused(why)) => {
                     note(format!("listens no more to {}: {why}", on.server));
-                    let text = "[EXARCH // The server refuses: you hear no more.]";
+                    let text = if withheld {
+                        "[EXARCH // Your grant withholds the server now: you hear no more.]"
+                    } else {
+                        "[EXARCH // The server refuses: you hear no more.]"
+                    };
                     let _ = address.hear(text.into(), None);
                     return None;
                 }
@@ -89,9 +97,7 @@ pub(super) fn listen(
     }));
 }
 
-fn look(on: &Listening, token: &McpToken, stop: &Scope) -> Result<Polled, McpFailure> {
-    // The vault may wait for a person, so it is read before the time runs.
-    let token = token(&on.server)?;
+fn look(on: &Listening, token: Option<Secret>, stop: &Scope) -> Result<Polled, McpFailure> {
     let token: McpToken = Arc::new(move |_| Ok(token.clone()));
     let within = stop.child_for(PATIENCE);
     let server = Server::at(&on.server, &token, &within)?;
