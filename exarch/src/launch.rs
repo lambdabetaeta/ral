@@ -713,8 +713,7 @@ type RunParts = (
 type Log = (redirect::Stderr, usize);
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`. A served one's stderr
-/// goes to its log, and a detached one that no window could come to is refused here, before anything
-/// of it is touched.
+/// goes to its log, and a detached one that no window could come to is refused here.
 fn run_of(
     app: app::App,
     resume: Option<Resume>,
@@ -932,7 +931,8 @@ impl PendingLaunch<'_> {
                 // What the start had to say, which only its log heard.
                 let log = run.read(app::STDERR_LOG).unwrap_or_default();
                 let new = String::from_utf8_lossy(log.get(had..).unwrap_or_default());
-                for why in new.lines().filter_map(|line| line.strip_prefix("exarch: ")) {
+                let why = new.lines().filter_map(|line| line.strip_prefix("exarch: "));
+                for why in why.take(20) {
                     host(&living).directory().live().trouble(why.to_owned());
                 }
                 let idle = IdleLimit::After(product.exarchate_idle);
