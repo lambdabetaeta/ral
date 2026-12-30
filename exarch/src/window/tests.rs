@@ -807,7 +807,7 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
             // SAFETY: the test has a process of its own.
             unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
             let socket = Socket::bind(EXARCH, RUN).unwrap();
-            let listener = socket.listener().unwrap();
+            let listener = socket.listener();
             std::thread::spawn(move || {
                 // Kept, so that they are silent and not ended.
                 let _silent: Vec<_> = std::iter::from_fn(|| {

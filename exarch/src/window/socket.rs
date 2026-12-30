@@ -33,7 +33,7 @@ const LOOK: Duration = Duration::from_millis(500);
 pub(crate) struct Socket {
     folder: OwnDir,
     name: String,
-    listener: UnixListener,
+    listener: Arc<UnixListener>,
 }
 
 /// `run`'s place in `folder`.
@@ -84,7 +84,7 @@ impl Socket {
             }
             folder.remove(&name)?;
         }
-        let listener = UnixListener::bind(&path).map_err(|why| unfit(&path, why))?;
+        let listener = Arc::new(UnixListener::bind(&path).map_err(|why| unfit(&path, why))?);
         let socket = Self {
             folder,
             name,
@@ -100,8 +100,8 @@ impl Socket {
         Ok(socket)
     }
 
-    pub(super) fn listener(&self) -> io::Result<UnixListener> {
-        self.listener.try_clone()
+    pub(super) fn listener(&self) -> Arc<UnixListener> {
+        Arc::clone(&self.listener)
     }
 }
 
@@ -529,7 +529,7 @@ mod tests {
             let socket = Socket::bind(EXARCH, RUN).unwrap();
             // Asked at once, while who connected still runs.
             let (met, meetings) = std::sync::mpsc::channel();
-            let listener = socket.listener().unwrap();
+            let listener = socket.listener();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let answer = stream.and_then(|stream| from_a_sandbox(&stream));

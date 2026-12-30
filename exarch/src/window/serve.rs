@@ -140,7 +140,7 @@ impl Hub {
         let hub = Arc::clone(self);
         let handle = Arc::new(HubHandle { hub, _back: back });
         let listening = socket.map_or(Ok(()), |socket| {
-            let listener = socket.listener()?;
+            let listener = socket.listener();
             let handle = Arc::downgrade(&handle);
             (thread::Builder::new().spawn(move || listen(&handle, &listener))).map(drop)
         });
