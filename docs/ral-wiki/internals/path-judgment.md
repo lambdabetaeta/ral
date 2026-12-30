@@ -1,5 +1,5 @@
 ---
-verified_at_commit: a20913dfd
+verified_at_commit: 4957446a7
 verified_at_date: 2026-12-30
 anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, ExclusionEvidence, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
@@ -24,7 +24,7 @@ The flow is four steps:
 - **A link is read through the handle held on it** and its target walked from the link's own directory, so no name is read twice. A `..` climbs out of the link's target, not out of the link's place, and pops the cursor rather than opening the kernel's parent.
 - **The stored name is the one the host can prove**, read through the handle, not asked of the string; how each host folds names is in [[internals/name-identity|name-identity]].
 - **Anchoring is not folding.** A logical consumer (`cd`, `within [dir: …]`, `absolute-path`, a display base) folds `.` and `..` explicitly; what reaches the disk is handed unfolded, so a path with `link/..` means what the kernel makes of it.
-- **A listing makes a `Listed`, not a `Trace`**: what a listing saw of an entry, judged only as a name shown. Each entry's metadata and identity are read when it is yielded, so a removed entry is absent and a replaced one is judged as its new object.
+- **A listing makes a `Listed`, not a `Trace`**: what a listing saw of an entry, judged only as a name shown. Each entry's metadata and identity are read when it is yielded, so a removed entry is absent and a replaced one is judged as its new object. On Windows some entries may not be opened (`pagefile.sys` at a disk's root): `list-dir` shows these as the folder's enumeration described them (`DirEntry::shown_stat`); no judgement and no walk reads that description, which carries no identity.
 
 ## The judgment
 

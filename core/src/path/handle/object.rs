@@ -434,7 +434,7 @@ impl<A: Authority> Dir<A> {
 pub struct Listing<'a> {
     parent: &'a Trace,
     dir: &'a File,
-    names: std::vec::IntoIter<EntryName>,
+    entries: std::vec::IntoIter<(EntryName, Option<Stat>)>,
 }
 
 /// One listing entry, borrowing the trace of the directory it was listed from.
@@ -447,6 +447,8 @@ pub struct DirEntry<'a> {
     parent: &'a Trace,
     name: EntryName,
     stat: io::Result<ObjectStat>,
+    /// Windows alone: the listing's own word on an entry that may not be opened.
+    listed: Option<Stat>,
 }
 
 /// The parent's trace plus an entry stated by name after listing. This

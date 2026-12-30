@@ -42,6 +42,15 @@ impl Dir<Installing> {
     }
 }
 
+#[cfg(windows)]
+use host::listing;
+
+/// Elsewhere a listing says too little of an entry to stand for its stat.
+#[cfg(not(windows))]
+fn listing(dir: &std::fs::File) -> io::Result<Vec<(EntryName, Option<Stat>)>> {
+    Ok(host::names(dir)?.into_iter().map(|n| (n, None)).collect())
+}
+
 impl<A: Vouched> Dir<A> {
     pub(crate) fn stat(&self) -> &Stat {
         &self.stat
@@ -59,10 +68,11 @@ impl<A: Vouched> Dir<A> {
     /// The reopen's: a directory that cannot be listed refuses here, not at
     /// the walk.
     pub fn read_dir(&self) -> io::Result<Listing<'_>> {
+        let dir = &self.node.directory.file;
         Ok(Listing {
             parent: &self.trace,
-            dir: &self.node.directory.file,
-            names: host::names(&self.node.directory.file)?.into_iter(),
+            dir,
+            entries: listing(dir)?.into_iter(),
         })
     }
 
@@ -129,12 +139,15 @@ impl<'a> Iterator for Listing<'a> {
     type Item = DirEntry<'a>;
 
     fn next(&mut self) -> Option<DirEntry<'a>> {
-        let name = self.names.next()?;
+        let (name, listed) = self.entries.next()?;
         let stat = host::stat_at(self.dir, name.as_os_str());
+        #[cfg(windows)]
+        let listed = listed.filter(|_| stat.as_ref().is_err_and(host::open_refused));
         Some(DirEntry {
             parent: self.parent,
             name,
             stat,
+            listed,
         })
     }
 }
@@ -152,6 +165,13 @@ impl DirEntry<'_> {
 
     pub(crate) fn stat(&self) -> Result<&ObjectStat, &io::Error> {
         self.stat.as_ref()
+    }
+
+    /// [`Self::stat`], or what the listing said of an entry that may not be
+    /// opened: to be shown only, having no identity to judge.
+    pub(crate) fn shown_stat(&self) -> Result<&Stat, &io::Error> {
+        let stat = self.stat.as_ref().map(|object| &object.stat);
+        stat.or_else(|e| self.listed.as_ref().ok_or(e))
     }
 
     pub(crate) fn into_parts(self) -> (EntryName, io::Result<ObjectStat>) {

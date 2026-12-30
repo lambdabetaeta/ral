@@ -33,13 +33,13 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
         .map_err(|e| io_err("list-dir", dir.real().as_path(), &e))?;
     // An admitted directory's entries are judged individually.
     for entry in listing.filter(|entry| region.admits(entry)) {
-        let stat = match entry.stat() {
+        let stat = match entry.shown_stat() {
             Ok(stat) => stat,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(io_err("list-dir", entry.real().as_path(), e).into()),
         };
         let name = text("list-dir", entry.name().as_os_str().as_ref())?;
-        entries.push(DirEntry::of(name, &stat.stat));
+        entries.push(DirEntry::of(name, stat));
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(Value::list(

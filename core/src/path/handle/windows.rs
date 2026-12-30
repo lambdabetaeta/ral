@@ -31,8 +31,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_SUCCESS,
+    UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
@@ -592,6 +593,46 @@ pub(super) fn stat_at(dir: &File, name: &OsStr) -> io::Result<ObjectStat> {
     open_entry(dir, name, Sharing::Leaf).and_then(|file| stat(&file))
 }
 
+/// Whether an open was refused of an entry that is there: in use, or not to be had.
+pub(super) fn open_refused(e: &io::Error) -> bool {
+    [ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED]
+        .into_iter()
+        .any(|code| e.raw_os_error() == i32::try_from(code).ok())
+}
+
+fn stat_of(attributes: u32, tag: u32, len: i64, [mtime, atime, btime]: [i64; 3]) -> Stat {
+    Stat {
+        kind: kind_of(attributes, tag),
+        socket: tag == IO_REPARSE_TAG_AF_UNIX,
+        len: u64::try_from(len).unwrap_or_default(),
+        readonly: attributes & FILE_ATTRIBUTE_READONLY != 0,
+        mtime: time(mtime),
+        atime: time(atime),
+        btime: time(btime),
+        reparse_tag: (attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(tag),
+        hidden: attributes & FILE_ATTRIBUTE_HIDDEN != 0,
+    }
+}
+
+/// What a listing's `FILE_ID_BOTH_DIR_INFO` says of its entry. A reparse
+/// point's tag is where the size of the extended attributes otherwise is.
+fn listed_stat(entry: &[u8]) -> io::Result<Stat> {
+    let ticks = |offset| at(entry, offset).map(i64::from_le_bytes);
+    let attributes = u32_at(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
+    let tag = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        u32_at(entry, offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?
+    } else {
+        0
+    };
+    let times = [
+        ticks(offset_of!(FILE_ID_BOTH_DIR_INFO, LastWriteTime))?,
+        ticks(offset_of!(FILE_ID_BOTH_DIR_INFO, LastAccessTime))?,
+        ticks(offset_of!(FILE_ID_BOTH_DIR_INFO, CreationTime))?,
+    ];
+    let len = ticks(offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile))?;
+    Ok(stat_of(attributes, tag, len, times))
+}
+
 /// What `f` is: `FileBasicInfo`, `FileAttributeTagInfo` and
 /// `FileStandardInfo`, which carries the length the first two do not, and
 /// its identity.
@@ -601,17 +642,16 @@ pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     let tag = reparse_tag(f, attributes)?;
     let standard: FILE_STANDARD_INFO = query(f, FileStandardInfo)?;
     Ok(ObjectStat {
-        stat: Stat {
-            kind: kind_of(attributes, tag),
-            socket: tag == IO_REPARSE_TAG_AF_UNIX,
-            len: u64::try_from(standard.EndOfFile).unwrap_or_default(),
-            readonly: attributes & FILE_ATTRIBUTE_READONLY != 0,
-            mtime: time(basic.LastWriteTime),
-            atime: time(basic.LastAccessTime),
-            btime: time(basic.CreationTime),
-            reparse_tag: (attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(tag),
-            hidden: attributes & FILE_ATTRIBUTE_HIDDEN != 0,
-        },
+        stat: stat_of(
+            attributes,
+            tag,
+            standard.EndOfFile,
+            [
+                basic.LastWriteTime,
+                basic.LastAccessTime,
+                basic.CreationTime,
+            ],
+        ),
         id: object_id(f)?,
     })
 }
@@ -1070,26 +1110,34 @@ pub(super) fn open_discard() -> io::Result<File> {
 /// The names of `dir`, sorted, read through a handle reopened from it with
 /// `FILE_LIST_DIRECTORY`, since the held one asks only attributes and
 /// traverse. This is where a directory the user cannot list refuses.
-/// Enumeration's metadata is not used: it can predate a writer's latest
-/// append, or describe an entry gone before the iterator reaches it.
 pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
-    let mut names = Vec::new();
-    each_entry(dir, |long, _| names.push(long))?;
-    names.sort();
-    Ok(names)
+    Ok(listing(dir)?.into_iter().map(|(name, _)| name).collect())
+}
+
+/// [`names`], each with what the enumeration says of it. That can predate a
+/// writer's latest append, so it stands only for an entry that cannot be opened.
+pub(super) fn listing(dir: &File) -> io::Result<Vec<(EntryName, Option<Stat>)>> {
+    let mut entries = Vec::new();
+    each_entry(dir, |long, _, stat| entries.push((long, Some(stat))))?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
 }
 
 /// Every name by which a lookup in `dir` finds an entry: its own, and its 8.3 name.
 pub(super) fn answers(dir: &File) -> io::Result<Vec<EntryName>> {
     let mut names = Vec::new();
-    each_entry(dir, |long, short| {
+    each_entry(dir, |long, short, _| {
         names.extend(short.into_iter().chain([long]));
     })?;
     Ok(names)
 }
 
-/// Hand `take` the name of each entry of `dir`, and its 8.3 name where it has another.
-fn each_entry(dir: &File, mut take: impl FnMut(EntryName, Option<EntryName>)) -> io::Result<()> {
+/// Hand `take` the name of each entry of `dir`, its 8.3 name where it has another,
+/// and what the listing says it is.
+fn each_entry(
+    dir: &File,
+    mut take: impl FnMut(EntryName, Option<EntryName>, Stat),
+) -> io::Result<()> {
     let reader = reopen(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut buf = Buf::new(1 << 16);
@@ -1132,7 +1180,7 @@ fn each_entry(dir: &File, mut take: impl FnMut(EntryName, Option<EntryName>)) ->
                 short_len.into(),
             )?;
             if let Some(long) = long {
-                take(long, alias);
+                take(long, alias, listed_stat(entry)?);
             }
             match usize::try_from(u32_at(entry, 0)?).map_err(|_| short())? {
                 0 => break,
