@@ -30,9 +30,9 @@ fn in_place(message: ChatMessage) -> ChatMessage {
 /// Breakpoints are Anthropic-only: on `OpenAI` the same `CacheControl` selects
 /// the metered explicit cache, which the `ChatGPT` plan route rejects; a Claude
 /// behind `OpenRouter` is marked by the request's options, and elsewhere the
-/// prompt-cache key carries the intent alone. Marking the system prompt and the
-/// last two messages leaves two anchors: the shallower writes no more tokens,
-/// and saves the rewrite when the next tail diverges (a retry, a fork, a fold).
+/// prompt-cache key carries the intent alone. Marked are the system prompt, the
+/// last message, and the one before the newest reply: the last request ended there,
+/// so it is free, and the next begins with it even if the newest turn goes.
 pub(super) fn manufacture(
     adapter: AdapterKind,
     system: &str,
@@ -43,8 +43,12 @@ pub(super) fn manufacture(
     let mut owned: Vec<ChatMessage> = messages.into_iter().map(in_place).collect();
     let mark = mark.filter(|_| adapter == AdapterKind::Anthropic);
     let mut request = if let Some(mark) = mark {
-        for message in owned.iter_mut().rev().take(2) {
-            message.options = Some(MessageOptions::from(mark.clone()));
+        let last = owned.len().saturating_sub(1);
+        let reply = owned.iter().rposition(|m| m.role == ChatRole::Assistant);
+        for at in [reply.unwrap_or(last).saturating_sub(1), last] {
+            if let Some(message) = owned.get_mut(at) {
+                message.options = Some(MessageOptions::from(mark.clone()));
+            }
         }
         let mut all = Vec::with_capacity(owned.len() + 1);
         all.push(
@@ -105,12 +109,21 @@ mod tests {
     use genai::chat::ToolName;
 
     #[test]
-    fn anthropic_marks_the_system_prompt_and_the_last_two_messages() {
-        for (messages, marks) in [
-            (&["one", "two", "three"][..], &[true, false, true, true][..]),
-            (&["one"], &[true, true]),
+    fn anthropic_marks_the_system_prompt_the_end_and_where_the_last_request_ended() {
+        use ChatRole::{Assistant, Tool, User};
+        for (roles, marks) in [
+            (&[User, User, User][..], &[true, false, true, true][..]),
+            (&[User], &[true, true]),
+            (&[], &[true]),
+            (&[User, Assistant, User], &[true, true, false, true]),
+            // The results of two calls.
+            (
+                &[User, Assistant, Tool, Assistant, Tool, Tool],
+                &[true, false, false, true, false, false, true],
+            ),
         ] {
-            let transcript: Vec<_> = messages.iter().map(|m| ChatMessage::user(*m)).collect();
+            let message = |role: &ChatRole| ChatMessage::new(role.clone(), "said");
+            let transcript = roles.iter().map(message).collect();
             let request = manufacture(
                 AdapterKind::Anthropic,
                 "SYS",
@@ -171,7 +184,7 @@ mod tests {
                 .collect();
             assert_eq!(sent, expected, "{adapter:?}");
             let marked: Vec<_> = (messages.iter()).map(|m| m.options.is_some()).collect();
-            assert_eq!(marked, [false, false, anthropic, anthropic], "{adapter:?}");
+            assert_eq!(marked, [false, anthropic, false, anthropic], "{adapter:?}");
         }
     }
 

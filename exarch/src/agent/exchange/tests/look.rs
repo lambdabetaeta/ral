@@ -81,7 +81,14 @@ fn each_service_is_sent_the_picture_once_after_the_batch_and_the_same_again() {
             let body = crate::provider::fixture::sent(service, model, transcript);
             let turns = ["messages", "input", "contents"].map(|key| body.get(key).cloned());
             let turns = turns.into_iter().flatten().next().expect("turns");
-            turns.as_array().expect("a list of turns").clone()
+            let mut turns = turns.as_array().expect("a list of turns").clone();
+            // A cache mark alone makes a list of a lone text.
+            for content in turns.iter_mut().filter_map(|turn| turn.get_mut("content")) {
+                if content.is_string() {
+                    *content = serde_json::json!([{"type": "text", "text": content.take()}]);
+                }
+            }
+            turns
         };
         let (first, second) = (turns(now), turns(&later));
         let text = serde_json::to_string(&first).unwrap();
