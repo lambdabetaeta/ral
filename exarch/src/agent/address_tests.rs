@@ -53,7 +53,7 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
     let emitter = fleet.log.emitter(parent.id());
     let syncs = emitter.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
-        parent.mailbox.dismiss(&helper, |accepted| {
+        parent.mailbox.dismiss(helper.id(), |accepted| {
             assert!(accepted);
             panic!("while dismissing");
         })

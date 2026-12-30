@@ -554,8 +554,6 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         session.seed("go".into());
         let exchange = session.take_exchange().expect("the seed is taken");
         let worker = helper_of(&session.fleet, &session.mailbox, "worker");
-        let retired = torn_down(&[]);
-        session.body.nursery.adopt((*worker).clone(), retired);
         let address = session.mailbox.address();
         address.say("before").unwrap();
         if surface {
@@ -665,8 +663,6 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         let parent = hooked_trunk();
         let mut child = marshalled_child(&parent, "helper", "`inherit");
         let grandchild = helper_of(&parent.fleet, &child.mailbox, "grandchild");
-        let retired = torn_down(&[]);
-        child.body.nursery.adopt((*grandchild).clone(), retired);
         schedule(
             &mut child,
             crate::schedule::Trigger::After(Duration::from_hours(1)),

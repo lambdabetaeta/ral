@@ -180,7 +180,7 @@ fn granted(net: &str) -> String {
 }
 
 fn listeners(agent: &Agent) -> usize {
-    agent.body.nursery.children().count()
+    agent.fleet.unjoined(Some(agent.id())).len()
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn a_listener_is_born_at_the_cursor_its_server_gives_and_not_for_an_event_it_has
         let told = run(&mut agent, &listen("ear", &address, &grant, "`inherit"), 60);
         assert_eq!(listeners(&agent), usize::from(born), "{told}");
     }
-    let ear = agent.body.nursery.named("ear").unwrap();
+    let ear = agent.fleet.log.named("ear").unwrap();
     let on = ear.inspect(|view| view.listening().cloned()).unwrap();
     assert_eq!(on.unwrap().cursor, "c0");
     assert!(ear.who().listens() && ear.who().fuel == 0);

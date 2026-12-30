@@ -180,3 +180,4 @@ hint: this session can record nothing more; its record keeps everything before t
 exarch: agent: `listen is refused: `allow` is silent about env
 hint: write for example: grant: `restrict [allow: [read: [], run: [], net: [`mcp $server], gpu: [], editor: [], shell: [], env: []]]
 exarch: agent: the person was not asked: it says that already
+exarch: agent: your model cannot be opened again: unknown account

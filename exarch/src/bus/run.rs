@@ -16,8 +16,8 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Token, Transient,
-    Unavailable,
+    JobId, Line, LocalRow, Log, Mail, NonEmpty, PostId, PreState, RECORD, Refusal, Token,
+    Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -700,13 +700,18 @@ impl Run {
         self.state.lock_ignore_poison().log.spent()
     }
 
-    /// Each retained helper, with its lineage.
-    pub(crate) fn retained_helpers(
+    /// The newest helper of `parent` that bears `name`, and `f` of its mail and whether it lives.
+    pub(crate) fn helper<T>(
         &self,
-    ) -> Result<Vec<(AgentId, crate::record::Lineage)>, Unavailable> {
+        parent: AgentId,
+        name: &str,
+        f: impl FnOnce(&Mail, bool) -> T,
+    ) -> Result<Option<(AgentId, T)>, Unavailable> {
         let guard = self.lock()?;
-        self.health()?;
-        Ok(guard.log.retained_helpers())
+        Ok(guard.log.helper_of(parent, name).map(|id| {
+            let mail = guard.log.control(id).expect("a born helper").mail();
+            (id, f(mail, guard.live_agent(id).is_ok()))
+        }))
     }
 
     pub(crate) fn closed_at(&self, agent: AgentId) -> Option<u64> {

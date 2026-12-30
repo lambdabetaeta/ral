@@ -41,7 +41,7 @@ fn with_fleet_enquiries<R>(
     let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, false);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
     fleet.log.exit_root(address.id(), Cause::Ended);
-    let failures = agent.body.nursery.join_all();
+    let failures = fleet.join(|who| who.parent().is_some());
     assert!(failures.is_empty(), "helper teardown failed: {failures:?}");
     answer
 }

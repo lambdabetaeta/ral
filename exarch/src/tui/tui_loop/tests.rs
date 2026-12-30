@@ -385,7 +385,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         ),
     );
     let helper = prepared.address().clone();
-    testkit::launch_child(&mut parent, prepared, None);
+    testkit::launch_child(&parent, prepared, None);
     let host = testkit::host(parent);
     ready
         .recv_timeout(WAIT)

@@ -249,12 +249,12 @@ fn converse_carries_context_from_one_job_into_the_next() {
 /// A conversing root, which has opened a job and now waits on `helper`, given
 /// no work yet.
 fn waiting_on_helper(root: Script, helper: Arc<Provider>) -> (Host, AgentAddress, AgentAddress) {
-    let mut root = frontend_root(root, false);
+    let root = frontend_root(root, false);
     let mut child = marshalled_child(&root, "helper", "`inherit");
     set_provider(&mut child, helper);
     take_task(&mut child.mailbox);
     let helper = child.address().clone();
-    launch_child(&mut root, child, None);
+    launch_child(&root, child, None);
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("please help").unwrap();

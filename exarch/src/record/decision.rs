@@ -797,9 +797,10 @@ impl LineEffect {
                 end: End::Open,
             },
         );
-        let _ = self
-            .touched
-            .insert(child, ControlState::open(started.selected.clone()));
+        let _ = self.touched.insert(
+            child,
+            ControlState::open(started.selected.clone(), &started.name),
+        );
         Ok(())
     }
 

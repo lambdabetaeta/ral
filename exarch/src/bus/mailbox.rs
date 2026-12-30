@@ -65,18 +65,50 @@ pub(crate) enum PostDetail {
     Done(DoneEvent),
 }
 
+/// Who acts as an agent towards its helpers: its owner, or a worker of its shell of this generation.
+pub(crate) struct Actor {
+    address: AgentAddress,
+    shell: Option<u64>,
+}
+
+impl Deref for Actor {
+    type Target = AgentAddress;
+
+    fn deref(&self) -> &AgentAddress {
+        &self.address
+    }
+}
+
+impl Actor {
+    /// The agent lives and, for a worker, its shell is still the agent's.
+    pub(super) fn stands<'g>(&self, guard: &'g Guard<'_>) -> Result<&'g LiveAgent, Unavailable> {
+        let live = guard.live_agent(self.id())?;
+        let current = self.shell.is_none_or(|shell| shell == live.generation);
+        current.then_some(live).ok_or(Unavailable::Ended)
+    }
+
+    /// Write `row` as this agent's.
+    pub(crate) fn side_row(&self, row: SideRow) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = self.stands(&guard)?;
+        guard
+            .local(self.id(), decision::shown(row), None, None)
+            .map(drop)
+    }
+}
+
 /// Dropping the mailbox removes the agent's live state, then releases its name.
 pub(crate) struct AgentMailbox {
-    address: AgentAddress,
+    actor: Actor,
     _name: NameReservation,
 }
 
 /// The owner may do all that anyone may.
 impl Deref for AgentMailbox {
-    type Target = AgentAddress;
+    type Target = Actor;
 
-    fn deref(&self) -> &AgentAddress {
-        &self.address
+    fn deref(&self) -> &Actor {
+        &self.actor
     }
 }
 
@@ -199,10 +231,7 @@ impl AgentAddress {
     pub(crate) fn as_owner(&self) -> std::mem::ManuallyDrop<AgentMailbox> {
         let name =
             NameReservation::unregistered(self.run.clone(), self.id(), self.who.name.clone());
-        std::mem::ManuallyDrop::new(AgentMailbox {
-            address: self.clone(),
-            _name: name,
-        })
+        std::mem::ManuallyDrop::new(AgentMailbox::of(self.clone(), name))
     }
 }
 
@@ -248,12 +277,18 @@ impl Run {
 }
 
 impl AgentMailbox {
+    fn of(address: AgentAddress, name: NameReservation) -> Self {
+        let actor = Actor {
+            address,
+            shell: None,
+        };
+        Self { actor, _name: name }
+    }
+
     /// The owner's end of a started or resumed agent; a birth returns its newborn's.
     pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
-        let owner = Self {
-            _name: run.hold_name(who.id, &who.name),
-            address: AgentAddress::new(who, run),
-        };
+        let name = run.hold_name(who.id, &who.name);
+        let owner = Self::of(AgentAddress::new(who, run), name);
         // A poisoned run lock prevents access to the live state.
         if let Ok(mut guard) = owner.run.lock() {
             guard.seat(&owner.who);
@@ -262,7 +297,7 @@ impl AgentMailbox {
     }
 
     pub(crate) fn address(&self) -> &AgentAddress {
-        &self.address
+        &self.actor.address
     }
 
     /// The handle that writes as this agent.

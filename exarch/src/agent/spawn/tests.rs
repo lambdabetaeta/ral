@@ -92,7 +92,7 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     );
     let engine = Arc::clone(child.engine().identity());
     let recorder = child.emitter().clone();
-    let helper = launch_child(&mut parent, child, None);
+    let helper = launch_child(&parent, child, None);
     let dispatched = || {
         let commits = commits_after(&recorder, None);
         let ran = |r: &&Record| matches!(r, Record::Transcript(Transcript::ToolDispatched { .. }));
@@ -111,7 +111,7 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
         .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
     assert_eq!(next_join(&mut parent), helper.id());
-    assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
+    assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
 }
 
 /// The helper's end is one decision: its working helper closed, its own
@@ -127,13 +127,13 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     let run = parent.fleet.log.clone();
     let since = here(&run);
     open_job(&mut parent);
-    let grandchild = launch_child(&mut child, grandchild, None);
+    let grandchild = launch_child(&child, grandchild, None);
     let working = || grandchild.inspect(|view| view.mail().job()).unwrap();
     eventually(WAIT, working).expect("the grandchild starts work");
     panic_on_run(&child);
     let recorder = child.emitter().clone();
-    let helper = launch_child(&mut parent, child, None);
-    assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
+    let helper = launch_child(&parent, child, None);
+    assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
     assert!(!grandchild.is_live());
     // Told before the parent takes its next step, which settles its job.
     let (reason, failures) = until_died(&run, helper.id());
@@ -207,8 +207,8 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
     child.mailbox.deliver_report(reply.clone()).unwrap();
     assert_eq!(next_report(&mut parent).2, reply);
     panic_on_run(&child);
-    let helper = launch_child(&mut parent, child, None);
-    assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
+    let helper = launch_child(&parent, child, None);
+    assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
     assert_eq!(next_join(&mut parent), helper.id());
     assert!(parent.mailbox.drain().front().is_none());
     assert!(parent.fleet.log.closed_at(helper.id()).is_some());
@@ -222,13 +222,13 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let child = parent.fresh_child_named("helper").unwrap();
     let close = AgentCommand::Close;
     child.address().act(UserAction::Command(close)).unwrap();
-    let helper = launch_child(&mut parent, child, None);
+    let helper = launch_child(&parent, child, None);
     let (reason, _) = until_died(&parent.fleet.log, helper.id());
     assert_eq!(reason, Cause::Ended);
     assert!(parent.fleet.log.name("helper").is_ok());
     let closed = parent.fleet.log.closed_at(helper.id()).unwrap();
     parent.emitter().assert_synced_through(closed);
-    assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
+    assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
     assert_eq!(next_join(&mut parent), helper.id());
     let (_, id, outcome) = next_report(&mut parent);
     assert_eq!((id, outcome), (helper.id(), Status::Failed(Cause::Ended)));
@@ -409,7 +409,7 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     open_job(&mut parent);
     let parent_job = parent.address().inspect(|view| view.mail().job());
     let parent_job = parent_job.unwrap().unwrap();
-    let helper = launch_child(&mut parent, child, None);
+    let helper = launch_child(&parent, child, None);
     held.wait_entered();
     let prefix = parent.run_dir().read(RECORD).unwrap();
     let paid = parent.emitter().sync_count();
@@ -426,7 +426,7 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     ));
     assert!(!parent.address().is_live() && !helper.is_live());
     held.release();
-    let failures = parent.body.nursery.join(helper.id());
+    let failures = join_one(&parent.fleet, helper.id());
     assert!(failures.contains(&expected));
     assert!(
         engine.session_ended().unwrap().is_some(),

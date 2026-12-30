@@ -1,11 +1,10 @@
 use super::*;
-use crate::agent::nursery::ChildThread;
+use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{here, only_commit, seen, torn_down, until_died};
 use crate::bus::UserAction;
 use crate::bus::WORKER_PANIC_PREFIX;
 use crate::record::{AgentCommand, AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
-use ral_core::sync::LockExt;
 use ral_core::test_helper::eventually;
 use std::sync::mpsc;
 
@@ -37,12 +36,12 @@ fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
 /// Adopt a root whose thread runs `body`, once it has let its owner go.
 fn adopt(fleet: &Arc<Fleet>, name: &str, body: impl FnOnce() -> &'static str + Send + 'static) {
     let owner = agent(fleet, name, None);
-    let handle = (*owner).clone();
+    let who = Arc::clone(owner.who());
     let joined = ChildThread::new(std::thread::spawn(move || {
         drop(owner);
         vec![body().into()]
     }));
-    fleet.adopt(handle, joined);
+    fleet.launch.adopt(who, joined);
 }
 
 /// Every root is joined once and its failures told, a panicked one's and one
@@ -74,7 +73,7 @@ fn joining_roots_collects_each_failure_and_waits_for_each_thread() {
 
 /// The joiner takes the root threads before it waits on them.
 fn wait_until_drained(fleet: &Fleet) {
-    let drained = || fleet.human.lock_ignore_poison().children().next().is_none();
+    let drained = || fleet.unjoined(None).is_empty();
     eventually(TIMEOUT, || drained().then_some(())).expect("the joiner takes the threads");
 }
 
@@ -86,7 +85,8 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
     let racing = agent(&fleet, "racing", None);
     adopt(&fleet, "initial", move || {
         resume.recv_timeout(TIMEOUT).unwrap();
-        launching.adopt((*racing).clone(), torn_down(&["racing root"]));
+        let who = Arc::clone(racing.who());
+        launching.launch.adopt(who, torn_down(&["racing root"]));
         "initial root"
     });
     fleet.log.exit_run(RootCause::Cancelled);

@@ -92,8 +92,9 @@ fn a_marshalled_parent_reaches_the_child_engine() {
             .ask(start_req(parent, "go", "marshalled-child"))
             .expect("a marshalled start makes and rosters a child engine");
         assert_eq!(factory.dialled(), 2);
+        let dismissed = AgentsRequest::Dismiss("marshalled-child".into());
         enquiries
-            .agent_dismiss("marshalled-child")
+            .ask(Request::Agents(dismissed))
             .expect("the marshalled child is dismissed");
     });
 }

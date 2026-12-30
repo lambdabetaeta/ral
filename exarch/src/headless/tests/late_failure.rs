@@ -84,7 +84,7 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     let helper = child.address().clone();
     let seed = stage(&root, "please work");
     let fleet = root.fleet.clone();
-    testkit::launch_child(&mut root, child, None);
+    testkit::launch_child(&root, child, None);
     let host = testkit::host(root);
     assert_eq!(
         run_frontend(&host, seed, OutputFormat::Text).verdict,

@@ -33,7 +33,7 @@ pub(crate) use live::LiveStates;
 pub(crate) use live::{Live, LiveUpdate, SentStates, TextUpdate};
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,
+    Actor, AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,
     PostDetail, ReportsTo, ScheduleBookError, StopAttempt,
 };
 pub(crate) use name::NameReservation;

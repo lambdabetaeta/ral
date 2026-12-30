@@ -8,8 +8,6 @@ pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 pub use crate::agent::{EngineLost, FolderHost, LocationError, ReapRefusal, Rebind, RebindOutcome};
 pub use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::agent_directory::AgentDirectory;
-#[cfg(any(test, feature = "test-util"))]
-use crate::bus::AgentAddress;
 use crate::bus::Run;
 use crate::provider::Provider;
 #[cfg(any(test, feature = "test-util"))]
@@ -86,15 +84,10 @@ impl Host {
         &self.fleet.launch.not_given
     }
 
-    /// Every child the human adopted, in birth order, joined or not.
+    /// The human's children, in birth order, until they are joined.
     #[cfg(any(test, feature = "test-util"))]
     pub fn children(&self) -> Vec<AgentId> {
-        self.fleet
-            .human
-            .lock_ignore_poison()
-            .children()
-            .map(AgentAddress::id)
-            .collect()
+        self.fleet.unjoined(None).iter().map(|who| who.id).collect()
     }
 
     #[cfg(any(test, feature = "test-util"))]

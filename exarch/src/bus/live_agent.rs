@@ -167,9 +167,6 @@ impl<'a> View<'a> {
     pub(crate) fn working(&self) -> bool {
         self.owes() || self.mail().job().is_some()
     }
-    pub(crate) fn reply_pending(&self) -> bool {
-        self.owes() || (self.report().is_none() && self.mail().job().is_some())
-    }
     /// Whether the owner has an item in hand.
     pub(crate) fn active(&self) -> bool {
         self.live_agent.is_some_and(|live| live.active)

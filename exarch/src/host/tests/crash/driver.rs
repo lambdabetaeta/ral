@@ -479,7 +479,7 @@ fn tree(run: &OwnDir) -> Host {
     first.mailbox.close(Cause::Ended, None).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");
-    assert!(root.mailbox.dismiss(second.address(), |_| row).unwrap());
+    assert!(root.mailbox.dismiss(second.id(), |_| row).unwrap());
     drop(second);
     testkit::host(root)
 }

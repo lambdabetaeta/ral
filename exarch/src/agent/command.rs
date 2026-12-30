@@ -1,6 +1,5 @@
 //! Commands are prepared before take-up and applied only after it commits.
 
-use crate::agent::arrival::join;
 use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
@@ -37,7 +36,7 @@ pub(super) fn take_front(
         Some(OfferedItem::Command(post, command)) => (*post, command),
         Some(OfferedItem::Join(_)) => {
             if let Some(id) = offered.join()? {
-                join(body, id);
+                body.failures.extend(fleet.join(|who| who.id == id));
             }
             return Ok(None);
         }

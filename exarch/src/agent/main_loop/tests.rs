@@ -69,7 +69,7 @@ fn records_since(agent: &Agent, since: Cursor) -> Vec<Record> {
 
 #[test]
 fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
-    let mut parent = trunk(false);
+    let parent = trunk(false);
     let mut helper = parent.fresh_child().unwrap();
     take_task(&mut helper.mailbox);
     open_tool_batch(&mut helper, vec![ral_call("owed", "pwd")]);
@@ -80,11 +80,8 @@ fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
     assert!(!parent.address().is_live());
     assert_eq!(parent.address().queued_posts(), []);
     assert_eq!(helper.run_dir().read(crate::record::RECORD).unwrap(), bytes);
-    let address = launch_child(&mut parent, helper, None);
-    let [fault] = parent
-        .body
-        .nursery
-        .join(address.id())
+    let address = launch_child(&parent, helper, None);
+    let [fault] = join_one(&parent.fleet, address.id())
         .try_into()
         .unwrap_or_else(|failures: Vec<_>| panic!("one writer failure: {failures:?}"));
     let (reason, failures) = until_died(&parent.fleet.log, address.id());

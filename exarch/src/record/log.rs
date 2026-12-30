@@ -914,8 +914,12 @@ impl Log {
         self.ledger.waits(agent)
     }
 
-    pub(crate) fn retained_helpers(&self) -> Vec<(AgentId, super::Lineage)> {
-        self.ledger.forest.retained_helpers().collect()
+    /// The newest helper of `parent`'s epoch that bears `name`, ended ones too.
+    pub(crate) fn helper_of(&self, parent: AgentId, name: &str) -> Option<AgentId> {
+        let epoch = self.node(parent)?.epoch;
+        (self.forest().iter().rev())
+            .filter(|(_, node)| node.lineage.parent() == Some(parent) && node.birth > epoch)
+            .find_map(|(id, _)| (&*self.control(id)?.name == name).then_some(id))
     }
 
     pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {

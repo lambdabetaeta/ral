@@ -10,7 +10,7 @@
 ## Where
 
 - `CollectState::cancel_all` and `Drop for CollectState` (`core/src/shell/exec/pipeline/collect.rs`); `Agent::end` (`exarch/src/agent/build/lifecycle.rs`).
-- Tests: `a_descendant_holding_the_pipe_does_not_hold_the_run` (`core/src/shell/exec/pipeline/collect/tests.rs`), `the_root_cut_cancels_both_helpers_before_the_first_join` (`exarch/src/agent/nursery/tests.rs`), `a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join` (`exarch/src/agent/main_loop/tests/lifecycle.rs`).
+- Tests: `a_descendant_holding_the_pipe_does_not_hold_the_run` (`core/src/shell/exec/pipeline/collect/tests.rs`), `a_root_cuts_and_joins_helper_engines_before_ending_its_own` and `a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join` (`exarch/src/agent/main_loop/tests/lifecycle.rs`).
 
 ## See also
 

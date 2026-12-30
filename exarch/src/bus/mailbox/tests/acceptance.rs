@@ -162,7 +162,7 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
     let child = helper_of(&parent, "pending", WAIT);
     let helper = child.address();
     journal.before_sync(|| Err(std::io::Error::other("dismissal sync failed")));
-    let result = parent.dismiss(helper, |_| row("dismiss"));
+    let result = parent.dismiss(helper.id(), |_| row("dismiss"));
     assert!(matches!(
         result,
         Err(DismissError::Uncertified(Unavailable::Failed(_)))
@@ -295,7 +295,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
             root.close(Cause::Ended, None).unwrap();
         }),
         ("dismiss", |root, _, child| {
-            assert!(root.dismiss(child, |_| row("dismiss")).unwrap());
+            assert!(root.dismiss(child.id(), |_| row("dismiss")).unwrap());
         }),
         ("clear", |root, log, _| {
             let rewrite = AgentCommand::Clear;

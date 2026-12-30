@@ -6,7 +6,6 @@ use crate::agent::engine::Engine;
 use crate::agent::factory::{Factory, LocalFactory};
 use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
-use crate::agent::nursery::{ChildThread, Nursery};
 use crate::agent::spawn::{PendingAgent, park};
 use crate::agent::{Agent, Body, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
@@ -228,6 +227,7 @@ impl Fleet {
                 not_given,
                 recipe: Mutex::new(recipe),
                 index,
+                threads: Mutex::default(),
                 #[cfg(test)]
                 _scratch: None,
             }),
@@ -246,9 +246,8 @@ pub(super) struct PreparedAgent {
     pub(super) before: Option<ModelSelection>,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
-    // Declared before `thread`: dropping the sender is what lets the join return.
+    /// Dropping it is what lets the join of its thread return.
     sender: SyncSender<Agent>,
-    thread: ChildThread,
 }
 
 impl PreparedAgent {
@@ -267,6 +266,7 @@ impl PreparedAgent {
                 &why,
             )
         })?;
+        launch.adopt(Arc::clone(&who), thread);
         Ok(Self {
             started: Started {
                 name: who.name.to_string(),
@@ -283,7 +283,6 @@ impl PreparedAgent {
             engine,
             provider,
             sender,
-            thread,
         })
     }
 
@@ -293,13 +292,12 @@ impl PreparedAgent {
         fleet: Arc<Fleet>,
         mailbox: AgentMailbox,
         log: AgentLog,
-    ) -> (PendingAgent, ChildThread) {
+    ) -> PendingAgent {
         let agent = Agent {
             mailbox,
             body: Body {
                 log,
                 client: self.provider,
-                nursery: Nursery::default(),
                 failures: Vec::new(),
                 schedules: crate::schedule::ScheduleRegistry::new(),
                 gauges: gauge::Gauges::after(self.before),
@@ -309,10 +307,7 @@ impl PreparedAgent {
             losses: 0,
             fleet,
         };
-        (
-            PendingAgent::new(agent, self.engine, self.sender),
-            self.thread,
-        )
+        PendingAgent::new(agent, self.engine, self.sender)
     }
 }
 

@@ -61,7 +61,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent.
 - **A human root keeps its recorded model unless the launch names one**, which it then takes; only that change is recorded. A recorded selection equal to the named one shares its provider.
 - A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings are armed, and it takes their wakeups.
-- **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: its nursery keeps the address of every direct helper closed in its current epoch. An opening note lists only the helpers that survive.
+- **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: the log knows by name every direct helper of its current epoch. An opening note lists only the helpers that survive.
 
 ## Plan obligations, not execution
 
@@ -109,7 +109,7 @@ A startup write is uncertain exactly when `record.jsonl` exists afterwards.
 
 ## Assemble and activate
 
-- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, told birth or name reservation. Live and retained helpers sit in their nursery in birth order, so a later namesake shadows an earlier one.
+- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, told birth or name reservation. A name means its newest bearer.
 - Restore armed timers, attach parents first, then release the parked owners children first. A listener's thread starts as it is made active, or ends the listening where its grants no longer reach the server ([[design/mcp|mcp]]). A staged seed is lent before timers that have fired and records a human-voiced prompt for real text or a relayed prompt for `--continue`. Imports alone start no exchange; live input, including a later timer event, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
 - Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a helper's status or death cannot.
 

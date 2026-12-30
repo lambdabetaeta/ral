@@ -3,16 +3,16 @@
 
 use super::super::emitter::rows_of;
 use super::super::run::Guard;
-use super::{AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
+use super::{Actor, AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, NameReservation};
 use crate::crash::Point;
 use crate::failure::{AgentFailure, notice};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, JobId, Life, Line, LocalControl,
-    LocalRow, NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable,
-    message_text,
+    AgentId, Birth, BirthKind, Cause, Commit, Decision, End, Forensic, JobId, Life, Line,
+    LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status,
+    Unavailable, message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
@@ -28,7 +28,7 @@ pub(crate) enum DismissError {
     Uncertified(Unavailable),
 }
 
-fn shown(row: SideRow) -> NonEmpty<LocalRow> {
+pub(super) fn shown(row: SideRow) -> NonEmpty<LocalRow> {
     NonEmpty::one(LocalRow::Authored(row.into()))
 }
 
@@ -115,20 +115,23 @@ impl Guard<'_> {
         Ok((line, self.homes(&closed)))
     }
 
-    /// Write `actor`'s dismissal of `helper`, shown by `row`: the line, and the
-    /// homes of those it closed. `None` if the helper had already ended.
+    /// Write `actor`'s dismissal of `helper`, shown by `row`: whether this dismissed it, the
+    /// line that closed it, and the homes of those closed.
     fn write_dismiss(
         &mut self,
-        actor: &AgentAddress,
+        actor: &Actor,
         helper: AgentId,
         row: impl FnOnce(bool) -> SideRow,
-    ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
+    ) -> Result<(bool, (u64, Vec<ScopeNode>)), Unavailable> {
         let id = actor.id();
-        let _ = self.live_agent(id)?;
+        let _ = actor.stands(self)?;
         let closed = self.log.subtree(helper);
         if closed.is_empty() {
             let _ = self.local(id, shown(row(false)), None, None)?;
-            return Ok(None);
+            let Some(End::Closed(line)) = self.log.node(helper).map(|node| node.end) else {
+                return Err(Unavailable::Ended);
+            };
+            return Ok((false, (line, self.homes(&[helper]))));
         }
         let shown = vec![row(true)];
         let line = self
@@ -136,7 +139,7 @@ impl Guard<'_> {
                 Ok(pre.dismiss(id, helper, shown))
             })?
             .number;
-        Ok(Some((line, self.homes(&closed))))
+        Ok((true, (line, self.homes(&closed))))
     }
 
     /// Write a clear or rebind: the line, the owner's new generation, and the
@@ -200,7 +203,7 @@ impl AgentAddress {
     }
 }
 
-impl AgentMailbox {
+impl Actor {
     /// Write the child's birth and install its live state under one lock, while `within`
     /// stands. Return the child's mailbox and its slice of the line, or why it is over.
     pub(crate) fn birth(
@@ -211,7 +214,7 @@ impl AgentMailbox {
         system: String,
         rows: Vec<SideRow>,
         within: &Scope,
-    ) -> Result<Result<(Self, Commit), Cancellation>, Unavailable> {
+    ) -> Result<Result<(AgentMailbox, Commit), Cancellation>, Unavailable> {
         let birth = Birth {
             child: child.id,
             actor: self.id(),
@@ -222,7 +225,7 @@ impl AgentMailbox {
         };
         let born = {
             let mut guard = self.run().lock()?;
-            let _ = guard.live_agent(self.id())?;
+            let _ = self.stands(&guard)?;
             // A Stop strikes under this lock: it is before the birth or after it.
             if let Err(over) = within.poll() {
                 return Ok(Err(over));
@@ -240,11 +243,8 @@ impl AgentMailbox {
             guard.seat(&child);
             born
         };
-        let newborn = Self {
-            _name: name,
-            address: AgentAddress::new(child, Arc::clone(&self.run)),
-        };
-        Ok(Ok((newborn, born)))
+        let address = AgentAddress::new(child, Arc::clone(self.run()));
+        Ok(Ok((AgentMailbox::of(address, name), born)))
     }
 
     /// Note `text` to `target`; `row` records, for this agent, whether it was
@@ -257,12 +257,12 @@ impl AgentMailbox {
     ) -> Result<(), Refused> {
         let line = {
             let mut guard = self.run().lock()?;
+            let _ = self.stands(&guard)?;
             if self.id() == target.id() {
                 let refused = Refused::SelfTarget;
                 let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
                 return Err(refused);
             }
-            let _ = guard.live_agent(self.id())?;
             let working = (guard.log.control(target.id()))
                 .is_some_and(|control| matches!(control.mail().life(), Life::Working(_)));
             let refused = if guard.living(target.id())?.is_none() {
@@ -288,6 +288,31 @@ impl AgentMailbox {
         self.run().certify(line).map_err(Refused::Unsynced)
     }
 
+    /// Close a direct helper; `false` if it had already ended. `row` records,
+    /// for this agent, whether it was dismissed, and must not call back into
+    /// the bus.
+    pub(crate) fn dismiss(
+        &self,
+        helper: AgentId,
+        row: impl FnOnce(bool) -> SideRow,
+    ) -> Result<bool, DismissError> {
+        let (dismissed, closed) = self
+            .run()
+            .lock()
+            .and_then(|mut guard| guard.write_dismiss(self, helper, row))
+            .map_err(DismissError::NotDismissed)?;
+        let failed = if dismissed {
+            DismissError::Uncertified
+        } else {
+            DismissError::NotDismissed
+        };
+        self.finish(Point::DismissCommitted, closed, CancelCause::Cancelled)
+            .map_err(failed)?;
+        Ok(dismissed)
+    }
+}
+
+impl AgentMailbox {
     /// Pay `value` as this agent's reply, shown by `row`, unless it is refused.
     pub(crate) fn reply(
         &self,
@@ -316,31 +341,6 @@ impl AgentMailbox {
     pub(crate) fn close(&self, cause: Cause, take: Option<PostId>) -> Result<(), Unavailable> {
         let closed = self.run().lock()?.write_close(self, cause, take)?;
         self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
-    }
-
-    /// Close a direct helper; `false` if it had already ended. `row` records,
-    /// for this agent, whether it was dismissed, and must not call back into
-    /// the bus.
-    pub(crate) fn dismiss(
-        &self,
-        helper: &AgentAddress,
-        row: impl FnOnce(bool) -> SideRow,
-    ) -> Result<bool, DismissError> {
-        let written = self
-            .run()
-            .lock()
-            .and_then(|mut guard| guard.write_dismiss(self, helper.id(), row))
-            .map_err(DismissError::NotDismissed)?;
-        let finish = |closed| self.finish(Point::DismissCommitted, closed, CancelCause::Cancelled);
-        let Some(closed) = written else {
-            let ended = self.run().closed_at(helper.id());
-            return ended
-                .map_or(Ok(()), |line| finish((line, vec![helper.who.home.clone()])))
-                .map(|()| false)
-                .map_err(DismissError::NotDismissed);
-        };
-        finish(closed).map_err(DismissError::Uncertified)?;
-        Ok(true)
     }
 
     /// Take the `/clear` command and start afresh: the new generation, or

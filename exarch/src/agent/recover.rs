@@ -3,10 +3,9 @@
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
 use super::factory::Factory;
 use super::fleet::{Fleet, PreparedFleet};
-use super::nursery::ChildThread;
 use super::spawn::PendingAgent;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentLog, AgentMailbox, Run};
+use crate::bus::{AgentLog, AgentMailbox, Run};
 use crate::failure::{check_name, describe_invalid_agent_name};
 use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
@@ -25,8 +24,6 @@ pub(crate) struct PreparedRun {
     // Declared before `fleet`: the engines end before their scratch is cleared.
     owners: BTreeMap<AgentId, PreparedAgent>,
     fleet: PreparedFleet,
-    /// Every recorded agent's name, to address the retained helpers.
-    names: BTreeMap<AgentId, Arc<str>>,
 }
 
 impl PreparedRun {
@@ -217,19 +214,7 @@ pub(crate) fn preflight(
             }
         }
     }
-    let names = replay
-        .forest()
-        .iter()
-        .map(|(id, _)| (id, replay.head(id).started.name.as_str().into()))
-        .collect();
-    Ok((
-        PreparedRun {
-            owners,
-            fleet,
-            names,
-        },
-        outcomes,
-    ))
+    Ok((PreparedRun { owners, fleet }, outcomes))
 }
 
 /// Where agents with these engines and tools work.
@@ -246,7 +231,6 @@ impl PreparedRun {
         Self {
             fleet,
             owners: BTreeMap::from([(FIRST_ID, root)]),
-            names: BTreeMap::new(),
         }
     }
 
@@ -295,9 +279,7 @@ impl PreparedRun {
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
         let dir = fleet.launch.run_dir();
         let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
-        let (pending, thread) = owner.into_owner(fleet, mailbox, log);
-        let (mut agent, engine) = pending.unlaunched();
-        drop(thread);
+        let (mut agent, engine) = owner.into_owner(fleet, mailbox, log).unlaunched();
         super::testkit::attach(&agent);
         engine.install(agent.address(), 0);
         agent.state = super::EngineState::Live { engine };
@@ -310,14 +292,8 @@ impl PreparedRun {
         run: Arc<Run>,
         mut contexts: BTreeMap<AgentId, Context>,
     ) -> Assembled {
-        let Self {
-            fleet,
-            owners,
-            names,
-        } = self;
+        let Self { fleet, owners } = self;
         let fleet = fleet.install(run);
-        // Declared first, so that unwinding drops every owner before joining a thread.
-        let mut threads = BTreeMap::<AgentId, (AgentAddress, ChildThread)>::new();
         let mut assembled = Assembled {
             fleet: fleet.clone(),
             owners: BTreeMap::new(),
@@ -329,39 +305,8 @@ impl PreparedRun {
                 &prepared.started,
                 contexts.remove(&id).expect("an open life has a context"),
             );
-            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
-            threads.insert(id, (owner.agent().address().clone(), thread));
+            let owner = prepared.into_owner(fleet.clone(), mailbox, log);
             assembled.owners.insert(id, owner);
-        }
-        // Each child's parent, and whether it listens. A nursery lists in birth order,
-        // so that a name finds the newest: a parent's births are sequential and IDs only rise.
-        let children: BTreeMap<AgentId, (AgentId, bool)> = fleet
-            .log
-            .retained_helpers()
-            .expect("a newly installed run is readable")
-            .into_iter()
-            .filter_map(|(id, lineage)| Some((id, (lineage.parent()?, lineage.listens()))))
-            .chain(threads.iter().filter_map(|(&id, (address, _))| {
-                Some((id, (address.who().parent_id()?, address.who().listens())))
-            }))
-            .collect();
-        for (id, (parent, listens)) in children {
-            let parent = assembled
-                .owners
-                .get_mut(&parent)
-                .expect("a live or retained helper's parent is open")
-                .agent_mut();
-            if let Some((address, thread)) = threads.remove(&id) {
-                parent.body.nursery.adopt(address, thread);
-            } else {
-                let name = Arc::clone(&names[&id]);
-                let who = (fleet.launch).helper(parent.address().who(), id, name, listens);
-                let address = AgentAddress::new(who, Arc::clone(&fleet.log));
-                parent.body.nursery.retain(address);
-            }
-        }
-        for (address, thread) in threads.into_values() {
-            fleet.adopt(address, thread);
         }
         assembled
     }

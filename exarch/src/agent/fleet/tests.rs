@@ -5,6 +5,7 @@ use crate::failure::AgentFailure;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod children;
 mod directory;
 mod roots;
 

@@ -2,7 +2,7 @@
 
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
-use crate::agent::roster::listing;
+use crate::agent::spawn::Asker;
 use crate::bus::{AgentLog, AgentMailbox};
 use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
@@ -26,7 +26,7 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) fleet: &'a Arc<Fleet>,
     /// Whether the provider's search is offered, asked before the run borrows the engine.
     search: bool,
-    acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
+    acts: Vec<agents::Act>,
     surface: SurfaceApplier,
 }
 
@@ -151,16 +151,18 @@ impl Host for Dispatch<'_> {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
         }
         match request {
-            Request::Agents(AgentsRequest::List) => {
-                Ok(listing(self.owner.address(), self.fleet).encode())
-            }
-            Request::Agents(AgentsRequest::Start(start)) => self.launch(start, scope),
-            Request::Agents(AgentsRequest::Listen((on, grants))) => self.listen(on, grants, scope),
-            Request::Agents(AgentsRequest::Message(message)) => self.message(message),
-            Request::Agents(AgentsRequest::Stop(name)) => self.agent_stop(&name),
-            Request::Agents(AgentsRequest::Dismiss(name)) => self.agent_dismiss(&name),
             Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),
-            Request::Agents(AgentsRequest::Read(name)) => self.agent_read(name),
+            Request::Agents(asked) => {
+                let by = Asker {
+                    fleet: self.fleet,
+                    actor: self.owner,
+                    turn: Some(self.body),
+                    within: scope,
+                };
+                let (answer, act) = agents::answer(by, asked);
+                self.acts.extend(act);
+                answer
+            }
             Request::Schedules(SchedulesRequest::List) => self.schedule_table(),
             Request::Schedules(SchedulesRequest::Add(add)) => self.schedule(add, scope),
             Request::Schedules(SchedulesRequest::Remove(label)) => self.unschedule(&label),

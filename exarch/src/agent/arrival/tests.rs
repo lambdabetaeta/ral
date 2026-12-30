@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::testkit::{
-    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, here,
+    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, here, join_one,
     only_commit, take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
@@ -13,6 +13,7 @@ use ral_core::shell::runtime::Surfaced;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use ral_core::test_access::cancel_worker_for_cleanup;
 use ral_core::test_helper::eventually;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn surface(id: u64, title: &str) -> DoneEvent {
@@ -233,14 +234,15 @@ fn join_collects_failures_without_a_model_prompt() {
     let mut helper = helper_of(&session.fleet, &session.mailbox, "helper");
     take_task(&mut helper.mailbox);
     let joined = torn_down(&["helper teardown"]);
-    session.body.nursery.adopt((*helper).clone(), joined);
+    session.fleet.launch.adopt(Arc::clone(helper.who()), joined);
     assert!(
         waits(session.address()),
         "the admitted task still owes an answer"
     );
     helper.mailbox.close(Cause::Ended, None).unwrap();
     for _ in 0..2 {
-        join(&mut session.body, helper.id());
+        let failures = join_one(&session.fleet, helper.id());
+        session.body.failures.extend(failures);
         assert!(!waits(session.address()));
         assert_eq!(session.body.failures, ["helper teardown"], "collected once");
     }

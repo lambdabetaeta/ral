@@ -142,7 +142,8 @@ impl Agent {
     }
 
     fn join_helpers(&mut self) {
-        let failures = mem::take(&mut self.body.nursery).join_all();
+        let id = self.id();
+        let failures = self.fleet.join(|who| who.parent_id() == Some(id));
         self.body.failures.extend(failures);
     }
 
@@ -253,7 +254,9 @@ impl Agent {
                 .into_iter()
                 .filter(|w| w.state.live())
                 .map(|w| format!("worker {} ({})", w.id, w.title))
-                .chain(self.body.nursery.unjoined_names())
+                .chain(
+                    (self.fleet.unjoined(Some(self.id())).iter()).map(|who| who.name.to_string()),
+                )
                 .collect();
             if !busy.is_empty() {
                 return RebindOutcome::Busy { workers: busy };

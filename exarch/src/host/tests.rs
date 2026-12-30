@@ -4,9 +4,10 @@ mod factories;
 mod resume;
 
 use super::*;
-use crate::agent::nursery::ChildThread;
+use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Agent, TestLaunch};
+use crate::bus::AgentAddress;
 use crate::bus::SentStates;
 use crate::bus::{Declined, UserAction};
 use crate::provider::Usage;
@@ -135,9 +136,9 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
 
 #[test]
 fn an_unnamed_human_child_skips_a_live_helpers_name() {
-    let mut main = trunk(false);
+    let main = trunk(false);
     let child = main.fresh_child_named("agent-1").unwrap();
-    let helper = testkit::launch_child(&mut main, child, None);
+    let helper = testkit::launch_child(&main, child, None);
     let host = testkit::host(main);
     assert!(helper.is_live());
     let child = open_unnamed(&host, "agent-2");
@@ -152,8 +153,8 @@ fn end_preserves_join_failures() {
     let fleet = Fleet::for_test();
     let (release, gate) = mpsc::channel();
     let owner = testkit::test_agent(&fleet, "retained", None).unwrap();
-    fleet.adopt(
-        (*owner).clone(),
+    fleet.launch.adopt(
+        Arc::clone(owner.who()),
         ChildThread::new(std::thread::spawn(move || {
             drop(owner);
             gate.recv_timeout(WAIT)
@@ -305,7 +306,7 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     root.address().say("human text").unwrap();
-    let helper = testkit::launch_child(&mut root, child, None);
+    let helper = testkit::launch_child(&root, child, None);
     let deadline = Instant::now() + WAIT;
     while !root
         .address()
@@ -574,9 +575,9 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     assert_eq!(host.end(), Vec::<String>::new());
 
     // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
-    let (mut root, told) = with_folder_host(TestLaunch::new("system"));
+    let (root, told) = with_folder_host(TestLaunch::new("system"));
     let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
-    let helper = testkit::launch_child(&mut root, child, None);
+    let helper = testkit::launch_child(&root, child, None);
     let host = testkit::host(root);
     let root = root_of(&host);
     let busy = rebind(&root, &told, Survivors::Spare);

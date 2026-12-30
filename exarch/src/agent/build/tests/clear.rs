@@ -135,7 +135,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     for agent in [&parent, &child] {
         pin(agent, "goal");
     }
-    let helper = launch_child(&mut parent, child, None);
+    let helper = launch_child(&parent, child, None);
     post_clear(&parent);
     let (generation, begun) = (parent.generation(), std::time::Instant::now());
     drive_clear(&mut parent, |address, _| {
@@ -155,7 +155,8 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert!(anew.unwrap(), "its rest counts from the clear");
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
-    assert!(parent.body.nursery.named("helper").is_none());
+    let log = &parent.fleet.log;
+    assert_eq!(log.helper(parent.id(), "helper", |_, _| ()).unwrap(), None);
     assert!(
         parent.fleet.log.name("helper").is_ok(),
         "the joined helper releases its name"
@@ -427,7 +428,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "keep t
     assert_eq!(entries.len(), 1);
     let child = helper_task_taken(&agent);
     let helper_engine = identity(&child);
-    let helper = launch_child(&mut agent, child, None);
+    let helper = launch_child(&agent, child, None);
     hourly_ping(&mut agent);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
@@ -625,7 +626,8 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     assert_cleared(&seeded.agent);
     assert!(Arc::ptr_eq(&seeded.outgoing, &identity(&seeded.agent)));
     assert_eq!(seeded.outgoing.session_ended().unwrap(), None);
-    assert!(seeded.agent.body.nursery.named("helper").is_some());
+    let agent = &seeded.agent;
+    assert_eq!(agent.fleet.unjoined(Some(agent.id())).len(), 1);
     assert!(!seeded.agent.address().is_live());
     assert!(!emitter.is_synced());
     let tree = super::resume::scan_run(seeded.agent.run_dir());

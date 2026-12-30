@@ -1,9 +1,12 @@
 //! The names of the run's agents: each held by one, and free once it is gone for good.
 
+use super::mailbox::Actor;
 use super::run::{Guard, Run};
 use crate::failure::{AgentFailure, check_name};
 use crate::record::{AgentId, End, Unavailable};
+use ral_core::process::Scope;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) struct NameEntry {
     id: AgentId,
@@ -65,6 +68,22 @@ impl Guard<'_> {
             && self.log.node(id).is_none_or(
                 |node| matches!(node.end, End::Closed(line) if line <= self.certified.commit),
             )
+    }
+}
+
+impl Actor {
+    /// Wait until `helper`, dismissed, has let go of its name, or `within` is over.
+    pub(crate) fn await_release(&self, helper: AgentId, within: &Scope) {
+        let Ok(mut guard) = self.run().lock() else {
+            return;
+        };
+        let bears = |entry: &NameEntry| entry.id == helper && !entry.gone;
+        while within.poll().is_ok() && guard.names.values().any(bears) {
+            let Ok(woken) = guard.wait(Some(Duration::from_millis(100))) else {
+                return;
+            };
+            guard = woken;
+        }
     }
 }
 

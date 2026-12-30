@@ -3,8 +3,8 @@
 
 use crate::agent::build::PreparedAgent;
 use crate::agent::engine::failure;
+use crate::agent::fleet::ChildThread;
 use crate::agent::fleet::Fleet;
-use crate::agent::nursery::ChildThread;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
@@ -838,9 +838,8 @@ fn bind_fixture(
         &commit,
         (memory == Memory::Mnemon).then_some(context),
     );
-    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
+    let pending = prepared.into_owner(fleet.clone(), mailbox, log);
     let (mut owner, engine) = pending.unlaunched();
-    drop(thread);
     fleet.log.certify(commit.number())?;
     attach(&owner);
     engine.install(owner.address(), 0);
@@ -1078,12 +1077,13 @@ pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
     assert!(offered.front().is_none());
 }
 
-/// Launch a child and put its joined thread in the parent's nursery.
-pub(crate) fn launch_child(
-    parent: &mut Agent,
-    child: Agent,
-    first: Option<String>,
-) -> AgentAddress {
+/// Join the one thread of `id` at the fleet: its failures.
+pub(crate) fn join_one(fleet: &Fleet, id: AgentId) -> Vec<String> {
+    fleet.join(|who| who.id == id)
+}
+
+/// Launch a child and give its joined thread to the fleet.
+pub(crate) fn launch_child(parent: &Agent, child: Agent, first: Option<String>) -> AgentAddress {
     assert!(
         child
             .address()
@@ -1096,7 +1096,7 @@ pub(crate) fn launch_child(
         address.say(&text).expect("test input posts");
     }
     let thread = super::spawn::attend_test(child).expect("test child launches");
-    parent.body.nursery.adopt(address.clone(), thread);
+    parent.fleet.launch.adopt(Arc::clone(address.who()), thread);
     address
 }
 

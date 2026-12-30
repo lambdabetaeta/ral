@@ -312,7 +312,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     let reply = ral_call("reply", "exarch-agents `reply ()");
     let reply = Script::new().then(Reply::tool_calls(vec![reply]));
     set_provider(&mut child, scripted("test-model", reply));
-    testkit::launch_child(&mut parent, child, None);
+    testkit::launch_child(&parent, child, None);
     let host = testkit::host(parent);
     let (mut app, _served) = app_for_host(&host);
     let rested = || {

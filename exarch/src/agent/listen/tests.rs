@@ -85,7 +85,7 @@ fn chat_with(script: Script, token: McpToken) -> (Agent, Peer, AgentAddress) {
         ),
     );
     requests(&mut peer, 3);
-    let ear = root.body.nursery.named("chat").expect(&told).clone();
+    let ear = root.fleet.log.named("chat").expect(&told);
     (root, peer, ear)
 }
 

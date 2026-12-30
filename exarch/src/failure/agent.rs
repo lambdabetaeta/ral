@@ -26,6 +26,8 @@ pub(crate) enum AgentFailure {
     NameTaken(String),
     #[error("{}", no_role(name, offered))]
     UnknownProviderRole { name: String, offered: Vec<String> },
+    #[error("your model cannot be opened again: {0}")]
+    NoModel(String),
     #[error(
         "agent '{}' is not a descendant of yours; exarch-agents `stop may only reach a descendant of yours",
         .0.escape_debug()
@@ -266,6 +268,7 @@ impl AgentFailure {
             | Self::Listens(_)
             | Self::NotStarted(_)
             | Self::Unproposed(_)
+            | Self::NoModel(_)
             | Self::ReplyAbsent(_) => Vec::new(),
         }
     }

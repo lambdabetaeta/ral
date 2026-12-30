@@ -260,7 +260,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     let run = OwnDir::for_test("lost-helper").unwrap();
     let lock = RunLock::try_acquire(&run).unwrap();
     let config = || launch_config(&run);
-    let mut root = Agent::born_for_test(
+    let root = Agent::born_for_test(
         config(),
         "system".into(),
         identity("lost-helper"),
@@ -279,8 +279,8 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
                 .then(Reply::text("replied")),
         ),
     );
-    // Launched into the root's nursery, so that the root takes its report.
-    let _ = testkit::launch_child(&mut root, child, None);
+    // Launched as the root's, so that the root takes its report.
+    let _ = testkit::launch_child(&root, child, None);
     let host = testkit::host(root);
     let _ = until_settled(&host, begun(&host));
     assert_eq!(host.end(), [] as [std::string::String; 0]);

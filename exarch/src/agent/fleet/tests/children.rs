@@ -1,4 +1,5 @@
-use super::*;
+use crate::agent::Agent;
+use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{owes, take_task, trunk};
 use crate::record::{Cause, Forensic, Status};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,43 +25,23 @@ fn joined_waits_on_drop_even_during_unwind() {
 }
 
 #[test]
-fn the_root_cut_cancels_both_helpers_before_the_first_join() {
+fn helper_of_finds_the_newest_of_a_name_ended_or_not_and_none_from_before_a_clear() {
     let parent = trunk(false);
-    let first = parent.fresh_child_named("first").unwrap();
-    let second = parent.fresh_child_named("second").unwrap();
-    let first_address = first.address().clone();
-    let second_address = second.address().clone();
-    let sibling = second_address.clone();
-    let mut nursery = Nursery::default();
-    let run = |owner: crate::agent::Agent, other: crate::bus::AgentAddress| {
-        ChildThread::new(std::thread::spawn(move || {
-            assert!(owner.address().home().is_cancelled());
-            assert!(other.home().is_cancelled());
-            vec![owner.address().name().into()]
-        }))
+    let found = |parent: &Agent| {
+        let log = &parent.fleet.log;
+        log.helper(parent.id(), "helper", |_, live| live).unwrap()
     };
-    parent.fleet.log.exit_root(parent.id(), Cause::Cancelled);
-    nursery.adopt(first_address.clone(), run(first, sibling));
-    nursery.adopt(second_address, run(second, first_address));
-    assert_eq!(nursery.join_all(), ["first", "second"]);
-    assert_eq!(nursery.join_all(), [] as [std::string::String; 0]);
-}
-
-#[test]
-fn newest_name_shadows_retained_old_members() {
-    let parent = trunk(false);
     let old = parent.fresh_child_named("helper").unwrap();
-    let old_address = old.address().clone();
     old.mailbox.close(Cause::Ended, None).unwrap();
     drop(old);
     let new = parent.fresh_child_named("helper").unwrap();
-    let mut nursery = Nursery::default();
-    nursery.retain(old_address.clone());
-    nursery.retain(new.address().clone());
-    assert!(nursery.children().any(|a| a.id() == old_address.id()));
-    assert_eq!(nursery.named("helper").unwrap().id(), new.id());
-    assert_eq!(nursery.unjoined_names(), [] as [std::string::String; 0]);
-    assert!(nursery.named("missing").is_none());
+    assert_eq!(found(&parent), Some((new.id(), true)));
+    new.mailbox.close(Cause::Ended, None).unwrap();
+    assert_eq!(found(&parent), Some((new.id(), false)));
+    // A rebind begins an epoch as a clear does.
+    let mut parent = parent;
+    (parent.mailbox.rebound(String::new(), &mut parent.body.log)).unwrap();
+    assert_eq!(found(&parent), None);
 }
 
 /// A follow-up sent while a payment syncs waits for nothing: it lands on the

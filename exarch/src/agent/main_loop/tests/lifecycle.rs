@@ -1,8 +1,7 @@
 //! Runtime owners, their children, and the decision that precedes teardown.
 
 use super::*;
-use crate::agent::arrival::join;
-use crate::agent::nursery::ChildThread;
+use crate::agent::fleet::ChildThread;
 use crate::bus::{PostDetail, run_commits};
 use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
@@ -55,7 +54,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[1]", "$[2]"]));
     let since = here(&parent.fleet.log);
-    let handle = launch_child(&mut parent, helper, None);
+    let handle = launch_child(&parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
@@ -63,7 +62,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     assert_eq!(next_child(&mut parent), replied(2));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
     handle.as_owner().close(Cause::Ended, None).unwrap();
-    assert_eq!(parent.body.nursery.join(handle.id()), [] as [String; 0]);
+    assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
     let commits = run_commits(&parent.fleet.log, Some(since));
     let marks = commits.iter().filter_map(|commit| {
         let mut rows = commit.values().into_iter();
@@ -83,11 +82,11 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[42]"]));
-    let handle = launch_child(&mut parent, helper, None);
+    let handle = launch_child(&parent, helper, None);
     let reply = Status::Replied(FOValue::Int { value: 42 });
     assert_eq!(next_child(&mut parent), (handle.id(), reply));
     poll_until(|| !handle.is_live());
-    assert_eq!(parent.body.nursery.join(handle.id()), [] as [String; 0]);
+    assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
     assert_eq!(parent.address().queued_posts(), []);
     let closed = parent.fleet.log.closed_at(handle.id());
     let closed = closed.expect("idle expiry closed the helper");
@@ -98,15 +97,15 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
 
 #[test]
 fn a_root_cuts_and_joins_helper_engines_before_ending_its_own() {
-    let mut parent = trunk(false);
+    let parent = trunk(false);
     let mut child = parent.fresh_child_named("helper").unwrap();
     let helper = child.address().clone();
     let parent_engine = Arc::clone(parent.engine().identity());
     let observed = Arc::new(AtomicBool::new(false));
     let ended = observed.clone();
     let engine = parent_engine.clone();
-    parent.body.nursery.adopt(
-        helper.clone(),
+    parent.fleet.launch.adopt(
+        Arc::clone(helper.who()),
         ChildThread::new(std::thread::spawn(move || {
             poll_until(|| child.address().home().is_cancelled());
             let failures = child.end(Cause::Ended);
@@ -126,7 +125,7 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     let worker = HeldWorker::new("test-uncertified-helper-worker");
     let _release = worker.release_on_drop();
     let builtins = worker.builtins();
-    let mut parent = Agent::for_test_with(TestLaunch {
+    let parent = Agent::for_test_with(TestLaunch {
         definition: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
@@ -143,8 +142,8 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     let entries = workers(&child);
     close(&child);
     let prefix = parent.run_dir().read(RECORD).unwrap();
-    let handle = launch_child(&mut parent, child, None);
-    let failures = parent.body.nursery.join(handle.id());
+    let handle = launch_child(&parent, child, None);
+    let failures = join_one(&parent.fleet, handle.id());
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));
     assert_eq!(parent.run_dir().read(RECORD).unwrap(), prefix);
@@ -167,16 +166,14 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     let handle = helper.address().clone();
     close(&helper);
     let line = parent.fleet.log.closed_at(handle.id()).unwrap();
-    parent.body.nursery.adopt(
-        handle.clone(),
+    parent.fleet.launch.adopt(
+        Arc::clone(handle.who()),
         ChildThread::new(std::thread::spawn(move || {
             drop(helper);
             Vec::new()
         })),
     );
-    join(&mut parent.body, handle.id());
-    assert_eq!(parent.body.nursery.unjoined_names(), [] as [String; 0]);
-    assert!(parent.body.nursery.named("helper").is_some());
+    assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
     let projected = crate::bus::commits(parent.emitter())
         .into_iter()
         .rfind(|commit| commit.number() <= line)

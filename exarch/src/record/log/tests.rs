@@ -965,7 +965,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
         (Sender::Surface, false, false),
         (Sender::Seed(SeedKind::Continue), false, false),
     ];
-    let idle = || ControlState::open(born().selected);
+    let idle = || ControlState::open(born().selected, "born");
     for (sender, interrupts, imports) in posts {
         let mut state = idle();
         let post = Post {
@@ -1034,7 +1034,7 @@ fn what_an_asking_and_its_answer_leave_shared() {
     let step = |state: &mut ControlState, line, row| state.step_local(line, None, &row).unwrap();
     let shared = |state: &ControlState| state.shared().count();
     let asked = || {
-        let mut state = ControlState::open(born().selected);
+        let mut state = ControlState::open(born().selected, "born");
         step(&mut state, 1, told(None));
         assert_eq!(shared(&state), 1);
         step(&mut state, 2, ask.clone());

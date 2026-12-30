@@ -24,10 +24,12 @@ pub(crate) struct ControlState {
     /// The places in it of folders asked back, by the asking.
     asked_back: BTreeMap<PostId, usize>,
     model: Model,
+    /// The one it was born with.
+    pub(super) name: Arc<str>,
 }
 
 impl ControlState {
-    pub(super) fn open(selected: ModelSelection) -> Self {
+    pub(super) fn open(selected: ModelSelection, name: &str) -> Self {
         Self {
             mail: Mail::new(),
             schedules: Schedules::new(),
@@ -37,6 +39,7 @@ impl ControlState {
             brief: None,
             asked_back: BTreeMap::new(),
             model: Model::new(selected),
+            name: name.into(),
         }
     }
 

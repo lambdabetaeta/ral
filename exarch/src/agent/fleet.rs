@@ -1,11 +1,10 @@
-//! Launch services, and the human's nursery.
+//! Launch services, and the agents' threads.
 
 use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 use crate::agent::index::{BuiltinIndex, Grants};
-use crate::agent::nursery::{ChildThread, Nursery};
-use crate::bus::{AgentAddress, AgentIdentity, ReportsTo, Run};
+use crate::bus::{AgentIdentity, ReportsTo, Run, WORKER_PANIC_PREFIX, panic_msg};
 use crate::record::AgentId;
 use ral_core::own::OwnDir;
 use ral_core::process::{Scope, SessionScope};
@@ -14,8 +13,9 @@ use ral_core::sync::LockExt;
 #[cfg(test)]
 use std::sync::OnceLock;
 use std::{
-    mem,
+    collections::BTreeMap,
     sync::{Arc, Mutex},
+    thread::JoinHandle,
     time::Duration,
 };
 
@@ -30,6 +30,8 @@ pub(crate) struct Launch {
     pub(crate) not_given: Vec<String>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
+    /// Every agent's thread until it is joined. Never locked together with the run.
+    pub(super) threads: Mutex<BTreeMap<AgentId, (Arc<AgentIdentity>, ChildThread)>>,
     #[cfg(test)]
     pub(crate) _scratch: Option<ral_core::own::TestDir>,
 }
@@ -54,6 +56,10 @@ impl Recipe {
 impl Launch {
     pub(crate) fn run_dir(&self) -> &OwnDir {
         &self.policy.run_dir
+    }
+
+    pub(crate) fn adopt(&self, who: Arc<AgentIdentity>, thread: ChildThread) {
+        drop((self.threads.lock_ignore_poison()).insert(who.id, (who, thread)));
     }
 
     pub(crate) fn recipe(&self) -> Recipe {
@@ -136,7 +142,6 @@ impl PreparedFleet {
         Arc::new(Fleet {
             launch: self.launch,
             log,
-            human: Mutex::default(),
             #[cfg(test)]
             panic_on_run: Mutex::default(),
             #[cfg(test)]
@@ -148,7 +153,6 @@ impl PreparedFleet {
 pub(crate) struct Fleet {
     pub(crate) launch: Launch,
     pub(crate) log: Arc<Run>,
-    pub(crate) human: Mutex<Nursery>,
     #[cfg(test)]
     pub(super) panic_on_run: Mutex<Vec<AgentId>>,
     #[cfg(test)]
@@ -176,6 +180,7 @@ impl Fleet {
                 engine: FreshSession::new(ral_core::path::EnginePath::Host(cwd.into_inner())),
             }),
             index: BuiltinIndex::resolve(Vec::new()),
+            threads: Mutex::default(),
             _scratch: Some(scratch),
         });
         let root_id = super::build::FIRST_ID;
@@ -208,18 +213,52 @@ impl Fleet {
         fleet
     }
 
-    pub(crate) fn adopt(&self, address: AgentAddress, thread: ChildThread) {
-        self.human.lock_ignore_poison().adopt(address, thread);
+    /// Join the threads of whom this is true: their failures.
+    pub(crate) fn join(&self, of: impl Fn(&AgentIdentity) -> bool) -> Vec<String> {
+        let taken: Vec<_> = (self.launch.threads.lock_ignore_poison())
+            .extract_if(.., |_, (who, _)| of(who))
+            .collect();
+        (taken.into_iter())
+            .flat_map(|(_, (_, thread))| thread.join())
+            .collect()
+    }
+
+    /// Whose threads are still to be joined, of those that `parent` started, or of the roots.
+    pub(crate) fn unjoined(&self, parent: Option<AgentId>) -> Vec<Arc<AgentIdentity>> {
+        (self.launch.threads.lock_ignore_poison().values())
+            .filter(|(who, _)| who.parent_id() == parent)
+            .map(|(who, _)| Arc::clone(who))
+            .collect()
     }
 
     pub(crate) fn join_children(&self) -> Vec<String> {
         let mut failures = Vec::new();
-        loop {
-            let mut children = mem::take(&mut *self.human.lock_ignore_poison());
-            if children.children().next().is_none() {
-                return failures;
-            }
-            failures.extend(children.join_all());
+        while !self.unjoined(None).is_empty() {
+            failures.extend(self.join(|who| who.parent().is_none()));
+        }
+        failures
+    }
+}
+
+/// A thread yielding its teardown failures.
+#[must_use]
+pub(crate) struct ChildThread(Option<JoinHandle<Vec<String>>>);
+impl ChildThread {
+    pub(crate) fn new(thread: JoinHandle<Vec<String>>) -> Self {
+        Self(Some(thread))
+    }
+
+    pub(crate) fn join(mut self) -> Vec<String> {
+        let thread = self.0.take().expect("a thread is joined once");
+        thread
+            .join()
+            .unwrap_or_else(|payload| vec![format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload))])
+    }
+}
+impl Drop for ChildThread {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
         }
     }
 }

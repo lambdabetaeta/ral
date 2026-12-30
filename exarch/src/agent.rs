@@ -19,7 +19,6 @@ mod listen;
 mod living_grant;
 mod main_loop;
 pub mod nudge;
-pub(crate) mod nursery;
 pub mod outcome;
 pub(crate) mod recover;
 pub mod resources;
@@ -48,7 +47,6 @@ pub use folder_host::{FolderHost, RebindOutcome};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::fleet::Fleet;
-use crate::agent::nursery::Nursery;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
 use crate::provider::Provider;
 use crate::record::AgentId;
@@ -117,7 +115,6 @@ pub struct Agent {
 pub(crate) struct Body {
     pub(crate) log: AgentLog,
     pub(crate) client: Arc<Provider>,
-    pub(crate) nursery: Nursery,
     pub(crate) failures: Vec<String>,
     pub(crate) schedules: ScheduleRegistry,
     pub(crate) gauges: gauge::Gauges,

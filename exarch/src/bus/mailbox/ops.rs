@@ -4,7 +4,7 @@ use super::super::emitter::rows_of;
 use super::super::live_agent::InHand;
 use super::super::run::Guard;
 use super::super::{ScheduleId, surface_notice};
-use super::{AgentAddress, AgentMailbox, PostDetail};
+use super::{Actor, AgentAddress, AgentMailbox, PostDetail};
 use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
@@ -282,7 +282,9 @@ impl AgentMailbox {
         drop(guard);
         self.run().certify(commit.number())
     }
+}
 
+impl Actor {
     /// Stop `target`'s current exchange, recording `row` as this agent's in the
     /// same critical section; `row` must not call back into the bus.
     pub(crate) fn stop_descendant(
@@ -291,6 +293,7 @@ impl AgentMailbox {
         row: impl FnOnce(StopAttempt) -> SideRow,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
+        let _ = self.stands(&guard)?;
         let attempt = match guard.living(target.id())? {
             Some(_) if guard.stoppable(target.id(), false) => StopAttempt::Stopped,
             Some(_) => StopAttempt::AtRest,
@@ -304,7 +307,9 @@ impl AgentMailbox {
         drop(guard);
         Ok(attempt)
     }
+}
 
+impl AgentMailbox {
     /// Certify that the agent's shell is now `engine`.
     pub(crate) fn engine_made(&self, engine: RemoteEngine) -> Result<(), Unavailable> {
         let made = self.control(LocalControl::EngineMade(engine), Vec::new())?;

@@ -362,7 +362,8 @@ fn refusals() -> String {
             },
             F::QueuedUnsynced { .. } => F::ListenGrant("`allow` is silent about env".into()),
             F::ListenGrant(_) => F::Unproposed("it says that already".into()),
-            F::Unproposed(_) => return None,
+            F::Unproposed(_) => F::NoModel("unknown account".into()),
+            F::NoModel(_) => return None,
         })
     };
     successors(Some(F::NoFuel), after)

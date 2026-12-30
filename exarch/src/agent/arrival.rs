@@ -1,10 +1,10 @@
 //! Admitting an offered input before committing what it becomes.
 
-use crate::agent::{Body, EngineState};
+use crate::agent::EngineState;
 use crate::bus::PostDetail;
 use crate::record::{
-    AgentId, Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage,
-    ViewEvent, Voice, joined,
+    Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage, ViewEvent,
+    Voice, joined,
 };
 use crate::shell_eval::surface::completion_display;
 use ral_core::carrier::WaitError;
@@ -22,10 +22,6 @@ impl Prompt {
             voice: Voice::Human,
         }
     }
-}
-
-pub(super) fn join(body: &mut Body, id: AgentId) {
-    body.failures.extend(body.nursery.join(id));
 }
 
 fn vet(state: &EngineState, extra: Option<&PostDetail>) -> bool {
