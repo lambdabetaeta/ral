@@ -15,6 +15,8 @@ export async function openAccounts() {
   try {
     renderAccounts(await listAccounts());
     focusLogins();
+    // Second, since a locked vault waits for the person and must hold up no sign-in.
+    renderAccounts(await listAccounts(true));
   } catch (err) {
     showError("accounts-error", String(err));
   }
@@ -45,9 +47,10 @@ function renderAccounts({ accounts, vault, protocols, unread }) {
   const listed = accounts.filter((account) =>
     !product.logins.some((service) => service.id === account.login));
   const list = $("accounts-list");
-  const typed = new Map(Array.from(list.querySelectorAll("input"), (input) => [input.name, input.value]));
+  // The inputs move into the new rows, and a moved element loses the keyboard.
+  const focused = /** @type {HTMLElement | null} */ (document.activeElement);
   list.replaceChildren(...listed.map(accountRow));
-  for (const input of list.querySelectorAll("input")) input.value = typed.get(input.name) ?? "";
+  if (list.contains(focused)) focused?.focus();
 
   const select = /** @type {HTMLSelectElement} */ ($("add-protocol"));
   const chosen = select.value;
@@ -138,11 +141,14 @@ function keyForm(account, i) {
     ? "Fallback key for " + account.label
     : "Key for " + account.label;
 
-  const input = document.createElement("input");
+  // What is typed for one address is never another's.
+  const name = account.id + " " + account.endpoint;
+  // One input for each, so that a save clears the one on show.
+  const input = Array.from($("accounts-list").querySelectorAll("input")).find((kept) => kept.name === name)
+    ?? document.createElement("input");
   input.type = "password";
   input.id = inputId;
-  // What is typed for one address is never another's.
-  input.name = account.id + " " + account.endpoint;
+  input.name = name;
   input.className = "text-input";
   input.autocomplete = "off";
   input.spellcheck = false;
@@ -164,7 +170,7 @@ function keyForm(account, i) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;
-    // The list is drawn anew, and keeps what is typed in it.
+    // The list is drawn anew around its inputs, which keep what is typed.
     await accountCommand(async () => {
       const list = await saveKey(account.id, account.endpoint, input.value);
       input.value = "";

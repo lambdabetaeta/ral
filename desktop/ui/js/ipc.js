@@ -123,9 +123,9 @@ export function ralTokens(src) {
   return invoke("highlight_ral", { src });
 }
 
-/** @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */
-export function listAccounts() {
-  return invoke("list_accounts");
+/** @param {boolean} [anew] @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */
+export function listAccounts(anew = false) {
+  return invoke("list_accounts", { anew });
 }
 
 /** @param {string} account @param {string} endpoint @param {string} key @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */

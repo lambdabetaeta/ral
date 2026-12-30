@@ -5,7 +5,7 @@ use crate::assistant::accounts;
 use crate::assistant::attend::Request;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
-use exarch::account_store::{AccountStore, Writing};
+use exarch::account_store::{AccountStore, StoreErrors, Writing};
 use exarch::provider::identity::Login;
 use exarch::provider::{self, ProviderStores, oauth};
 use ral_core::sync::LockExt;
@@ -13,17 +13,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter as _, Manager, State};
 
-/// Reads the stores anew, so that one which does not answer is told and not taken for empty.
+/// Tells what is known; `anew` reads the stores first, and tells of one which does not answer.
 #[tauri::command]
 pub(crate) async fn list_accounts(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     desktop: State<'_, &'static DesktopApp>,
+    anew: bool,
 ) -> Result<AccountList, String> {
     let stores = accounts_state.resolved()?.clone();
     let (account_store, desktop) = (app.state::<AccountStore>().inner().clone(), *desktop);
     let listed = tauri::async_runtime::spawn_blocking(move || {
-        let unread = account_store.refresh(&stores.store);
+        let unread = if anew {
+            account_store.refresh(&stores.store)
+        } else {
+            StoreErrors::new()
+        };
         accounts::list(&stores.store, desktop, unread)
     });
     listed.await.map_err(|why| why.to_string())
