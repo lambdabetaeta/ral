@@ -102,16 +102,9 @@ fn ral_core_names_no_async_runtime() {
     );
 }
 
-/// Each of these panics its caller where the system refuses a thread, and is to
-/// be mended and struck from the list.
-const STILL_PANIC: [&str; 6] = [
-    "exarch/src/agent/listen.rs",
-    "exarch/src/tui/app.rs",
-    "exarch/src/tui/commands.rs",
-    "exarch/src/tui/login.rs",
-    "exarch/src/tui/providers.rs",
-    "exarch/src/tui/runs.rs",
-];
+/// This one panics its caller where the system refuses a thread, and is to be
+/// mended and struck from the list.
+const STILL_PANIC: [&str; 1] = ["exarch/src/agent/listen.rs"];
 
 /// A spawn that cannot be refused panics where the system has no thread to give.
 #[test]

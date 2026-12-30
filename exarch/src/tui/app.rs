@@ -827,17 +827,39 @@ impl App {
         if std::mem::replace(&mut self.prompt_state.preparing, true) {
             return;
         }
-        let jobs = self.jobs.clone();
-        std::thread::spawn(move || {
-            let prepared = prepare();
-            let _ = jobs.send(Box::new(move |app, _| {
-                app.prompt_state.preparing = false;
-                match prepared {
-                    Ok(picture) => app.prompt_state.pictures.push(picture),
-                    Err(why) => app.push_error(app.tabs.focused(), &why),
-                }
-            }));
+        self.work(prepare, |app, _, prepared| {
+            app.prompt_state.preparing = false;
+            match prepared.flatten() {
+                Ok(picture) => app.prompt_state.pictures.push(picture),
+                Err(why) => app.push_error(app.tabs.focused(), &why),
+            }
         });
+    }
+
+    /// Do `does` on a thread, and then `then` here with what came of it, or with why there is
+    /// no thread.
+    pub(super) fn work<T: Send + 'static, D, F>(&self, does: D, then: F)
+    where
+        D: FnOnce() -> T + Send + 'static,
+        F: FnOnce(&mut Self, &CommandCtx<'_>, Result<T, String>) + Send + 'static,
+    {
+        // Handed over once the thread is there, for a refused spawn drops what it was given.
+        let (hand, handed) = mpsc::channel::<(D, F)>();
+        let jobs = self.jobs.clone();
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let Ok((does, then)) = handed.recv() else {
+                return;
+            };
+            let done = does();
+            drop(jobs.send(Box::new(move |app, ctx| then(app, ctx, Ok(done)))));
+        });
+        match spawned {
+            Ok(_) => drop(hand.send((does, then))),
+            Err(why) => {
+                let why = format!("this computer gives no thread for it: {why}");
+                drop((self.jobs).send(Box::new(move |app, ctx| then(app, ctx, Err(why)))));
+            }
+        }
     }
 
     /// Matrix navigation is modal: while it owns the keyboard every key but

@@ -10,7 +10,7 @@ use super::login::LoginOverlay;
 use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
-use crate::account_store::{AccountStore, Writing};
+use crate::account_store::{AccountStore, StoreErrors, Writing};
 use crate::provider::ProviderSource;
 use crate::provider::accounts::{AccountRow, CredentialSource, entries};
 use crate::provider::identity;
@@ -23,7 +23,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
-use std::thread;
 
 const BODY_W: u16 = 94;
 const HEADS: [&str; 3] = ["SERVICE", "ENDPOINT / KIND", "KEY"];
@@ -611,20 +610,24 @@ pub(super) fn input(
     let (id, label) = (id.to_owned(), o.label(id));
     let (account_store, store) = (o.account_store.clone(), Arc::clone(&stores.store));
     let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+    let now = o.entries.clone();
     o.changing = true;
     o.status = Some(Ok(format!("waiting for {}…", o.vault)));
     // Not the UI thread's to wait for: a vault may hang.
-    thread::spawn(move || {
+    let apply = move || {
         let tell = |gone: Option<&str>| {
             let gone = gone.map(str::to_owned);
             drop(jobs.send(Box::new(move |app, _| app.window.accounts(gone))));
         };
         let (result, unread) = account_store.change(&store, |stores| change.apply(stores, tell));
         let fresh = entries(&store.lock_ignore_poison());
-        drop(jobs.send(Box::new(move |app, _| {
-            app.report_store_errors(unread);
-            settle(app, opened, (done, &label, &id), result, fresh);
-        })));
+        (result, unread, fresh)
+    };
+    app.work(apply, move |app, _, applied| {
+        let (result, unread, fresh) =
+            applied.unwrap_or_else(|why| (Err(why), StoreErrors::default(), now));
+        app.report_store_errors(unread);
+        settle(app, opened, (done, &label, &id), result, fresh);
     });
     true
 }

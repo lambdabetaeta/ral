@@ -261,25 +261,26 @@ fn change_accounts(
     // A yes in this window may have added a provider.
     (ctx.reread)();
     let account_store = ctx.account_store.clone();
-    let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+    let opened = app.overlay_gen;
     // The exarchate's own reading waits for none of this window's.
     app.window.accounts(None);
-    std::thread::spawn(move || {
-        let unread = account_store.refresh(&stores.store);
-        let _ = jobs.send(Box::new(move |app, ctx| {
-            app.report_store_errors(unread);
-            if let Ok(provider_source) = ctx.provider_source
-                && app.overlay_gen == opened
-            {
-                // It would take the keys of a prompt that is being typed.
-                if app.prompt_state.is_idle() {
-                    open(app, provider_source, ctx.account_store);
-                } else {
-                    let ready = "the accounts are read: give the command again to change them";
-                    app.push_note(app.tabs.focused(), ready);
-                }
+    let read = move || account_store.refresh(&stores.store);
+    app.work(read, move |app, ctx, unread| {
+        match unread {
+            Ok(unread) => app.report_store_errors(unread),
+            Err(why) => return app.push_error(app.tabs.focused(), &why),
+        }
+        if let Ok(provider_source) = ctx.provider_source
+            && app.overlay_gen == opened
+        {
+            // It would take the keys of a prompt that is being typed.
+            if app.prompt_state.is_idle() {
+                open(app, provider_source, ctx.account_store);
+            } else {
+                let ready = "the accounts are read: give the command again to change them";
+                app.push_note(app.tabs.focused(), ready);
             }
-        }));
+        }
     });
 }
 
@@ -461,7 +462,7 @@ pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: Qu
         .expect("it opened a window without an exarchate");
     let (stores, jobs) = (launcher.stores.clone(), app.jobs.clone());
     let account_store = ctx.account_store.clone();
-    std::thread::spawn(move || {
+    let read = move || {
         let reread = |store: &_| {
             let unread = account_store.refresh(store);
             let _ = jobs.send(Box::new(move |app, _| app.report_store_errors(unread)));
@@ -469,6 +470,11 @@ pub(super) fn ask(app: &mut App, ctx: &CommandCtx<'_>, number: u64, question: Qu
         answer(&stores, question, reread, |answer| {
             let _ = jobs.send(Box::new(move |app, _| app.answered(number, answer)));
         });
+    };
+    app.work(read, |app, _, read| {
+        if let Err(why) = read {
+            app.push_error(app.tabs.focused(), &why);
+        }
     });
 }
 

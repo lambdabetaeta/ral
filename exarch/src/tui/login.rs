@@ -2,10 +2,10 @@
 //!
 //! [`LoginOverlay`] is display and input only; the flow runs on a background
 //! thread over [`oauth::login_flow`], reporting staged [`LoginPhase`]s as
-//! [`Job`]s for the UI loop to apply — the same component/orchestration split
+//! [`Job`](super::app::Job)s for the UI loop to apply — the same component/orchestration split
 //! `model_picker.rs` makes.
 
-use super::app::{App, CommandCtx, Input, Job, Overlay, to_terminal};
+use super::app::{App, CommandCtx, Input, Overlay, to_terminal};
 use super::overlay::{self, Anchor, DIM, HOT};
 use super::palette::{Col, RED};
 use super::providers;
@@ -509,52 +509,50 @@ pub(super) fn input(
                     let jobs = app.jobs.clone();
                     let store = Arc::clone(&stores.store);
                     let account_store = ctx.account_store.clone();
-                    std::thread::spawn(move || {
-                        let (phase_jobs, flag) = (jobs.clone(), Arc::clone(&cancel));
-                        let result = oauth::login_flow(
-                            &sign_in,
-                            move |phase| {
-                                let flag = Arc::clone(&flag);
-                                let job: Job = Box::new(move |app, _| {
-                                    if !flag.load(Ordering::Relaxed)
-                                        && let Some(Overlay::Login(l)) = &mut app.overlay
-                                    {
-                                        l.set_phase(phase);
-                                    }
-                                });
-                                let _ = phase_jobs.send(job);
-                            },
-                            &cancel,
-                        );
-                        let result = result.and_then(|(login, replaced)| {
-                            // At once, since this window's own reading may hang.
-                            drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
-                            let unread = account_store.refresh(&store);
-                            Ok((provider::named(&store, &login)?, replaced, unread))
-                        });
-                        let _ = jobs.send(Box::new(move |app, ctx| {
-                            if cancel.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            let Ok(provider_source) = ctx.provider_source else { return };
-                            match result {
-                                Ok(((id, label), replaced, unread)) => {
-                                    let back =
-                                        matches!(app.overlay.take(), Some(Overlay::Login(l)) if l.back);
-                                    app.report_store_errors(unread);
-                                    note_login(app, &id, &label, replaced);
-                                    if back {
-                                        providers::providers(app, provider_source, ctx.account_store);
-                                    }
+                    let flag = Arc::clone(&cancel);
+                    let sign = move || {
+                        let phase_jobs = jobs.clone();
+                        let shown = Arc::clone(&flag);
+                        let step = move |phase| {
+                            let shown = Arc::clone(&shown);
+                            let _ = phase_jobs.send(Box::new(move |app, _| {
+                                if !shown.load(Ordering::Relaxed)
+                                    && let Some(Overlay::Login(l)) = &mut app.overlay
+                                {
+                                    l.set_phase(phase);
                                 }
-                                Err(e) => {
-                                    if let Some(Overlay::Login(l)) = &mut app.overlay {
-                                        l.set_failed(e);
-                                        l.flow = None;
-                                    }
+                            }));
+                        };
+                        let (login, replaced) = oauth::login_flow(&sign_in, step, &flag)?;
+                        // At once, since this window's own reading may hang.
+                        drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
+                        let unread = account_store.refresh(&store);
+                        Ok((provider::named(&store, &login)?, replaced, unread))
+                    };
+                    app.work(sign, move |app, ctx, signed: Result<Result<_, String>, _>| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let Ok(provider_source) = ctx.provider_source else {
+                            return;
+                        };
+                        match signed.flatten() {
+                            Ok(((id, label), replaced, unread)) => {
+                                let back =
+                                    matches!(app.overlay.take(), Some(Overlay::Login(l)) if l.back);
+                                app.report_store_errors(unread);
+                                note_login(app, &id, &label, replaced);
+                                if back {
+                                    providers::providers(app, provider_source, ctx.account_store);
                                 }
                             }
-                        }));
+                            Err(e) => {
+                                if let Some(Overlay::Login(l)) = &mut app.overlay {
+                                    l.set_failed(e);
+                                    l.flow = None;
+                                }
+                            }
+                        }
                     });
                 }
                 // Only the write is ours to judge: over OSC 52 no reply comes, so
@@ -701,7 +699,11 @@ mod tests {
         let code = "界".repeat(40);
         for width in [40, 12] {
             let lines = field("code", &code, DIM, width);
-            assert!(lines.iter().all(|line| text::span_run_width(&line.spans) <= width));
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| text::span_run_width(&line.spans) <= width)
+            );
             assert_eq!(text(&lines).matches('界').count(), 40);
         }
     }

@@ -125,16 +125,15 @@ pub(super) fn say(app: &mut App, what: &str) {
 /// End the exarchate `name`, which may take a while, then list anew and say what came of it.
 pub(super) fn dissolve(app: &mut App, name: String) {
     say(app, "telling it to end…");
-    let jobs = app.jobs.clone();
-    std::thread::spawn(move || {
-        let said = window::dissolve(crate::app::EXARCH, &name)
-            .map_or_else(|why| why, |(wrong, said)| format!("{name}: {wrong}{said}"));
-        let _ = jobs.send(Box::new(move |app, ctx| {
-            if matches!(app.overlay, Some(Overlay::Runs(_))) {
-                resume(app, ctx);
-            }
-            say(app, &said);
-        }));
+    let end = move || {
+        window::dissolve(crate::app::EXARCH, &name)
+            .map(|(wrong, said)| format!("{name}: {wrong}{said}"))
+    };
+    app.work(end, |app, ctx, said| {
+        if matches!(app.overlay, Some(Overlay::Runs(_))) {
+            resume(app, ctx);
+        }
+        say(app, &said.flatten().unwrap_or_else(|why| why));
     });
 }
 
