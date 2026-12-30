@@ -743,10 +743,10 @@ fn stopped(address: AgentAddress, text: &str) -> Script {
     Script::new().then(Reply::stopped(text).meanwhile(stop))
 }
 
-/// The minutes until this agent is asked.
+/// The minutes until this agent is asked, to the nearest.
 fn asks_in_minutes(agent: &Agent) -> Option<u64> {
     let wait = agent.asks_at()?.saturating_duration_since(Instant::now());
-    Some(wait.as_secs() / 60)
+    Some((wait.as_secs() + 30) / 60)
 }
 
 /// By the age of the cache at the prompt, what came before the stop, and the
@@ -755,8 +755,8 @@ fn asks_in_minutes(agent: &Agent) -> Option<u64> {
 fn a_stop_is_followed_by_the_question_before_the_cache_expires() {
     for (age, text, wait) in [
         (26, "", Some(14)),
-        (26, "half an answer", Some(24)),
-        (61, "half an answer", Some(24)),
+        (26, "half an answer", Some(25)),
+        (61, "half an answer", Some(25)),
         (61, "", None),
     ] {
         let mut agent = full(|address| stopped(address, text));
@@ -765,7 +765,7 @@ fn a_stop_is_followed_by_the_question_before_the_cache_expires() {
         assert!(matches!(outcome, Ok(Outcome::Cancelled)));
         assert_eq!(asks_in_minutes(&agent), wait, "{age}, {text:?}");
     }
-    for (text, wait) in [("half an answer", Some(24)), ("", None)] {
+    for (text, wait) in [("half an answer", Some(25)), ("", None)] {
         let mut unheard = full(|address| stopped(address, text));
         unheard.body.log.rewind(1).unwrap();
         let _ = human_exchange(&mut unheard, "the first prompt");
