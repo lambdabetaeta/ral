@@ -28,20 +28,18 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
     let dir = shell.locate_dir::<Reading>(&rp)?;
     let region = shell.dynamic_env.grants.read_region(shell.baseline());
     let mut entries: Vec<DirEntry> = Vec::new();
-    for entry in dir
+    let listing = dir
         .read_dir()
-        .map_err(|e| io_err("list-dir", dir.real().as_path(), &e))?
-    {
+        .map_err(|e| io_err("list-dir", dir.real().as_path(), &e))?;
+    // An admitted directory's entries are judged individually.
+    for entry in listing.filter(|entry| region.admits(entry)) {
         let stat = match entry.stat() {
             Ok(stat) => stat,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(io_err("list-dir", entry.real().as_path(), e).into()),
         };
-        // An admitted directory's entries are judged individually.
-        if region.admits(&entry) {
-            let name = text("list-dir", entry.name().as_os_str().as_ref())?;
-            entries.push(DirEntry::of(name, &stat.stat));
-        }
+        let name = text("list-dir", entry.name().as_os_str().as_ref())?;
+        entries.push(DirEntry::of(name, &stat.stat));
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(Value::list(

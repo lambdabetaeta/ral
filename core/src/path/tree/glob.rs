@@ -285,7 +285,8 @@ fn literal(c: char) -> String {
 /// its `]`.  A first `]` is a member.
 fn class<'a>(body: &'a str, regex: &mut String) -> Result<&'a str, &'static str> {
     let negated = body.strip_prefix(['!', '^']);
-    regex.push_str(if negated.is_some() { "[[^" } else { "[[" });
+    // The `\x00` keeps a first `:` from opening a `[:name:]`.
+    regex.extend(["[[", if negated.is_some() { "^" } else { "" }, r"\x00"]);
     let mut chars = negated.unwrap_or(body).chars();
     loop {
         if let Some((name, after)) = (chars.as_str().strip_prefix("[:"))
@@ -418,6 +419,8 @@ mod tests {
             ("?env", ".env", false),
             ("[.]env", ".env", false),
             ("[[:cntrl:]]env", ".env", false),
+            ("[:ab:]", "b", true),
+            ("[:ab:]", "c", false),
             ("{a,b}.env", ".env", false),
             ("*.env", ".env", false),
             ("{,a}.env", ".env", true),

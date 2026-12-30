@@ -2764,7 +2764,7 @@ A relative path is read against the working directory, which is always absolute.
 
 A lookup that meets too many symbolic links discloses its diagnosis only where the grant admits the operation at the link where resolution stopped; otherwise it reports and records a denial. An admitted loop is an error, probes included, not absence.
 
-`glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names. Names are matched by characters: `?` and `[…]` take one each.
+`glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names. Names are matched by characters: `?` and `[…]` take one each, and `[[:digit:]]` is a class by its POSIX name. An alternative may be empty: `b{,.txt}` is `b` or `b.txt`.
 
 - A name that starts with `.` is matched only where the component writes that dot, as `.env`, `.e*` and `.*` do. A group that opens the component stands for its alternatives, so `{.env,x}` writes one.
 - `*`, `?` and `[…]` never match a leading dot, `[.]env` included, and no wildcard matches `.` or `..`.
