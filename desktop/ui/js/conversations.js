@@ -22,6 +22,8 @@ let rows = null;
 /** Why the list, and why the setting, could not be had; else empty. */
 let unread = "";
 let unkept = "";
+/** The setting as it was last read. */
+let kept = "";
 /** Those told to close, until they are listed as closed. @type {Set<string>} */
 const closing = new Set();
 /** @type {Map<string, Failure>} */
@@ -169,9 +171,10 @@ function item(key, words, unfit, about, state, act, choose) {
 /** @param {ConversationRow} row */
 function here(row) {
   const { run, words, folders, age, open, unfit } = row;
-  const act = closing.has(run) ? ""
-    : actionButton(open ? "Close" : "Remove", `row-act btn-mini ${open ? "close" : "remove"}`, () => open ? close(row) : remove(row));
-  if (act && open && unfit === null) act.title = "Close it. It can be opened again.";
+  const act = actionButton(open ? "Close" : "Remove", `row-act btn-mini ${open ? "close" : "remove"}`, () => open ? close(row) : remove(row));
+  // Still there, so that a second click does not open what it closes.
+  act.disabled = closing.has(run);
+  if (open && unfit === null) act.title = "Close it. It can be opened again.";
   const state = closing.has(run) ? span("row-state", "Closing…")
     : open ? span("row-state open", "open")
     : span("row-state", when(age, Date.now()));
@@ -207,7 +210,7 @@ function draw() {
   for (const [name, { list, rows }] of places) list.replaceChildren(...rows.map((row) => there(name, row)));
   if (focused && key !== undefined) {
     const li = [...nav.querySelectorAll("li")].find((el) => el.dataset.key === key);
-    const again = [...li?.querySelectorAll("button") ?? []].find((b) => b.className === focused.className) ?? li?.querySelector(".row-open");
+    const again = [...li?.querySelectorAll("button") ?? []].find((b) => !b.disabled && b.className === focused.className) ?? li?.querySelector(".row-open");
     /** @type {HTMLElement} */ (again ?? $("conversation-new")).focus();
   }
   $("conversations-note").textContent = unkept || unread || (rows?.length === 0 ? "No conversations yet." : "");
@@ -215,15 +218,15 @@ function draw() {
 
 /** Reads the setting, or sets it. @param {string | null} idle */
 async function keep(idle) {
+  const select = /** @type {HTMLSelectElement} */ ($("keep-open"));
   try {
-    const set = await keepOpen(idle);
-    const select = /** @type {HTMLSelectElement} */ ($("keep-open"));
-    select.replaceChildren(...keepChoices(set).map(([value, label]) => new Option(label, value)));
-    select.value = set;
+    kept = await keepOpen(idle);
+    select.replaceChildren(...keepChoices(kept).map(([value, label]) => new Option(label, value)));
     unkept = "";
   } catch (err) {
     unkept = String(err);
   }
+  select.value = kept;
   draw();
 }
 

@@ -302,7 +302,8 @@ function refreshControls() {
   // A draft starts with what its pickers show, so a later listing cannot change it unseen.
   if (isDraft()) choice = draftChoice() ?? choice;
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
-  field.disabled = !canCompose();
+  // A box that is disabled loses the keyboard, so not for the moment of a start.
+  field.disabled = !canCompose() && assistant.phase !== "starting";
   field.placeholder = busy() ? "Queue a follow-up…" : "What would you like done?";
   const why = whyUnsendable();
   // Untouched when it says the same, so it is not announced again.
@@ -828,9 +829,13 @@ function renderQueue(messages) {
   }
 }
 
+/** Whether the key is the input method's: 229 where it ends the composition. @param {KeyboardEvent} e */
+const composing = (e) => e.isComposing || e.keyCode === 229;
+
 $("stop").addEventListener("click", stop);
 $("send").addEventListener("click", submit);
 document.addEventListener("keydown", (e) => {
+  if (composing(e)) return;
   // Under a dialog, Esc is the dialog's.
   const { open } = /** @type {HTMLDialogElement} */ ($("accounts"));
   if (e.key !== "Escape" || open || !screens.conversation.classList.contains("active")) return;
@@ -852,6 +857,7 @@ $("message").addEventListener("paste", (e) => {
   if (!files.length) addSystemMessage("The clipboard holds no picture that this window can read.");
 });
 $("message").addEventListener("keydown", (e) => {
+  if (composing(e)) return;
   if (e.key === "ArrowUp" && !/** @type {HTMLTextAreaElement} */ ($("message")).value && !pictures.length && !whyUnsendable() && queued.length) {
     e.preventDefault();
     recall();

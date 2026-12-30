@@ -27,6 +27,8 @@ async function accountCommand(call) {
     renderAccounts(await call());
     return true;
   } catch (err) {
+    // Half of it may be done.
+    await listAccounts().then(renderAccounts, () => {});
     showError("accounts-error", String(err));
     return false;
   }
@@ -42,7 +44,10 @@ function renderAccounts({ accounts, vault, protocols, unread }) {
   // Accounts the product can sign in to are the sign-in rows above; every other is listed here.
   const listed = accounts.filter((account) =>
     !product.logins.some((service) => service.id === account.login));
-  $("accounts-list").replaceChildren(...listed.map(accountRow));
+  const list = $("accounts-list");
+  const typed = new Map(Array.from(list.querySelectorAll("input"), (input) => [input.name, input.value]));
+  list.replaceChildren(...listed.map(accountRow));
+  for (const input of list.querySelectorAll("input")) input.value = typed.get(input.name) ?? "";
 
   const select = /** @type {HTMLSelectElement} */ ($("add-protocol"));
   const chosen = select.value;
@@ -118,7 +123,7 @@ function accountNotes(account) {
   return notes;
 }
 
-// Key inputs start empty and are discarded on save, leaving no saved secret in the window.
+// Key inputs start empty and are emptied on save, leaving no saved secret in the window.
 function keyForm(account, i) {
   const form = document.createElement("form");
   form.className = "account-form";
@@ -136,6 +141,7 @@ function keyForm(account, i) {
   const input = document.createElement("input");
   input.type = "password";
   input.id = inputId;
+  input.name = account.id;
   input.className = "text-input";
   input.autocomplete = "off";
   input.spellcheck = false;
@@ -157,9 +163,12 @@ function keyForm(account, i) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;
-    const saved = await accountCommand(() => saveKey(account.id, account.endpoint, input.value));
-    // Save redraws the list; a refusal keeps the typed key available for correction.
-    if (!saved) save.disabled = false;
+    // The list is drawn anew, and keeps what is typed in it.
+    await accountCommand(async () => {
+      const list = await saveKey(account.id, account.endpoint, input.value);
+      input.value = "";
+      return list;
+    });
   });
   return form;
 }

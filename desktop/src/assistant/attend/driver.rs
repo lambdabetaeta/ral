@@ -32,6 +32,8 @@ const WAITING: &str = "Messages are waiting to be sent, so nothing was rewound. 
 const WORKING: &str = "The assistant is still working, so nothing was rewound. \
                        Stop it or let it finish, then rewind.";
 const NO_LINK: &str = "Not sent: there is no link.";
+const CLOSING: &str = "The conversation is closing, so its folders stay as they are. Open it again \
+                       to change them.";
 const NOT_TOLD: &str = "This conversation was not told to end: there is no link. Once there is \
                         one, open it again from the list and end it.";
 const UNREADY: &str = "The assistant is still starting up; try switching models once it is ready.";
@@ -189,10 +191,16 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
 
     fn ask(&mut self, ask: Request) {
         if let Some(end) = self.ending {
-            if let Request::Send(message) = ask {
-                self.return_unsent(vec![message], end.why_unsent());
-            }
-            return;
+            return match ask {
+                Request::Send(message) => self.return_unsent(vec![message], end.why_unsent()),
+                Request::Change(request, _) => self.say(ConversationUpdate::FolderChanged {
+                    request: Some(request),
+                    outcome: FolderOutcome::Refused {
+                        message: CLOSING.into(),
+                    },
+                }),
+                _ => {}
+            };
         }
         match ask {
             Request::End => self.end(End::ByUser),

@@ -19,7 +19,7 @@
     .file-row .row-failure { flex-basis: 100%; margin: 0; }
 
     /* Hue signals severity or an action; inert machine text uses monospace. */
-    .mark-text { margin: 0; line-height: 1.55; }
+    .mark-text { margin: 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
     .role-plain { color: var(--ink); }
     .role-path, .role-code { font-family: var(--mono); color: var(--ink); }
     .role-ok { color: var(--accent); }
@@ -104,7 +104,7 @@
       cursor: pointer;
     }
     .diff-dir { color: var(--ink-faint); }
-    .diff-base { color: var(--ink); font-weight: 600; }
+    .diff-base { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
     .diff-counts {
       display: inline-flex;
       align-items: center;

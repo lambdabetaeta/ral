@@ -995,6 +995,7 @@ fn words_on_their_way_back_come_before_the_end() {
 }
 
 /// Else it would be in the composer, and with the agent too once the conversation is reopened.
+/// A change asked after the end is refused, and not lost without a word.
 #[test]
 fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
     let (first, go) = gated("one");
@@ -1006,6 +1007,7 @@ fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
                 "job_began" => word.take().into_iter().for_each(|x| ask(page, x)),
                 "queue" if update["messages"] == json!(["x"]) => {
                     ask(page, Request::End);
+                    ask(page, take_back(1));
                     let go = go.take();
                     // Once the end has been told: the model answers nothing before.
                     thread::spawn(move || {
@@ -1019,6 +1021,7 @@ fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
     assert_eq!(out.end, End::ByUser);
     assert!(out.log.contains("\"text\":\"x\"") && !out.log.contains("\"withdrawn\""));
     assert_eq!(out.backs(), Vec::<Value>::new());
+    assert!(out.says(r#""request":1,"outcome":{"outcome":"refused""#));
 }
 
 #[test]

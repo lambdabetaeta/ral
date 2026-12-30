@@ -141,3 +141,13 @@ Deno.test("a draft that failed is back with its pictures, and a removed conversa
   await fresh("/p5");
   equal(box(), "");
 });
+
+Deno.test("the Enter that ends a composition sends nothing", () => {
+  newConversation();
+  field().value = "half";
+  const enter = { key: "Enter", preventDefault() {} };
+  const sent = asked.length;
+  field().heard.keydown({ ...enter, isComposing: true });
+  field().heard.keydown({ ...enter, keyCode: 229 });
+  equal([field().value, asked.length], ["half", sent]);
+});
