@@ -12,6 +12,8 @@ use pulldown_cmark::{
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::iter::once;
 use std::sync::LazyLock;
 use std::thread;
@@ -690,18 +692,46 @@ fn is_ral_block(lang: Option<&str>) -> bool {
     lang.is_none_or(|l| matches!(l.to_ascii_lowercase().as_str(), "ral" | "ral-sh"))
 }
 
-/// The typesetter recurses for each byte at worst, which this stack holds in any build.
+/// The typesetter recurses once for each byte at worst.
 const MAX_LATEX: usize = 1000;
-const LATEX_STACK: usize = 16 << 20;
+const LATEX_STACK: usize = 32 << 20;
 
-/// Lay `latex` out on a character grid, rows in reading order: fractions stacked
-/// over a vinculum, roots under one, big operators carrying their limits.
-/// `None` when the typesetter refuses the source, panics on it, or overruns
-/// `budget` — the LaTeX the model wrote is the honest rendering then, and it wraps.
+/// How many formulas are kept set: well past what one answer holds.
+const KEPT_LATEX: usize = 1024;
+
+/// A formula on a character grid: its width, and its rows in reading order.
+type Grid = (usize, Vec<String>);
+
+thread_local! {
+    /// What each source came to, a refusal too: an unfinished answer is drawn anew
+    /// for every frame, and setting a formula takes a thread.
+    static LATEX: RefCell<HashMap<String, Option<Grid>>> = RefCell::default();
+}
+
+/// Lay `latex` out on a character grid: fractions stacked over a vinculum, roots
+/// under one, big operators carrying their limits.  `None` when it cannot be set
+/// or overruns `budget` — the LaTeX the model wrote is the honest rendering
+/// then, and it wraps.
 fn math_rows(latex: &str, budget: usize) -> Option<Vec<String>> {
     if latex.len() > MAX_LATEX {
         return None;
     }
+    let (width, rows) = LATEX.with_borrow_mut(|kept| {
+        if let Some(set) = kept.get(latex) {
+            return set.clone();
+        }
+        if kept.len() >= KEPT_LATEX {
+            kept.clear();
+        }
+        let set = typeset(latex);
+        kept.insert(latex.to_owned(), set.clone());
+        set
+    })?;
+    (1..=budget).contains(&width).then_some(rows)
+}
+
+/// `None` when the typesetter refuses `latex` or panics on it.
+fn typeset(latex: &str) -> Option<Grid> {
     let grid = thread::scope(|scope| {
         (thread::Builder::new().stack_size(LATEX_STACK))
             .spawn_scoped(scope, || MathRenderer::new().render_to_box(latex).ok())
@@ -709,13 +739,9 @@ fn math_rows(latex: &str, budget: usize) -> Option<Vec<String>> {
             .join()
             .ok()?
     })?;
-    (1..=budget).contains(&grid.width).then(|| {
-        grid.to_string()
-            .lines()
-            .map(str::trim_end)
-            .map(String::from)
-            .collect()
-    })
+    let rows = grid.to_string();
+    let rows = rows.lines().map(|row| row.trim_end().to_owned()).collect();
+    Some((grid.width, rows))
 }
 
 fn highlight_block(body: &str, lang: Option<&str>) -> Vec<Line<'static>> {
