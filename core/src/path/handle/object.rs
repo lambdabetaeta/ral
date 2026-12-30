@@ -705,13 +705,12 @@ pub(crate) struct Streamed {
 /// The flush's.
 pub fn sync_file(file: &File) -> io::Result<()> {
     let full = file.sync_all();
-    // A Mac's network share has no full flush, only the plain one.
+    // A Mac's network share has no full flush, only the plain one; `ENOTTY` is also "no such call".
     #[cfg(target_os = "macos")]
-    if full
-        .as_ref()
-        .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported)
-    {
-        return Ok(rustix::fs::fsync(file)?);
+    if full.as_ref().is_err_and(|e| {
+        e.kind() == io::ErrorKind::Unsupported || e.raw_os_error() == Some(libc::ENOTTY)
+    }) {
+        return Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?);
     }
     full
 }
