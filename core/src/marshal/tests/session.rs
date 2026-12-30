@@ -14,6 +14,7 @@ use crate::shell::runtime::{
 use crate::source::SourceOrigin;
 use crate::test_helper::{Tree, fresh_shell, process_cwd, steps, trace};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const SCRATCH: &str = if cfg!(windows) {
@@ -203,9 +204,10 @@ fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
     let layer = child.dynamic_env.grants.layers().last().unwrap();
     assert!(layer.written().deny.net.is_some());
     let read = layer.files.allows(FsOp::Read).filter_map(FsAllow::stated);
+    let cwd = process_cwd();
     assert_eq!(
-        read.map(|at| at.written.as_str()).collect::<Vec<_>>(),
-        [process_cwd().as_path().to_str().unwrap(), SCRATCH]
+        read.map(|at| at.written.as_str()).collect::<BTreeSet<_>>(),
+        BTreeSet::from([cwd.as_path().to_str().unwrap(), SCRATCH])
     );
 }
 

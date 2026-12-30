@@ -15,7 +15,6 @@ use crate::record::{
     fold_transcripts,
 };
 use ral_core::authority::grant::value::{Grant, Item, Side};
-use ral_core::authority::policy::GrantStack;
 use ral_core::own::OwnDir;
 use ral_core::test_helper::{layer, stack};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -386,53 +385,44 @@ fn a_new_grant_can_end_a_listening_and_opens_a_listener_nothing_unnamed() {
         "{:?}",
         results(&ear)
     );
-    root.fleet.renew(offline());
+    let offline = Grant {
+        deny: Side {
+            net: Some(vec![Item::Any]),
+            ..Side::default()
+        },
+        ..Grant::default()
+    };
+    root.fleet.renew(stack([layer(offline)]));
     looked(&peer, "", "c2");
     rested(&ear, 3);
     assert_eq!(cursor(&ear), None);
     assert_eq!(notes(&ear, "its grant withholds the server"), 1);
-}
-
-fn offline() -> GrantStack {
-    let deny = Side {
-        net: Some(vec![Item::Any]),
-        ..Side::default()
-    };
-    stack([layer(Grant {
-        deny,
-        ..Grant::default()
-    })])
+    withheld(&ear);
 }
 
 #[test]
-fn a_listener_that_loses_its_server_by_the_grant_is_told_so() {
-    let told_so = |peer: &Peer, ear: &AgentAddress| {
-        // For a look that was already under way.
-        looked(peer, "", "c1");
-        rested(ear, 1);
-        let read = prompts(ear).join("\n");
-        assert!(
-            read.contains("Your grant withholds the server now")
-                && !read.contains("The server refuses"),
-            "{read}"
-        );
-    };
-    let noted = || Script::new().then(Reply::text("noted"));
-    let (root, peer, ear) = chat(noted());
-    root.fleet.renew(offline());
-    told_so(&peer, &ear);
-
+fn a_listener_that_gets_no_token_is_told_that_its_grant_did_it() {
     let gone = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&gone);
     let token = move |_: &Address| {
-        if flag.load(Ordering::SeqCst) {
-            return Err(McpFailure::Refused("no token".into()));
-        }
-        Ok(Some(TOKEN.into()))
+        let held = !flag.load(Ordering::SeqCst);
+        held.then(|| Some(TOKEN.into()))
+            .ok_or_else(|| McpFailure::Refused("no token".into()))
     };
-    let (_root, peer, ear) = chat_with(noted(), Arc::new(token));
+    let script = Script::new().then(Reply::text("noted"));
+    let (_root, peer, ear) = chat_with(script, Arc::new(token));
     gone.store(true, Ordering::SeqCst);
-    told_so(&peer, &ear);
+    // For a look that was already under way.
+    looked(&peer, "", "c1");
+    rested(&ear, 1);
+    withheld(&ear);
+}
+
+/// `ear` was told that its grant, and not the server, ended its listening.
+fn withheld(ear: &AgentAddress) {
+    let read = prompts(ear).join("\n");
+    let told = read.contains("Your grant withholds the server now");
+    assert!(told && !read.contains("The server refuses"), "{read}");
 }
 
 #[test]

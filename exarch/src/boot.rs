@@ -559,28 +559,29 @@ mod tests {
     /// the machine's, so this process's too. The scratch lies in it, as an XDG folder must.
     #[cfg(target_os = "linux")]
     fn at_place(dir: &std::path::Path, ceiling: crate::policy::Ceiling) -> (Tree, Shell) {
-        let homes = ["/home/.cache/secret", "/home/.cargo/bin/tool"];
-        let scratch = "/home/.cache/run";
-        let moved = ["cache/secret", "cargo/bin/tool"].map(|file| format!("{scratch}/{file}"));
-        let homes = homes.map(String::from);
-        let tree = Tree::lay(dir, homes.into_iter().chain(moved));
+        let files = [
+            "/home/.cache/secret",
+            "/home/.cargo/bin/tool",
+            "/home/.cache/run/cache/secret",
+            "/home/.cache/run/cargo/bin/tool",
+        ];
+        let tree = Tree::lay(dir, files);
         let kinds = XdgKind::VARIANTS.iter().map(|kind| kind.env_var());
         // SAFETY: the only test of its process, before any engine starts.
         kinds
-            .chain(["CARGO_HOME"])
+            .chain(["CARGO_HOME", "CARGO_INSTALL_ROOT"])
             .for_each(|name| unsafe { std::env::remove_var(name) });
         // SAFETY: as above.
         unsafe { std::env::set_var("HOME", tree.at("/home")) };
-        let (mut shell, session) = rooted(&tree.path(scratch), Grant::default());
+        let (mut shell, session) = rooted(&tree.path("/home/.cache/run"), Grant::default());
         let env = [
             ("HOME", tree.at("/home")),
-            ("XDG_CACHE_HOME", tree.at(&format!("{scratch}/cache"))),
-            ("CARGO_HOME", tree.at(&format!("{scratch}/cargo"))),
+            ("XDG_CACHE_HOME", tree.at("/home/.cache/run/cache")),
+            ("CARGO_HOME", tree.at("/home/.cache/run/cargo")),
         ];
         shell.overlay_env(&EnvVars::from_pairs(env).unwrap());
-        let host_config = ceiling.encode();
         let session = FreshSession {
-            host_config,
+            host_config: ceiling.encode(),
             ..session
         };
         let stack = super::boot_at_place(&session, &mut shell).expect("a place boots");

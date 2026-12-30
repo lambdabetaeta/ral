@@ -1483,7 +1483,13 @@ mod tests {
     #[test]
     fn a_resume_has_what_was_typed_then() {
         let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-        let had = crate::policy::Sandbox::for_test("read-only");
+        let mut had = crate::policy::Sandbox::for_test("read-only");
+        had.extend = Some(Box::new(crate::policy::CapabilityFile {
+            path: "typed.ral".into(),
+            before: Vec::new(),
+            uses: vec![],
+            grant: Grant::default(),
+        }));
         let now = super::sandbox(&c.launch, had.cwd.clone(), Some(Ok(had.clone()))).unwrap();
         assert_eq!(now, had);
     }

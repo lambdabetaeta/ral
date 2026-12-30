@@ -12,8 +12,8 @@ use ral_core::shell::load::{LoadError, profile::load_capabilities_from_path};
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use std::path::{Path, PathBuf};
 
-/// What an exarchate's sandbox is made of. The files are kept by value, since an agent may
-/// have changed them when the sandbox is made again.
+/// What was typed of an exarchate's sandbox; the config files say the rest. The files are kept by
+/// value, since an agent may have changed them when the sandbox is made again.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct Sandbox {
     /// The folder that its grants call `cwd`.

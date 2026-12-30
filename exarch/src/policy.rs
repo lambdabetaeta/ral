@@ -34,7 +34,7 @@ use ral_core::path::{CwdPath, XdgKind, utf8};
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
 
-/// The [`GrantStack`] of `sandbox`.
+/// The [`GrantStack`] of `sandbox` and of what the `config` files grant.
 ///
 /// Grants resolve against the session's home, working directory and scratch directory.
 /// A filesystem restriction excludes restrict files and credentials; an exec restriction

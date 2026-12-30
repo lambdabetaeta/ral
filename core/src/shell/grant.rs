@@ -47,17 +47,13 @@ impl Shell {
 mod tests {
     use crate::authority::grant::freeze::PathBase;
     #[cfg(unix)]
-    use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
+    use crate::authority::grant::freeze::WrittenPath;
     #[cfg(unix)]
     use crate::authority::grant::value::{Grant, Side, listed};
     #[cfg(unix)]
     use crate::authority::policy::{FsAllow, FsOp};
     #[cfg(unix)]
-    use crate::environ::EnvVars;
-    #[cfg(unix)]
     use crate::path::Excluded;
-    #[cfg(unix)]
-    use crate::path::XdgKind;
     use crate::path::{CwdPath, fold_dots};
     #[cfg(unix)]
     use crate::shell::{
@@ -266,25 +262,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_profile_reads_the_machine_and_a_restriction_the_shell() {
-        let named: NamedProfile = |_| Ok(files(&[PathBase::Xdg(XdgKind::Cache).path(".")], &[]));
+        let named: NamedProfile = |_| Ok(files(&[PathBase::Home.path(".")], &[]));
         let mut shell = crate::test_helper::core_shell();
-        let machine = GrantResolver::at(EnvVars::new(), shell.grant_resolver().cwd().clone())
-            .resolve_path(&PathBase::Xdg(XdgKind::Cache).path("."))
-            .unwrap()
-            .unwrap();
-        let moved = format!("{}/a-shells-cache", std::env::var("HOME").unwrap());
-        shell.set_env_var("XDG_CACHE_HOME", &moved).unwrap();
+        let machine = std::env::var("HOME").unwrap();
+        let moved = format!("{machine}/a-shells-home");
+        shell.set_env_var("HOME", &moved).unwrap();
         let reads = |grant: SpawnGrant| {
             let layer = grant.resolve(named, &shell.grant_resolver()).unwrap();
             let read = layer.files.allows(FsOp::Read).filter_map(FsAllow::stated);
             read.map(|at| at.written.as_str().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            reads(SpawnGrant::Profile("cache".into())),
-            [machine.as_str()]
-        );
-        let here = named("cache").unwrap();
+        assert_eq!(reads(SpawnGrant::Profile("home".into())), [machine]);
+        let here = named("home").unwrap();
         assert_eq!(reads(SpawnGrant::Restrict(Box::new(here))), [moved]);
     }
 
