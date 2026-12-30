@@ -9,6 +9,7 @@ use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
 use crate::fact::ErrorRecord;
 use crate::source::Span;
+use crate::syntax::parser::OPERATOR_COMPUTES;
 use crate::syntax::quote::quote_label;
 use crate::syntax::{ArithOp, BARE_WORD_IS_TEXT, BinaryOp, Name};
 use crate::text::{code, indefinite, named, ordinal, plural, which};
@@ -222,9 +223,7 @@ impl TypeErrorKind {
                 }
             }
             Self::SpreadIntoApplication { .. } => "this spread has no argv to fill".into(),
-            Self::ExecArgNotText { .. } => {
-                "an external's arguments are words, and this is not one".into()
-            }
+            Self::ExecArgNotText { .. } => "an argument is a word, and this is not one".into(),
             Self::DeadPipeEdge { .. } => "this stage reads here, not from the pipe".into(),
             Self::CaseOnNonVariant { .. }
             | Self::ControlOperatorAsValue { .. }
@@ -413,7 +412,7 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
             Some("`()` is nothing to print; to print the text, write `'()'`")
         }
         (Some(Reason::Interpolation), ValShape::Bytes) => {
-            Some("decode it with `from-string`, or render it with `str`")
+            Some("decode it with `!{bytes-to-string $b}`, or render it with `str`")
         }
         (Some(Reason::RedirectOperand), ValShape::List(_)) => {
             Some("a redirect opens one file: pick its path, as in `< $paths[0]`")
@@ -1097,6 +1096,13 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::TypeTooDeep => Some(
             "reduce the type's nesting; composing functions that repeatedly wrap their input can exceed the supported depth".into(),
         ),
+        TypeErrorKind::CommandNotFunction { .. } | TypeErrorKind::HeadBoundToValue { .. }
+            if matches!(reason, Some(Reason::Head { operator: true, .. })) =>
+        {
+            Some(format!(
+                "{OPERATOR_COMPUTES}: write the whole computation inside it, as in `$[$n + 1]`"
+            ))
+        }
         TypeErrorKind::CommandNotFunction { ty } if *head(ty) == ValShape::String => {
             Some("this is text; to run the program it names, put `^` before it".into())
         }
@@ -2809,6 +2815,7 @@ mod tests {
     fn type_too_deep_guidance_takes_priority_over_shape_reasons() {
         let head = Reason::Head {
             name: Some("d10".into()),
+            operator: false,
         };
         for reason in [head, argument(), Reason::LetRecSelf { name: "f".into() }] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();

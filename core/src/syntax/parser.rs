@@ -53,19 +53,27 @@ pub(crate) enum ParseErrorKind {
         /// The run names a program to run, so the one word offered takes `^`.
         program: bool,
     },
-    /// An entry whose value is followed by more: the would-be command up to
-    /// the next `,` or `]`, and the value it opens with.
-    EntryRuns {
-        entry: Span,
+    /// More stands where one value is due: the whole run, and the value it
+    /// opens with.
+    RunsOn {
+        place: Place,
+        whole: Span,
         head: Span,
-        reading: EntryReading,
+        reading: Reading,
     },
 }
 
-/// What an entry that runs on was most likely meant as, read off its first
+/// Where one value is due.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    Entry,
+    Condition,
+}
+
+/// What a value that runs on was most likely meant as, read off its first
 /// token and the one after its value.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum EntryReading {
+pub(crate) enum Reading {
     /// `if`, `case`, a control operator: no `,` can rescue it.
     Statement(String),
     /// `let`, whose scope is the statements after it, never an entry.
@@ -78,13 +86,15 @@ pub(crate) enum EntryReading {
     Value,
 }
 
-impl EntryReading {
-    fn of(first: &Token<'_>, next: &Token<'_>) -> Self {
+impl Reading {
+    fn of(first: &Token<'_>, rest: &[Lexeme<'_>]) -> Self {
         match first {
             Token::Word(Word::Plain("let")) => Self::Binding,
+            Token::Word(Word::Plain("not")) => Self::Expression,
             Token::Word(Word::Plain(w)) if begins_statement(w) => Self::Statement((*w).to_owned()),
             Token::Word(w) if !w.as_plain().is_some_and(is_value) => Self::Command,
-            _ if is_operator(next) => Self::Expression,
+            _ if is_operator(rest) => Self::Expression,
+            _ if rest[0].token.as_plain_word() == Some("then") => Self::Value,
             Token::Variable { .. } | Token::Bang | Token::LBrace => Self::Command,
             _ => Self::Value,
         }
@@ -1097,10 +1107,23 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch<'s>, ParseError> {
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` condition"))?;
-        let cond = Box::new(self.spanned(Self::parse_atom)?);
+        let first = self.pos;
+        let (head, cond) = self.capture_span(Self::parse_atom)?;
+        let next = &self.tokens[self.pos..];
+        if is_operator(next) {
+            return Err(self.runs_on(Place::Condition, first, head, next));
+        }
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` body"))?;
+        let block = self.peek() == &Token::LBrace;
         let body = Box::new(self.spanned(Self::parse_atom)?);
+        let ended = self.at_cmd_end()
+            || self.at_redirect()
+            || matches!(self.peek().as_plain_word(), Some("elsif" | "else"));
+        if !(block || ended) {
+            return Err(self.runs_on(Place::Condition, first, head, next));
+        }
+        let cond = Box::new(Spanned::new(head, cond));
         Ok(IfBranch { cond, body })
     }
 
@@ -1400,10 +1423,13 @@ impl<'s, 't> Parser<'s, 't> {
         if self.eat(&Token::RParen) {
             return Ok(Ast::Unit);
         }
-        Err(self.error(
+        Err(self.error(if self.numbers {
+            "parentheses group only the operands of an operator: an entry or a payload takes \
+             its own `$[…]`, as in ``$[`ok $[$n + 1]]``"
+        } else {
             "parentheses group only inside `$[…]`; here `()` is the unit value. Did you \
-             mean `$[…]` for arithmetic, or `!{…}` to run a command inline?",
-        ))
+             mean `$[…]` for arithmetic, or `!{…}` to run a command inline?"
+        }))
     }
 
     /// An atom, and no atom touching it: the words rule.
@@ -2033,27 +2059,40 @@ impl<'s, 't> Parser<'s, 't> {
         if !continues_command(self.peek()) {
             return Ok(Spanned::new(head, value));
         }
-        let entry = head.join(self.entry_end());
-        Err(ParseError {
-            kind: ParseErrorKind::EntryRuns {
-                entry,
-                head,
-                reading: EntryReading::of(&self.tokens[first].token, self.peek()),
-            },
-            ..ParseError::new(
-                Some(entry),
-                "an entry is one value, and `,` separates entries",
-            )
-        })
+        Err(self.runs_on(Place::Entry, first, head, &self.tokens[self.pos..]))
     }
 
-    /// The last token before the next `,` or `]` at the cursor's depth.
-    fn entry_end(&self) -> Span {
+    /// The value at `head`, begun at token `first` and followed by `next`, is
+    /// not all that stands in `place`.
+    fn runs_on(&self, place: Place, first: usize, head: Span, next: &[Lexeme<'_>]) -> ParseError {
+        let whole = head.join(self.run_end(place));
+        let message = match place {
+            Place::Entry => "an entry is one value, and `,` separates entries",
+            Place::Condition => "a condition is one value",
+        };
+        ParseError {
+            kind: ParseErrorKind::RunsOn {
+                place,
+                whole,
+                head,
+                reading: Reading::of(&self.tokens[first].token, next),
+            },
+            ..ParseError::new(Some(whole), message)
+        }
+    }
+
+    /// The last token of the run at the cursor's depth: a condition's stops
+    /// short of the body's `{`.
+    fn run_end(&self, place: Place) -> Span {
         let mut depth = 0usize;
         let mut last = self.prev_byte_span();
-        for l in &self.tokens[self.pos..] {
+        for pair in self.tokens[self.pos - 1..].windows(2) {
+            let [before, l] = pair else { break };
+            let forced = before.token == Token::Bang;
             match l.token {
+                Token::LBrace if depth == 0 && place == Place::Condition && !forced => break,
                 Token::LBracket | Token::LBrace | Token::LParen => depth += 1,
+                Token::Newline | Token::Semi if depth == 0 => break,
                 Token::RBracket | Token::RBrace | Token::RParen | Token::Comma | Token::Eof
                     if depth == 0 =>
                 {
@@ -2481,16 +2520,29 @@ fn is_value(word: &str) -> bool {
     numeral::shape(word).is_some() || word.parse::<bool>().is_ok()
 }
 
-/// The words and redirects that `$[…]` reads as operators.
-fn is_operator(tok: &Token<'_>) -> bool {
-    matches!(
-        tok,
-        Token::Word(Word::Plain("+" | "-" | "*" | "%" | "==") | Word::Path("/"))
-            | Token::Redirect(
-                Redirect::Stdin(StdinSource::File(())) | Redirect::Stdout(WriteMode::Write, ())
-            )
-    )
+/// Whether `rest` opens with what `$[…]` reads as an operator.
+fn is_operator(rest: &[Lexeme<'_>]) -> bool {
+    match rest.first().map(|l| &l.token) {
+        Some(Token::Word(Word::Plain(w) | Word::Path(w))) => is_operator_word(w),
+        Some(Token::Redirect(redirect)) => matches!(
+            redirect,
+            Redirect::Stdin(StdinSource::File(())) | Redirect::Stdout(WriteMode::Write, ())
+        ),
+        // `!=`, which lexes as `!` and the word `=`.
+        Some(Token::Bang) => rest
+            .get(1)
+            .is_some_and(|l| l.token.as_plain_word() == Some("=")),
+        _ => false,
+    }
 }
+
+/// An operator of `$[…]` that lexes as a word outside it.
+pub(crate) fn is_operator_word(word: &str) -> bool {
+    matches!(word, "+" | "-" | "*" | "/" | "%" | "==")
+}
+
+/// How a repair for an operator written outside `$[…]` opens.
+pub(crate) const OPERATOR_COMPUTES: &str = "an operator computes in `$[…]`";
 
 /// The tokens an atom may begin with.
 fn is_atom_start(tok: &Token<'_>) -> bool {

@@ -103,6 +103,8 @@ pub enum Reason {
     /// A call's head against the thunk shape it must have.
     Head {
         name: Option<String>,
+        /// The first argument is an operator word, as in `$n + 1`.
+        operator: bool,
     },
     ListPattern,
     RecordPattern,
@@ -477,7 +479,7 @@ impl TypeErrorKind {
                 },
                 witness,
             },
-            (Reason::Head { name }, Self::TyMismatch { types }) => {
+            (Reason::Head { name, .. }, Self::TyMismatch { types }) => {
                 let ty = match odd_one(types, |shape| matches!(shape, ValShape::Thunk(_))) {
                     Ok(ty) => ty,
                     Err(types) => return Self::TyMismatch { types },
@@ -719,8 +721,11 @@ mod tests {
         let thunk = Ty::thunk(CompTy::pure(Ty::unit()));
         for (expected, actual) in [(&thunk, &Ty::string()), (&Ty::string(), &thunk)] {
             for name in [Some("f".to_string()), None] {
-                let reported =
-                    mismatch(expected, actual).reported(&Reason::Head { name: name.clone() }, None);
+                let head = Reason::Head {
+                    name: name.clone(),
+                    operator: false,
+                };
+                let reported = mismatch(expected, actual).reported(&head, None);
                 match (name, reported) {
                     (Some(want), TypeErrorKind::HeadBoundToValue { name, ty }) => {
                         assert_eq!(name, want);
@@ -740,8 +745,8 @@ mod tests {
         let reasons = [
             Reason::Head {
                 name: Some("f".into()),
+                operator: false,
             },
-            Reason::Head { name: None },
             Reason::CaseScrutinee,
             Reason::CaseCoverage {
                 produced: vec![],

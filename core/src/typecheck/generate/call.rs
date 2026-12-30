@@ -3,6 +3,7 @@
 use super::{ArgvBoundary, Call, Demand, Generator, eta_exec, exec_node, fresh_name, written};
 use crate::ir::{CommandWord, Comp, CompKind, Exec, ThunkNode, Val};
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::parser::is_operator_word;
 use crate::syntax::{Elem, Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, SiteCell, ValIx};
 use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, Convention, Decl};
@@ -107,7 +108,14 @@ impl Generator {
         let (head_ty, head_node) = self.with_span(head.span, |this| match &head.item {
             CompKind::Force(value) => {
                 let (ty, node) = this.val(value, None);
-                let cty = this.forced(value, ty, &Reason::Head { name: None });
+                let operator = args.first().is_some_and(
+                    |arg| matches!(&arg.item, Val::String(word) if is_operator_word(word.as_str())),
+                );
+                let why = Reason::Head {
+                    name: None,
+                    operator,
+                };
+                let cty = this.forced(value, ty, &why);
                 (cty, Spanned::with_span(head.span, CompKind::Force(node)))
             }
             _ => this.comp(head),
@@ -445,7 +453,7 @@ impl Generator {
         scheme: SchemeId,
     ) -> CompId {
         let ty = self.u.instantiate(scheme);
-        self.forced_name(name, ty)
+        self.forced_name(name, ty, false)
     }
 
     /// A builtin `head` applied to `args`; a boundary carries its site and is
@@ -735,6 +743,18 @@ mod tests {
                 "{src}: {hint}"
             );
         }
+    }
+
+    #[test]
+    fn an_operator_after_a_head_is_sent_to_the_expression() {
+        let says = "computes in `$[…]`";
+        refuses(
+            Unit::Script,
+            &[
+                ("let x = 5 + 3", "T0011", says, "5"),
+                ("let s = 2; $s * 2", "T0072", says, "$s"),
+            ],
+        );
     }
 
     #[test]

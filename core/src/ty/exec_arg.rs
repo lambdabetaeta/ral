@@ -53,8 +53,9 @@ impl RefusedArg {
             }
             Self::List => format!("use '...' to spread a list into arguments: {cmd} ...$xs"),
             Self::Map => format!(
-                "a map is fields rather than one word: pass a field, as in \
-                 `{cmd} $m[name]`, or render the whole of it with `{cmd} !{{to-json $m}}`"
+                "a map is many values rather than one word: pass one, as in `{cmd} $r[name]` \
+                 for a record's field or `{cmd} $m[$k]` for a map's entry, or render the \
+                 whole of it with `{cmd} !{{to-json $m}}`"
             ),
             Self::Variant => format!(
                 "a tag is data, not a word: take its value out with `case`, or, \

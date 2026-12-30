@@ -7,7 +7,8 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::sync::Arc;
 
 /// Up to `limit` of `candidates` within edit distance 2 of `name`, nearest
-/// first, each once: the likely intents of a misspelling.
+/// first, each once: the likely intents of a misspelling, which leaves
+/// something of the name.
 pub fn near_names<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
@@ -16,7 +17,7 @@ pub fn near_names<'a>(
     let mut near: Vec<_> = candidates
         .into_iter()
         .map(|c| (strsim::damerau_levenshtein(name, c), c))
-        .filter(|(d, _)| *d <= 2)
+        .filter(|(d, c)| *d <= 2 && (*d < name.chars().count() || c.starts_with(name)))
         .collect();
     near.sort_unstable();
     near.dedup();

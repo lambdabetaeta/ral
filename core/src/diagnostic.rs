@@ -82,7 +82,9 @@ fn meaning(code: &str) -> &'static str {
         "L0002" | "L0003" => "the bracket opened here is never closed",
         "L0006" => "this closes no open bracket",
         "P0002" => "two words touch here: write a space between them, or `,` between entries",
-        "P0003" => "this entry holds more than one value: write `,` between entries",
+        "P0003" => {
+            "more stands where one value is due: write `,` between entries, `!{…}` round a command, `$[…]` round an operator"
+        }
         "T0010" => "a value here has the wrong type",
         "E0007" | "E0008" => "this field is written twice",
         "E0009" => "a value stands here where something was meant to run",

@@ -731,8 +731,8 @@ fn a_key_is_written_as_a_name_text_or_a_value() {
 }
 
 #[test]
-fn an_entry_that_runs_a_command_says_how() {
-    use EntryReading::{Binding, Command, Expression, Statement, Value};
+fn a_value_that_runs_on_says_how() {
+    use Reading::{Binding, Command, Expression, Statement, Value};
     for (src, want) in [
         ("[k: map { |x| $x } $y]", Command),
         ("[str $x]", Command),
@@ -750,9 +750,17 @@ fn an_entry_that_runs_a_command_says_how() {
         ("[n: !{f} > 1]", Expression),
         ("[n: 1 + $n]", Expression),
         ("[n: expr + 1]", Command),
+        ("if exists /tmp { a }", Command),
+        ("if not true { a }", Expression),
+        ("if true { a } elsif exists x { b }", Command),
+        ("if $x == 1 { a }", Expression),
+        ("if $x > 0 { a }", Expression),
+        ("if $x != 1 { a }", Expression),
+        ("if $n == !{f} { a }", Expression),
+        ("if $c then { a }", Value),
     ] {
         let err = parse(src).expect_err(src);
-        let ParseErrorKind::EntryRuns { reading, .. } = err.kind else {
+        let ParseErrorKind::RunsOn { reading, .. } = err.kind else {
             panic!("{src:?}: {err}");
         };
         assert_eq!(reading, want, "{src:?}");
@@ -761,6 +769,14 @@ fn an_entry_that_runs_a_command_says_how() {
         ("[if, else]", "[if, else]"),
         ("[k: !{str $x}]", "[k: !{(str $x)}]"),
     ]);
+    for src in [
+        "if $c $f else $g",
+        "if $c !{f}",
+        "if $c\n{ a }; b",
+        "if $c { a } | b",
+    ] {
+        parse(src).expect(src);
+    }
 }
 
 // ── Patterns and binders ────────────────────────────────────────────

@@ -1,5 +1,5 @@
 # codes: P0003
 # at: 5:13
-# contains: a `let` binds for the statements after it, not inside an entry
-# contains: write the `let` before this collection, and put its name here
+# contains: a `let` binds for the statements after it, so it is no value
+# contains: write the `let` first, and put its name here
 let r = [n: let x = 1]

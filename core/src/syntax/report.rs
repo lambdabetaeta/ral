@@ -1,7 +1,7 @@
 //! A parse failure as a [`Report`].
 
 use super::lexer::LexErrorKind;
-use super::parser::{EntryReading, ParseError, ParseErrorKind};
+use super::parser::{OPERATOR_COMPUTES, ParseError, ParseErrorKind, Place, Reading};
 use super::quote::one_word;
 use crate::diagnostic::{Label, Report};
 use crate::source::{Source, Span};
@@ -29,11 +29,12 @@ impl ParseError {
                 lex_report(src, kind, self.span).unwrap_or_else(|| plain(None, None))
             }
             ParseErrorKind::Touching { atoms, program } => self.touching(src, atoms, *program),
-            ParseErrorKind::EntryRuns {
-                entry,
+            ParseErrorKind::RunsOn {
+                place,
+                whole,
                 head,
                 reading,
-            } => self.entry_runs(src, *entry, *head, reading),
+            } => self.runs_on(src, *place, *whole, *head, reading),
             ParseErrorKind::Plain { label, hint } => plain(label.as_ref(), hint.as_ref()),
         }
     }
@@ -55,51 +56,51 @@ impl ParseError {
         }
     }
 
-    /// An entry that runs past its value: a command for `!{…}`, or a missing
-    /// `,`, which leads when a newline follows the value.
-    fn entry_runs(&self, src: &Source, entry: Span, head: Span, reading: &EntryReading) -> Report {
-        let text = |span: Span| &src.as_str()[span.range()];
+    /// More where one value is due: a command for `!{…}`, an expression for
+    /// `$[…]`, or in an entry a missing `,`, which leads when a newline
+    /// follows the value.
+    fn runs_on(
+        &self,
+        src: &Source,
+        place: Place,
+        whole: Span,
+        head: Span,
+        reading: &Reading,
+    ) -> Report {
+        let text = &src.as_str()[whole.range()];
+        let gap = &src.as_str()[head.end as usize..whole.end as usize];
+        let broken = gap[..gap.len() - gap.trim_start().len()].contains('\n');
         let comma = "if these are separate entries, put `,` between them";
-        let gap = &src.as_str()[head.end as usize..entry.end as usize];
-        let broken = gap
-            .chars()
-            .take_while(|c| c.is_whitespace())
-            .any(|c| c == '\n');
-        let hint = match reading {
-            EntryReading::Statement(word) => format!(
+        let run = || format!("`{text}` runs a command: write `!{{{text}}}`");
+        let hint = match (reading, place) {
+            (Reading::Statement(word), _) => format!(
                 "`{word}` begins a statement: write `!{{{word} …}}`, or bind it first with `let`"
             ),
-            EntryReading::Binding => {
-                "a `let` binds for the statements after it, not inside an entry: \
-                 write the `let` before this collection, and put its name here"
-                    .into()
-            }
-            EntryReading::Command if broken => {
+            (Reading::Binding, _) => "a `let` binds for the statements after it, so it is no \
+                 value: write the `let` first, and put its name here"
+                .into(),
+            (Reading::Command, Place::Entry) if broken => {
                 format!("{comma}; or, to run a command, write the entry as `!{{…}}`")
             }
-            EntryReading::Command => format!(
-                "`{e}` runs a command: write `!{{{e}}}`, or, {comma}",
-                e = text(entry)
-            ),
-            EntryReading::Expression => {
-                format!("an operator computes in `$[…]`: write `$[{}]`", text(entry))
+            (Reading::Command, Place::Entry) => format!("{}, or, {comma}", run()),
+            (Reading::Command, Place::Condition) => run(),
+            (Reading::Expression, _) => format!("{OPERATOR_COMPUTES}: write `$[{text}]`"),
+            (Reading::Value, Place::Entry) => comma.into(),
+            (Reading::Value, Place::Condition) => {
+                "the body follows the condition directly, as in `if $c { … }`".into()
             }
-            EntryReading::Value => comma.into(),
         };
-        let (at, also) = match reading {
-            EntryReading::Statement(_) | EntryReading::Binding => (
-                label(Some(entry), "this entry is a statement, not a value"),
-                None,
-            ),
-            EntryReading::Command | EntryReading::Expression | EntryReading::Value => (
-                label(Some(entry), "this entry holds more than one value"),
+        let (says, also) = match reading {
+            Reading::Statement(_) | Reading::Binding => ("this is a statement, not a value", None),
+            Reading::Command | Reading::Expression | Reading::Value => (
+                "this is more than one value",
                 Some(label(Some(head), "its first value ends here")),
             ),
         };
         Report {
             code: "P0003",
             message: self.message.clone(),
-            at: Some(at),
+            at: Some(label(Some(whole), says)),
             also,
             hint: Some(hint),
         }
@@ -239,7 +240,7 @@ mod tests {
             let err = crate::syntax::parser::parse(src).unwrap_err();
             let output = drawn("test.ral", src, &err);
             assert!(
-                output.contains("this entry is a statement, not a value"),
+                output.contains("this is a statement, not a value"),
                 "{src}:\n{output}"
             );
             assert!(
