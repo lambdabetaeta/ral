@@ -46,7 +46,6 @@ pub(super) struct LiveAgent {
     pub(super) active: bool,
     /// It has a change of folders in hand: nobody else takes up an item.
     pub(super) bars: bool,
-    pub(super) stopped: bool,
     /// Its shell had a command running in the background when last looked at: maybe no longer.
     pub(super) background: bool,
     /// Its owner is to look again.
@@ -73,7 +72,6 @@ impl LiveAgent {
             generation: 0,
             active: false,
             bars: false,
-            stopped: false,
             background: false,
             look: false,
             wake: None,
@@ -88,8 +86,8 @@ impl LiveAgent {
         self.active = true;
     }
 
-    pub(super) fn interrupt(&mut self) {
-        self.stopped = true;
+    /// Cancel the scope of the work in hand.
+    pub(super) fn strike(&self) {
         if let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &self.in_hand {
             scope.cancel(CancelCause::Interrupted);
         }

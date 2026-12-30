@@ -192,7 +192,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     assert_eq!(counts(&mid), (2, 0));
     let last = roster::listing(&mid, &fleet).pop().unwrap();
     assert_eq!(last.state, RosterState::Busy);
-    assert!(matches!(child.mailbox.next(), Next::Settled { .. }));
+    assert!(matches!(child.mailbox.next(), Next::Settled));
     child.mailbox.deliver_report(Status::Stopped).unwrap();
     assert_eq!(counts(&mid), (2, 0));
 }

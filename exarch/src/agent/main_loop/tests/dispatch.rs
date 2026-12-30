@@ -50,7 +50,7 @@ fn a_host_panic_after_dispatch_quiesces_aborted_and_never_runs_later_calls() {
     );
     let outcome = human_exchange(&mut session, "run a, b, c");
     assert!(
-        matches!(outcome, AgentOutcome::Failed(Cause::Panicked(ref text))
+        matches!(outcome, Err(Cause::Panicked(ref text))
         if text == &format!("{WORKER_PANIC_PREFIX}replacement boot fault")),
         "{outcome:?}"
     );

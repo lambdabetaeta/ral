@@ -114,13 +114,17 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     assert_eq!(address.queued_posts(), pending);
     let lines = commits(&journal).split_off(before);
     let [stop] = lines.as_slice() else {
-        panic!("a Stop with nothing to take back writes its act alone");
+        panic!("a Stop with nothing to take back writes its act and itself");
     };
     assert!(matches!(
         stop.values().as_slice(),
-        [Record::Control(Control::Asked { .. })]
+        [
+            Record::Control(Control::Asked { .. }),
+            Record::Control(Control::Stopped)
+        ]
     ));
     assert_eq!(journal.sync_count(), syncs + 1);
+    settled(&mut mailbox, true);
 
     let (input, resumed) = take(&mut mailbox);
     assert!(
@@ -129,7 +133,6 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     assert!(!resumed.is_cancelled());
     peer.close(Cause::Ended, None).unwrap();
     drop(take(&mut mailbox));
-    settled(&mut mailbox, true);
 }
 
 #[test]

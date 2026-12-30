@@ -137,8 +137,8 @@ impl Run {
                 if guard.job(agent) != seen || !guard.stoppable(agent, true) {
                     return Err(Declined::JobEnded);
                 }
-                guard.interrupt(agent);
-                (guard.withdrawal(agent).into_iter().collect(), None)
+                let stop = guard.withdrawal(agent).into_iter();
+                (stop.chain([LocalControl::Stopped]).collect(), None)
             }
             UserAction::Answer { line, told } => {
                 let asked = guard.log.control(agent).and_then(ControlState::proposal);

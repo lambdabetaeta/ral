@@ -169,6 +169,8 @@ impl WindowLog {
                 && (mail.pending()).all(|(_, post)| match post.sender {
                     Sender::Command(Verb::Other(AgentCommand::Folder(_))) => true,
                     Sender::Server | Sender::Wakeup { .. } => listens,
+                    // A helper takes it up only in its next job.
+                    Sender::Surface => !listens && self.parent(agent).is_some(),
                     _ => false,
                 })
                 && !self.ledger.waits(agent)

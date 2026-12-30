@@ -50,6 +50,10 @@ pub(crate) enum AgentFailure {
         "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn"
     )]
     NoReturnRecipient,
+    #[error("you have replied already")]
+    AlreadyReplied,
+    #[error("your parent has asked again; end this turn, and answer that")]
+    AskedAgain,
     #[error("until the next message only `exarch-context` is answered")]
     AtRest,
     /// Asked by an agent that listens.
@@ -255,6 +259,8 @@ impl AgentFailure {
             | Self::NoLiveAgent(_)
             | Self::Resting { .. }
             | Self::NoReturnRecipient
+            | Self::AlreadyReplied
+            | Self::AskedAgain
             | Self::AtRest
             | Self::Listener
             | Self::Listens(_)

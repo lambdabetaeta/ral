@@ -163,10 +163,6 @@ impl OfferedItems<'_> {
                 FollowUp::Nothing | FollowUp::Job => NonEmpty::one(taken),
             };
             let commit = guard.local(owner, rows_of(line, tail), context, None)?;
-            if opens && let Some(live) = guard.live_agents.get_mut(&owner) {
-                // A stop was of the job before.
-                live.stopped = false;
-            }
             Ok(units.pop_front().map(|unit| (commit, unit)))
         })
     }

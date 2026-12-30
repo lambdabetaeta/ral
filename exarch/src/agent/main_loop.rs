@@ -9,7 +9,7 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
 use crate::bus::{
-    AgentOutcome, FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
+    FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
 use crate::failure::ScheduleFailure;
@@ -28,10 +28,6 @@ enum Work {
     Fire,
     /// Ask an agent at rest for gists.
     Ask,
-    Settle {
-        stopped: bool,
-        owes: bool,
-    },
     Exchange(Lease),
     Command(Decision, Lease),
 }
@@ -78,10 +74,16 @@ impl Agent {
                 .contains(&self.id());
             assert!(!injected, "injected panic in run");
         }
-        let mut last = None;
+        let mut last = Cause::NoReply;
         loop {
-            let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
-            if let Ok(Some(waits)) = waits {
+            let seen = (self.address()).inspect(|view| {
+                (view.is_live()).then(|| (view.waits(), view.schedules().is_empty()))
+            });
+            if let Ok(Some((waits, unbooked))) = seen {
+                // A payment takes a helper's bookings with it.
+                if unbooked {
+                    self.body.schedules.clear();
+                }
                 self.emitter().transient(Transient::State(if waits {
                     AgentState::WaitingOnAgents
                 } else {
@@ -91,7 +93,7 @@ impl Agent {
             let background = !self.is_workless();
             let wake = if self.fuse() { None } else { self.asks_at() };
             self.mailbox.rest_with(wake, background);
-            let work = match self.mailbox.next() {
+            let work = match self.mailbox.wait(&last) {
                 Next::Ended => break,
                 Next::Take {
                     mut offered,
@@ -120,12 +122,11 @@ impl Agent {
                 Next::Fired => Work::Fire,
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
-                Next::Look => continue,
-                Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
+                Next::Look | Next::Settled => continue,
             };
             match work {
                 Work::Exchange(exchange) => {
-                    last = Some(self.exchange(&exchange));
+                    last = cause_of(self.exchange(&exchange));
                 }
                 Work::Command(Decision::Clear { fresh, generation }, within) => {
                     if let Err(error) = self.apply_clear(fresh, generation, &within) {
@@ -146,12 +147,11 @@ impl Agent {
                 }
                 Work::Ask => match self.ask_at_rest() {
                     Ok(Some(exchange)) => {
-                        last = Some(self.exchange(&exchange));
+                        last = cause_of(self.exchange(&exchange));
                     }
                     Ok(None) => {}
                     Err(_) => break,
                 },
-                Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
             }
             if let EngineState::Lost(loss) = &self.state {
                 let reason = match loss {
@@ -230,7 +230,7 @@ impl Agent {
 
     /// Run `exchange` to its end, and say where that leaves the rest: a failure
     /// is not followed by another request unasked, nor is exarch's own question.
-    fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
+    fn exchange(&mut self, exchange: &Scope) -> Result<Outcome, Cause> {
         let ended = self.carry(exchange);
         if matches!(ended, Ok(Outcome::Complete | Outcome::Replied)) && !self.body.nudges.asking() {
             let text = "the model answers again, so nothing is resumed at the reset: if work is \
@@ -243,7 +243,7 @@ impl Agent {
             Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),
             _ => IdleQuestion::Quiet,
         };
-        agent_outcome(ended)
+        ended
     }
 
     /// Attempt `exchange`, and again while a nudge carries it on.
@@ -334,16 +334,6 @@ impl Agent {
         }
     }
 
-    fn settled(&mut self, stopped: bool, owes: bool, last: Option<AgentOutcome>) {
-        if owes {
-            self.report(if stopped {
-                Status::Stopped
-            } else {
-                Status::Failed(last.map_or(Cause::NoReply, AgentOutcome::reason))
-            });
-        }
-    }
-
     fn record_failure(
         &mut self,
         error: &ProviderError,
@@ -431,15 +421,16 @@ fn unrecorded(failure: &Unavailable) -> Cause {
     }
 }
 
-fn agent_outcome(ended: Result<Outcome, Cause>) -> AgentOutcome {
+/// Why a job that ends at rest after `ended` has failed.
+fn cause_of(ended: Result<Outcome, Cause>) -> Cause {
     match ended {
-        Ok(Outcome::Replied) => AgentOutcome::Replied,
-        Ok(Outcome::Complete | Outcome::Empty | Outcome::Unrun) => {
-            AgentOutcome::Failed(Cause::NoReply)
+        // After a reply nothing is owed.
+        Ok(Outcome::Replied | Outcome::Complete | Outcome::Empty | Outcome::Unrun) => {
+            Cause::NoReply
         }
-        Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason),
-        Ok(Outcome::Cancelled) => AgentOutcome::Cancelled,
-        Err(cause) => AgentOutcome::Failed(cause),
+        Ok(Outcome::Stopped { reason }) => Cause::stopped(&reason),
+        Ok(Outcome::Cancelled) => Cause::Cancelled,
+        Err(cause) => cause,
     }
 }
 

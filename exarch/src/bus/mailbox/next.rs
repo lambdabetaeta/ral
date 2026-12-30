@@ -6,10 +6,11 @@ use super::super::live_agent::{InHand, LiveAgent};
 use super::super::run::{Guard, State};
 use super::queue::waiting;
 use super::{AgentIdentity, AgentMailbox, IdleLimit, OfferedItem, OfferedItems, ReportsTo};
+use crate::crash::Point;
 use crate::record::context::Context;
 use crate::record::{
-    AgentCommand, AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail,
-    NonEmpty, Post, Sender, Unavailable, Verb, grouped,
+    AgentCommand, AgentId, Authored, Cause, JobId, Life, LocalControl, LocalRow, LocalTranscript,
+    Mail, NonEmpty, Post, Sender, Status, Unavailable, Verb, grouped,
 };
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -32,10 +33,7 @@ pub(crate) enum Next<'a> {
     Rested,
     /// The exarchate asks what its shell still runs.
     Look,
-    Settled {
-        stopped: bool,
-        owes: bool,
-    },
+    Settled,
     Ended,
 }
 
@@ -62,14 +60,10 @@ pub(super) fn held(live: &LiveAgent, post: &Post) -> bool {
     live.held && matches!(post.sender, Sender::Server | Sender::Wakeup { .. })
 }
 
-/// Whether `me` takes `post` up: a helper at rest hears only the human, its parent and its clock.
+/// Whether `me` takes `post` up: a helper at rest leaves what its shell surfaces.
 fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
-    match (&me.reports_to, &post.sender) {
-        (ReportsTo::Parent { parent, .. }, Sender::Agent { .. } | Sender::Surface) => {
-            mail.job().is_some() || Mail::by_parent(Some(parent.id), post)
-        }
-        _ => true,
-    }
+    let helper = matches!(me.reports_to, ReportsTo::Parent { .. });
+    !(helper && matches!(post.sender, Sender::Surface)) || mail.job().is_some()
 }
 
 /// Choose the agent's next step from its recorded and live state.
@@ -80,6 +74,9 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         return Step::Ended;
     };
     let mail = control.mail();
+    if let Life::Stopping(job) = mail.life() {
+        return Step::Settle { job, stopped: true };
+    }
     // A root's change of folders waits until the job is over and nobody else works, and bars its
     // queue but for the reports that the job is owed; a helper's is refused at once.
     let working = mail.job().is_some();
@@ -142,7 +139,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         (Some(job), _) if idle && !scheduled => {
             return Step::Settle {
                 job,
-                stopped: live.stopped,
+                stopped: false,
             };
         }
         (
@@ -219,8 +216,14 @@ impl Guard<'_> {
 }
 
 impl AgentMailbox {
-    /// Wait for what the owner does next.
+    /// [`Self::wait`], after no exchange.
+    #[cfg(test)]
     pub(crate) fn next(&mut self) -> Next<'_> {
+        self.wait(&Cause::NoReply)
+    }
+
+    /// Wait for what the owner does next; `last` is how its last exchange failed.
+    pub(crate) fn wait(&mut self, last: &Cause) -> Next<'_> {
         let address = self.address();
         let me = &address.who;
         let run = address.run();
@@ -255,23 +258,28 @@ impl AgentMailbox {
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
-                    let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
-                    if guard
-                        .local(me.id, NonEmpty::one(settled), None, None)
-                        .is_err()
-                    {
-                        return Next::Ended;
-                    }
-                    let live = guard.live_agents.get_mut(&me.id).expect("polled");
-                    live.since = Instant::now();
-                    let owes = guard.view(me).map_or(true, |view| view.owes());
-                    return Next::Settled { stopped, owes };
+                    // A request that waits unread is the next job's debt.
+                    let answers =
+                        me.returns() && guard.view(me).is_ok_and(|view| view.mail().answering());
+                    let written = if answers {
+                        let status = if stopped {
+                            Status::Stopped
+                        } else {
+                            Status::Failed(last.clone())
+                        };
+                        guard.write_pay(address, status, Some((job, stopped)), Vec::new())
+                    } else {
+                        let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
+                        (guard.local(me.id, NonEmpty::one(settled), None, None)).map(drop)
+                    };
+                    return written.map_or(Next::Ended, |()| Next::Settled);
                 }
                 Step::Expire => {
-                    if let Ok((line, homes)) = guard.write_close(address, Cause::Ended, None) {
+                    if let Ok(closed) = guard.write_close(address, Cause::Ended, None) {
                         drop(guard);
                         // A failed certification has ended the run.
-                        let _ = address.finish_close(line, &homes, CancelCause::TimedOut);
+                        let _ =
+                            address.finish(Point::CloseCommitted, closed, CancelCause::TimedOut);
                     }
                     return Next::Ended;
                 }
@@ -324,7 +332,6 @@ impl AgentMailbox {
         let _ = guard.local(me.id, rows, Some(context), None)?;
         let exchange = Lease::under(&me.home);
         let live = guard.live_agent_mut(me.id)?;
-        live.stopped = false;
         live.begin(InHand::Exchange(exchange.node()));
         live.yields = true;
         drop(guard);

@@ -117,10 +117,17 @@ impl Guard<'_> {
         })
     }
 
-    pub(in crate::bus) fn interrupt(&mut self, agent: AgentId) {
-        if let Some(live) = self.live_agents.get_mut(&agent) {
-            live.interrupt();
+    /// Write the Stop of `agent`, if it has something to stop.
+    pub(in crate::bus) fn stop(
+        &mut self,
+        agent: AgentId,
+        by_person: bool,
+    ) -> Result<bool, Unavailable> {
+        let stoppable = self.stoppable(agent, by_person);
+        if stoppable {
+            let _ = self.local(agent, line(LocalControl::Stopped, Vec::new()), None, None)?;
         }
+        Ok(stoppable)
     }
 }
 
@@ -229,14 +236,9 @@ impl AgentAddress {
     }
 
     pub(crate) fn stop_current(&self) -> bool {
-        let Ok(mut guard) = self.run().lock() else {
-            return false;
-        };
-        let stopped = guard.stoppable(self.id(), true);
-        if stopped {
-            guard.interrupt(self.id());
-        }
-        stopped
+        (self.run().lock())
+            .and_then(|mut guard| guard.stop(self.id(), true))
+            .unwrap_or(false)
     }
 }
 
@@ -286,7 +288,7 @@ impl AgentMailbox {
         let shown = NonEmpty::one(LocalRow::Authored(row(attempt).into()));
         let _ = guard.local(self.id(), shown, None, None)?;
         if attempt == StopAttempt::Stopped {
-            guard.interrupt(target.id());
+            let _ = guard.stop(target.id(), false)?;
         }
         drop(guard);
         Ok(attempt)

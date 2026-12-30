@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::agent_directory::Declined;
-use crate::bus::Visit;
+use crate::bus::{AgentLog, UserAction, Visit};
 use crate::record::{Schedule, ScheduleOrigin, Token};
+use ral_core::data::FOValue;
 use ral_core::process::RootCause;
 use std::time::Instant;
 
@@ -68,8 +69,37 @@ fn a_message_waiting_and_then_the_job_it_opens_hold_it() {
         .unwrap();
     drop(offered);
     assert!(!dissolves(&root), "a job is open");
-    assert!(matches!(root.next(), Next::Settled { .. }));
+    assert!(matches!(root.next(), Next::Settled));
     assert!(dissolves(&root));
+}
+
+#[test]
+fn a_helper_that_was_cleared_after_long_work_is_not_expired_at_once() {
+    let (dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", LATER);
+    let address = helper.address().clone();
+    let _ = helper.drain().take(FollowUp::Nothing, Vec::new(), None);
+    helper.reply(FOValue::Unit, row("reply")).unwrap().unwrap();
+    address
+        .act(UserAction::Command(AgentCommand::Clear))
+        .unwrap();
+    let journal = journal_of(&address);
+    let first = commits(&journal).remove(0);
+    let mut log = AgentLog::born(journal, &dir, &started("helper"), &first, None);
+    let Next::Command {
+        mut offered,
+        within,
+    } = helper.next()
+    else {
+        panic!("expected the clear")
+    };
+    let cleared = Instant::now();
+    offered
+        .take_by(|owner, post| owner.clear(post, &mut log, &within))
+        .unwrap();
+    let anew =
+        |view: &crate::bus::View<'_>| view.rest_since().is_some_and(|since| since >= cleared);
+    assert!(address.inspect(anew).unwrap());
 }
 
 #[test]

@@ -2,7 +2,9 @@ use super::*;
 use crate::account_store::AccountStore;
 use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
+use crate::agent::testkit::{
+    TestAgent, settle_next, single_input, take_job, take_task, test_agent,
+};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::PostDetail;
 use crate::bus::UserAction;
@@ -405,6 +407,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some(job),
                 "Stop is not settlement"
             );
+            assert!(settle_next(mailbox));
             let Next::Command { mut offered, .. } = mailbox.next() else {
                 panic!("the unrecalled command is offered");
             };
@@ -413,11 +416,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some((_, OfferedItem::Command(_, AgentCommand::Resources)))
             ));
             drop(offered);
-            assert!(matches!(
-                mailbox.next(),
-                Next::Settled { stopped: true, .. }
-            ));
-            until(&mut app, |app| app.window.log().job(id).is_none());
+            until(&mut app, |app| app.window.log().at_rest(id));
             app.key(key, &ctx());
             assert!(!app.window.taking_back(id), "no job, so no Stop");
             assert_eq!(app.prompt_state.prompt_text(), recalled);
@@ -448,7 +447,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 }
 
 #[test]
-fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job() {
+fn escape_on_a_root_with_a_working_helper_settles_its_job_and_the_report_opens_another() {
     use crate::record::Status as ReplyStatus;
     use ral_core::process::CancelCause;
 
@@ -465,6 +464,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert_eq!(root_exchange.cause(), Some(CancelCause::Interrupted));
     assert!(helper.is_live(), "Stop preserves helpers");
     assert!(!helper.mailbox.home().is_cancelled());
+    assert!(settle_next(&mut root.mailbox), "at once, though it works");
     helper
         .mailbox
         .deliver_report(ReplyStatus::Stopped)
@@ -480,15 +480,16 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
         exchange,
     )) = take_job(&mut root.mailbox)
     else {
-        panic!("the helper's report wakes the stopped root");
+        panic!("the helper's report wakes the root");
     };
     assert_eq!(id, helper.id());
     assert!(!exchange.is_cancelled(), "the report runs a live exchange");
-    assert_eq!(job_of(&root), Some(job), "the same job continues");
-    assert!(matches!(
-        root.mailbox.next(),
-        Next::Settled { stopped: true, .. }
-    ));
+    assert_ne!(
+        job_of(&root),
+        Some(job),
+        "the report opens a job of its own"
+    );
+    assert!(!settle_next(&mut root.mailbox));
     until(&mut app, |app| app.window.log().job(root.id()).is_none());
 }
 
@@ -514,10 +515,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     press(&mut app, KeyCode::Esc);
     settle(&mut app, id);
     assert!(exchange.is_cancelled());
-    assert!(matches!(
-        root.mailbox.next(),
-        Next::Settled { stopped: true, .. }
-    ));
+    assert!(settle_next(&mut root.mailbox));
     until(&mut app, |app| app.window.log().job(id).is_none());
     root.say("future prompt").unwrap();
     until(&mut app, |app| !app.window.log().recallable(id).is_empty());

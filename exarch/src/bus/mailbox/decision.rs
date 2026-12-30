@@ -6,16 +6,16 @@ use super::super::run::Guard;
 use super::{AgentAddress, AgentIdentity, AgentMailbox, PostDetail, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::{AgentLog, NameReservation};
+use crate::crash::Point;
 use crate::failure::{AgentFailure, notice};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, JobId, Line, LocalControl,
+    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, JobId, Life, Line, LocalControl,
     LocalRow, NonEmpty, PostId, PreState, Refusal, SideRow, Started, Status, Unavailable,
     message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
-use std::slice;
 use std::sync::Arc;
 
 /// Why a dismissal did not complete.
@@ -69,22 +69,25 @@ impl Guard<'_> {
         Ok((text, extra))
     }
 
-    /// Write `actor`'s payment, posting what it owes its parent: the line.
+    /// Write `actor`'s payment, posting what it owes its parent, then certify it unlocked.
     pub(super) fn write_pay(
-        &mut self,
+        mut self,
         actor: &AgentAddress,
         status: Status<FOValue>,
         settles: Option<(JobId, bool)>,
         rows: Vec<SideRow>,
-    ) -> Result<u64, Unavailable> {
+    ) -> Result<(), Unavailable> {
         let id = actor.id();
         let (text, extra) = self.report(&actor.who, status.clone())?;
         let arrival = actor.who.parent_id().map(|parent| (parent, extra));
-        Ok(self
+        let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
                 pre.pay(id, status, text, settles, rows)
             })?
-            .number)
+            .number;
+        drop(self);
+        crate::crash::hit(Point::ReportCommitted);
+        actor.run().certify(line)
     }
 
     /// Write `actor`'s close, posting what it owes its parent: the line, and the
@@ -159,23 +162,19 @@ impl Guard<'_> {
 }
 
 impl AgentAddress {
-    /// Cancel the homes of the closed, and let their owners see it.
-    fn cancel(&self, homes: &[ScopeNode], cause: CancelCause) {
+    /// Certify `line`, then cancel the `homes` that it closed and let their owners see it.
+    pub(super) fn finish(
+        &self,
+        point: Point,
+        (line, homes): (u64, Vec<ScopeNode>),
+        cause: CancelCause,
+    ) -> Result<(), Unavailable> {
+        crate::crash::hit(point);
+        self.run().certify(line)?;
         for home in homes {
             home.cancel(cause);
         }
         self.run().wake();
-    }
-
-    pub(super) fn finish_close(
-        &self,
-        line: u64,
-        homes: &[ScopeNode],
-        cancellation: CancelCause,
-    ) -> Result<(), Unavailable> {
-        crate::crash::hit(crate::crash::Point::CloseCommitted);
-        self.run().certify(line)?;
-        self.cancel(homes, cancellation);
         Ok(())
     }
 
@@ -262,11 +261,11 @@ impl AgentMailbox {
                 return Err(refused);
             }
             let _ = guard.live_agent(self.id())?;
+            let working = (guard.log.control(target.id()))
+                .is_some_and(|control| matches!(control.mail().life(), Life::Working(_)));
             let refused = if guard.living(target.id())?.is_none() {
                 Some(Refused::Ended)
-            } else if guard.job(target.id()).is_none()
-                && target.parent().is_some_and(|parent| parent.id != self.id())
-            {
+            } else if !working && target.parent().is_some_and(|parent| parent.id != self.id()) {
                 Some(Refused::Resting)
             } else {
                 None
@@ -288,22 +287,49 @@ impl AgentMailbox {
     }
 
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
-        let line = {
-            let mut guard = self.run().lock()?;
-            let _ = guard.live_agent(self.id())?;
-            if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
-                return Ok(());
+        let guard = self.run().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
+            return Ok(());
+        }
+        guard.write_pay(self, status, None, Vec::new())
+    }
+
+    /// Pay `value` as this agent's reply, shown by `row`, unless it is refused.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "`reply` of exarch-agents still pays at the batch's end"
+        )
+    )]
+    pub(crate) fn reply(
+        &self,
+        value: FOValue,
+        row: SideRow,
+    ) -> Result<Result<(), AgentFailure>, Unavailable> {
+        let guard = self.run().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        let parent = self.who.parent_id();
+        let mail = guard.view(&self.who)?.mail();
+        let refused = match mail.life() {
+            _ if !self.who.returns() => AgentFailure::NoReturnRecipient,
+            _ if parent.is_none() && !mail.answering() => AgentFailure::AlreadyReplied,
+            Life::Stopping(_) => AgentFailure::NotStarted(CancelCause::Interrupted),
+            _ if !mail.answering() && mail.owes(parent) => AgentFailure::AskedAgain,
+            _ => {
+                let status = Status::Replied(value);
+                return guard.write_pay(self, status, None, vec![row]).map(Ok);
             }
-            guard.write_pay(self, status, None, Vec::new())?
         };
-        crate::crash::hit(crate::crash::Point::ReportCommitted);
-        self.run().certify(line)
+        drop(guard);
+        Ok(Err(refused))
     }
 
     /// End this agent and its open descendants.
     pub(crate) fn close(&self, cause: Cause, take: Option<PostId>) -> Result<(), Unavailable> {
-        let (line, homes) = self.run().lock()?.write_close(self, cause, take)?;
-        self.finish_close(line, &homes, CancelCause::Cancelled)
+        let closed = self.run().lock()?.write_close(self, cause, take)?;
+        self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
     }
 
     /// Close a direct helper; `false` if it had already ended. `row` records,
@@ -319,20 +345,15 @@ impl AgentMailbox {
             .lock()
             .and_then(|mut guard| guard.write_dismiss(self, helper.id(), row))
             .map_err(DismissError::NotDismissed)?;
-        let Some((line, homes)) = written else {
-            if let Some(close) = self.run().closed_at(helper.id()) {
-                self.run()
-                    .certify(close)
-                    .map_err(DismissError::NotDismissed)?;
-                self.cancel(slice::from_ref(&helper.who.home), CancelCause::Cancelled);
-            }
-            return Ok(false);
+        let finish = |closed| self.finish(Point::DismissCommitted, closed, CancelCause::Cancelled);
+        let Some(closed) = written else {
+            let ended = self.run().closed_at(helper.id());
+            return ended
+                .map_or(Ok(()), |line| finish((line, vec![helper.who.home.clone()])))
+                .map(|()| false)
+                .map_err(DismissError::NotDismissed);
         };
-        crate::crash::hit(crate::crash::Point::DismissCommitted);
-        self.run()
-            .certify(line)
-            .map_err(DismissError::Uncertified)?;
-        self.cancel(&homes, CancelCause::Cancelled);
+        finish(closed).map_err(DismissError::Uncertified)?;
         Ok(true)
     }
 
@@ -366,9 +387,7 @@ impl AgentMailbox {
             }
             guard.write_epoch(self, |pre| pre.clear(self.id(), take), log.context_mut())?
         };
-        crate::crash::hit(crate::crash::Point::ClearCommitted);
-        self.run().certify(line)?;
-        self.cancel(&homes, CancelCause::Cancelled);
+        self.finish(Point::ClearCommitted, (line, homes), CancelCause::Cancelled)?;
         Ok(Some(generation))
     }
 
@@ -379,9 +398,11 @@ impl AgentMailbox {
             |pre| pre.rebind(self.id(), system),
             log.context_mut(),
         )?;
-        crate::crash::hit(crate::crash::Point::RebindCommitted);
-        self.run().certify(line)?;
-        self.cancel(&homes, CancelCause::Cancelled);
+        self.finish(
+            Point::RebindCommitted,
+            (line, homes),
+            CancelCause::Cancelled,
+        )?;
         Ok(generation)
     }
 }

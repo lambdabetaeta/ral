@@ -1,7 +1,6 @@
 //! Commands, outcomes and model notices.
 
-use crate::record::{AgentCommand, Cause, Sender, Verb};
-use genai::chat::StopReason;
+use crate::record::{AgentCommand, Sender, Verb};
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -20,24 +19,6 @@ impl ScheduleId {
 impl fmt::Display for ScheduleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
-    }
-}
-#[derive(Clone, Debug)]
-pub enum AgentOutcome {
-    Replied,
-    Stopped(StopReason),
-    Cancelled,
-    Failed(Cause),
-}
-impl AgentOutcome {
-    /// Why a child still working ends with this outcome.
-    pub(crate) fn reason(self) -> Cause {
-        match self {
-            Self::Replied => Cause::Ended,
-            Self::Cancelled => Cause::Cancelled,
-            Self::Stopped(reason) => Cause::stopped(&reason),
-            Self::Failed(reason) => reason,
-        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, strum::Display, strum::VariantArray)]

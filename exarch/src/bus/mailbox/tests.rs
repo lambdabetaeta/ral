@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::testkit::{input, owes};
+use crate::agent::testkit::{input, owes, settle_next};
 use crate::bus::IdleLimit;
 use crate::bus::post::Source;
 use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};
@@ -261,7 +261,7 @@ fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
 }
 
 fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
-    assert!(matches!(mailbox.next(), Next::Settled { stopped: mark, .. } if mark == stopped));
+    assert_eq!(settle_next(mailbox), stopped);
     mailbox
         .address()
         .inspect(|view| {

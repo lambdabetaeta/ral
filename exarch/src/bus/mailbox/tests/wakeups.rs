@@ -208,13 +208,7 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     // Its idle limit is spent, so only the booking keeps it.
     let (mut helper, text) = wait_out(helper, booking);
     assert_eq!(text, "tick");
-    assert!(matches!(
-        helper.next(),
-        Next::Settled {
-            stopped: false,
-            owes: false
-        }
-    ));
+    settled(&mut helper, false);
     assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
     assert!(journal_of(&address).closed_at().is_some());

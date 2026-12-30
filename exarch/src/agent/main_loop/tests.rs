@@ -16,7 +16,7 @@ mod dispatch;
 mod lifecycle;
 mod probe;
 
-fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
+fn human_exchange(agent: &mut Agent, text: &str) -> Result<Outcome, Cause> {
     if agent.address().parent().is_none() && agent.fleet.launch.policy.returns {
         agent.seed(text.into());
     } else {
@@ -34,11 +34,11 @@ fn fixture_message(from: &crate::bus::AgentMailbox, to: &crate::bus::AgentAddres
     from.message(to, text, note).unwrap();
 }
 
-fn settle(agent: &mut Agent, last: AgentOutcome) {
-    let Next::Settled { stopped, owes } = agent.mailbox.next() else {
-        panic!("an empty job with no pending helpers settles")
-    };
-    agent.settled(stopped, owes, Some(last));
+fn settle(agent: &mut Agent, last: Result<Outcome, Cause>) {
+    assert!(
+        matches!(agent.mailbox.wait(&cause_of(last)), Next::Settled),
+        "an empty job with no pending helpers settles"
+    );
 }
 
 fn close(agent: &Agent) {
@@ -105,7 +105,7 @@ fn ordinary_log_refusal_repairs_and_remains_usable() {
     assert!(agent.is_ready());
     set_provider(&mut agent, replying(&["42"]));
     let outcome = human_exchange(&mut agent, "now admissible");
-    assert!(matches!(outcome, AgentOutcome::Replied));
+    assert!(matches!(outcome, Ok(Outcome::Replied)));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
         .unwrap();
     assert_eq!(agent.address().stop(job).unwrap(), Some(Vec::new()));
     agent.address().say("fresh").unwrap();
-    assert!(matches!(agent.exchange(&exchange), AgentOutcome::Cancelled));
+    assert!(matches!(agent.exchange(&exchange), Ok(Outcome::Cancelled)));
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(agent.address().queued(), ["fresh"]);
     assert!(
@@ -165,7 +165,7 @@ fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
     let since = here(&helper.fleet.log);
     let exchange = helper.take_exchange().expect("the birth task");
     let outcome = helper.exchange(&exchange);
-    assert!(matches!(outcome, AgentOutcome::Failed(Cause::NoReply)));
+    assert!(matches!(outcome, Ok(Outcome::Complete)));
     settle(&mut helper, outcome);
     let report = helper.address().inspect(|view| view.report().cloned());
     assert_eq!(report.unwrap(), Some(Status::Failed(Cause::NoReply)));
@@ -231,13 +231,13 @@ fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let since = here(&agent.fleet.log);
     let panicked = human_exchange(&mut agent, "crash");
     assert!(
-        matches!(&panicked, AgentOutcome::Failed(Cause::Panicked(text)) if text.starts_with(WORKER_PANIC_PREFIX))
+        matches!(&panicked, Err(Cause::Panicked(text)) if text.starts_with(WORKER_PANIC_PREFIX))
     );
     assert!(agent.is_ready());
     settle(&mut agent, panicked);
     set_provider(&mut agent, replying(&["42"]));
     let recovered = human_exchange(&mut agent, "recover");
-    assert!(matches!(recovered, AgentOutcome::Replied));
+    assert!(matches!(recovered, Ok(Outcome::Replied)));
     let told = |r: &Record| matches!(r, Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX));
     assert_eq!(count(&records_since(&agent, since), told), 1);
 }
@@ -618,7 +618,7 @@ fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power() {
     });
     let nudged = agent.ask_at_rest().unwrap().expect("worth asking");
     let outcome = agent.exchange(&nudged);
-    assert!(matches!(outcome, AgentOutcome::Cancelled));
+    assert!(matches!(outcome, Ok(Outcome::Cancelled)));
     assert_eq!(requests(&agent), 1);
     assert!(!agent.body.log.context().any_waiting(), "the list is cut");
     let theirs = agent.take_exchange().expect("the prompt is taken up");
@@ -684,7 +684,7 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
 
     for (reply, left) in [(Reply::stopped("half"), true), (Reply::text("back"), false)] {
         set_provider(&mut agent, claude(Script::new().then(reply)));
-        human_exchange(&mut agent, "go on");
+        let _ = human_exchange(&mut agent, "go on");
         assert_eq!(booked(&agent), left);
     }
 }
@@ -761,7 +761,7 @@ fn a_stop_is_followed_by_the_question_before_the_cache_expires() {
         let mut agent = full(|address| stopped(address, text));
         heard(&mut agent, age);
         let outcome = human_exchange(&mut agent, "go");
-        assert!(matches!(outcome, AgentOutcome::Cancelled));
+        assert!(matches!(outcome, Ok(Outcome::Cancelled)));
         assert_eq!(asks_in_minutes(&agent), wait, "{age}, {text:?}");
     }
     for (text, wait) in [("half an answer", Some(24)), ("", None)] {
@@ -851,7 +851,7 @@ fn the_question_after_a_stop_says_so() {
         assert!(table.contains("\"drop the table\""), "{table}");
         assert!(!table.contains("in hand"), "{table}");
         let outcome = agent.exchange(&question);
-        assert!(matches!(outcome, AgentOutcome::Cancelled));
+        assert!(matches!(outcome, Ok(Outcome::Cancelled)));
         assert_eq!(agent.body.nudges.rest, IdleQuestion::Quiet, "one to a rest");
     }
 }

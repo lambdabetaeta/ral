@@ -540,6 +540,7 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
         Record::Forensic(Forensic::Cancelled),
     ] if third.id == "c3" && fourth.id == "c4" && third.content == fourth.content
         && third.content == "[EXARCH // No result: the deliberation ended before this call ran.]"));
+    assert!(settle_next(&mut session.mailbox));
     let exchange = session.take_exchange().expect("a fresh exchange");
     assert!(!exchange.is_cancelled());
     let outcome = session.deliberate(&exchange);

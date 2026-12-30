@@ -1,4 +1,5 @@
 use super::*;
+use crate::failure::AgentFailure;
 use crate::record::SeedKind;
 
 #[test]
@@ -172,4 +173,46 @@ fn a_cut_leaves_reply_debt_on_disk_without_a_fallback_report() {
     assert_eq!(address.run().written().unwrap(), before);
     assert!(owes(&address));
     assert_eq!(parent.address().queued_posts(), []);
+}
+
+#[test]
+fn a_stopped_helpers_settlement_and_report_are_one_line() {
+    let (_dir, parent) = mailbox();
+    let mut helper = helper_of(&parent, "owed", WAIT);
+    let address = helper.address().clone();
+    let _task = take_with(&mut helper, FollowUp::Job);
+    assert!(address.stop_current());
+    settled(&mut helper, true);
+    let line = commits(&journal_of(&address)).pop().unwrap();
+    assert!(matches!(
+        line.values().as_slice(),
+        [
+            Record::Control(Control::JobSettled { stopped: true, .. }),
+            Record::Control(Control::Status {
+                status: Status::Stopped
+            }),
+            ..
+        ]
+    ));
+    let posted = commits(&journal_of(parent.address())).pop().unwrap();
+    assert_eq!(posted.number(), line.number());
+}
+
+#[test]
+fn a_reply_is_refused_once_the_parent_asks_again_or_the_job_is_stopped() {
+    let (_dir, parent) = mailbox();
+    let mut helper = helper_of(&parent, "first", WAIT);
+    let address = helper.address().clone();
+    let _task = take_with(&mut helper, FollowUp::Job);
+    let reply = || helper.reply(FOValue::Unit, row("reply")).unwrap();
+    parent
+        .message(&address, "again", |_| row("message"))
+        .unwrap();
+    assert_eq!(reply(), Ok(()));
+    assert_eq!(reply(), Err(AgentFailure::AskedAgain));
+    assert!(address.stop_current());
+    assert_eq!(
+        reply(),
+        Err(AgentFailure::NotStarted(CancelCause::Interrupted))
+    );
 }

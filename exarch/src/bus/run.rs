@@ -15,9 +15,9 @@ use crate::provider::ModelSelection;
 use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Refusal, Token, Transient,
-    Unavailable,
+    AgentId, AppendError, Appended, Cause, Commit, Control, ControlState, Cursor, Decision, End,
+    Failure, JobId, Line, LocalRow, Log, NonEmpty, PostId, PreState, RECORD, Record, Refusal,
+    Token, Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -324,10 +324,20 @@ impl Guard<'_> {
                 state.prune_live_agent_posts();
                 for commit in &appended.commits {
                     let (agent, post) = (commit.agent(), PostId::of(commit));
-                    if let Some(post) = state.log.post(agent, post)
-                        && let Some(live) = state.live_agents.get_mut(&agent)
-                    {
+                    let Some(live) = state.live_agents.get_mut(&agent) else {
+                        continue;
+                    };
+                    if let Some(post) = state.log.post(agent, post) {
                         live.arrived(&post.sender);
+                    }
+                    for record in commit.records() {
+                        match record.value() {
+                            Record::Control(Control::Stopped) => live.strike(),
+                            Record::Control(Control::JobSettled { .. } | Control::Cleared) => {
+                                live.since = Instant::now();
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 if let Some((agent, extra)) = arrival

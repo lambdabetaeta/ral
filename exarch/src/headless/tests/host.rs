@@ -265,7 +265,7 @@ fn replied(agent: &AgentAddress, value: i64) -> bool {
 }
 
 #[test]
-fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
+fn a_stop_settles_at_once_and_the_helpers_report_opens_another_job() {
     let script = Script::new()
         .then(Reply::text("waiting for help"))
         .then(Reply::text("thanks for the update"));
@@ -274,14 +274,16 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     assert_eq!(root.stop(stopped_job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "a stop cancels no helper life");
     helper.say("finish your task").unwrap();
-    let commits = wait_settled(&host, 1);
+    let commits = wait_settled(&host, 2);
     assert!(wrote(&commits, &root, |record| matches!(record,
         Record::Display(ViewEvent::SubagentDone { name, outcome: Status::Replied(()), .. })
             if name == "helper")));
     assert!(wrote(&commits, &root, |record| matches!(record,
         Record::Control(Control::JobSettled { job, stopped: true }) if *job == stopped_job)));
+    assert!(wrote(&commits, &root, |record| matches!(record,
+        Record::Control(Control::JobSettled { job, stopped: false }) if *job != stopped_job)));
     let opened = |record: &Record| matches!(record, Record::Control(Control::JobOpened));
-    assert_eq!(count(&commits, root.id(), opened), 1);
+    assert_eq!(count(&commits, root.id(), opened), 2);
     assert!(replied(&helper, 42));
     assert_eq!(root.stop(stopped_job).unwrap(), None, "a settled job");
     assert_eq!(host.end(), [] as [String; 0]);

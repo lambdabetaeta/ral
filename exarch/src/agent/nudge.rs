@@ -218,8 +218,8 @@ impl Nudges {
     fn on_complete(&mut self, facts: &Facts, log: &AgentLog) -> Option<NonEmpty<LocalTranscript>> {
         let mut rows = Vec::new();
         if facts.must_reply {
-            // Past the budget the un-replied finish is accepted; `agent_outcome`
-            // maps it to Failed.  Returning here leaves the edges below armed.
+            // Past the budget the un-replied finish is accepted; the job
+            // then fails with `NoReply`.  Returning here leaves the edges below armed.
             rows.push(self.repair("it ended without a reply".into(), REPLY_MESSAGE, log)?);
         }
         // Edge-triggered: the edge is consumed in the same act as the row's

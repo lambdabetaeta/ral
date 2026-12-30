@@ -966,7 +966,7 @@ mod tests {
             assert!(
                 post.text.starts_with("[scheduled 'last'") && post.text.ends_with("wake for last")
             );
-            assert!(matches!(mailbox.next(), Next::Settled { .. }));
+            assert!(matches!(mailbox.next(), Next::Settled));
         }
     }
 
@@ -1303,10 +1303,7 @@ mod tests {
             assert_eq!(mailbox.address().queued_posts(), []);
             assert!(listed(mailbox).is_empty());
             open_job(mailbox);
-            assert!(matches!(
-                mailbox.next(),
-                Next::Settled { stopped: false, .. }
-            ));
+            assert!(matches!(mailbox.next(), Next::Settled));
         }
     }
 

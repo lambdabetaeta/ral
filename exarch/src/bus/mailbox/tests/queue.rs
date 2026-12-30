@@ -100,6 +100,7 @@ fn a_cancelled_exchange_does_not_take_steering() {
     assert!(address.stop_current());
     assert!(root.drain().front().is_none());
     assert!(exchange.is_cancelled());
+    settled(&mut root, true);
     assert!(matches!(
         take(&mut root).0,
         (

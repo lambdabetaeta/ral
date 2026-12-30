@@ -153,7 +153,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert!(text.starts_with(WORKER_PANIC_PREFIX));
     let told = helper.inspect(|view| (view.report().cloned(), view.owes()));
     assert_eq!(told.unwrap(), (Some(outcome.clone()), false));
-    assert!(matches!(next(&mut parent), Next::Settled { .. }));
+    assert!(matches!(next(&mut parent), Next::Settled));
 
     let commits = run_commits(&run, Some(since));
     let line: Vec<_> = commits

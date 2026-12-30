@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::Agent;
-use crate::agent::testkit::{set_provider, take_job};
+use crate::agent::testkit::{set_provider, settle_next, take_job};
 use crate::agent_directory::AgentDirectory;
 use crate::bus::commits;
 use crate::picture::tests::pictured;
@@ -89,19 +89,29 @@ fn a_stop_ends_the_exchange_and_takes_back_what_is_queued() {
         last_rows(&agent).as_slice(),
         [
             Record::Control(Control::Asked { .. }),
-            Record::Control(Control::Withdrawn { .. })
+            Record::Control(Control::Withdrawn { .. }),
+            Record::Control(Control::Stopped)
         ]
     ));
     drop(exchange);
+    assert!(settle_next(&mut agent.mailbox));
 
     let (_, second) = take_job(&mut agent.mailbox).expect("the waiting post");
     assert!(!second.is_cancelled());
 
-    taken(&agent, &agents, 2, stop());
+    let job = agent
+        .mailbox
+        .inspect(|view| view.mail().job())
+        .unwrap()
+        .expect("a job of its own");
+    taken(&agent, &agents, 2, UserAction::Stop(Some(job)));
     assert!(second.is_cancelled());
     assert!(matches!(
         last_rows(&agent).as_slice(),
-        [Record::Control(Control::Asked { .. })]
+        [
+            Record::Control(Control::Asked { .. }),
+            Record::Control(Control::Stopped)
+        ]
     ));
 }
 
