@@ -35,6 +35,7 @@ use ral_core::authority::grant::value::{Item, Server};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, XdgKind, shown, spelled};
+use ral_core::io::{Sink, Words};
 use ral_core::process::{Scope, ScopeNode, until_a_signal};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
@@ -868,8 +869,9 @@ impl PendingLaunch<'_> {
                 }
                 let host = host(&living);
                 let result = if let &[(root, seed)] = staged {
-                    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-                    let terminal = err.is_terminal();
+                    let words = |to| Words::new(&self.process.stop, to);
+                    let (mut out, mut err) = (words(Sink::Stdout), words(Sink::Stderr));
+                    let terminal = std::io::stderr().is_terminal();
                     let selected = host.directory().selected(root);
                     headless::Headless::new(root, seed, &mut out, &mut err, terminal).run(
                         &host.directory(),

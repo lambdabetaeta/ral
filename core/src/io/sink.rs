@@ -8,14 +8,13 @@ use crate::error::Error;
 use crate::fact::{Count, DecodeCause, DecodeFailure, StateFailure};
 use crate::process::{CancelCause, Cancellation, Scope, ScopeNode, SessionScope, TEARDOWN_GRACE};
 use crate::sync::LockExt as _;
-use std::io;
+use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use {
     std::fs::File,
-    std::io::Write,
     std::mem::ManuallyDrop,
     std::os::windows::io::{AsRawHandle, FromRawHandle as _},
     windows_sys::Win32::{Foundation::ERROR_INVALID_HANDLE, System::Console::GetConsoleMode},
@@ -535,20 +534,43 @@ pub fn write_stdout(scope: &Scope, bytes: &[u8]) -> io::Result<()> {
     Ok(Sink::Stdout.write_under(scope, bytes)?)
 }
 
-/// Write ral's own words. Under a stop a reader has `TEARDOWN_GRACE` to take each
-/// piece; the first failure ends it.
-pub fn say(scope: &Scope, mut to: Sink, mut text: &str) {
-    while !text.is_empty() {
-        let (piece, rest) = text.split_at(text.floor_char_boundary(PIPE_CHUNK));
-        let within = if scope.is_cancelled() {
+/// Write ral's own words by [`Words`].
+pub fn say(scope: &Scope, to: Sink, text: &str) {
+    let _ = Words::new(scope, to).write_all(text.as_bytes());
+}
+
+/// Ral's own words to a sink. Once `scope` is stopped a reader has `TEARDOWN_GRACE` to
+/// take each piece; after the first failure nothing more is tried.
+pub struct Words<'a> {
+    scope: &'a Scope,
+    to: Option<Sink>,
+}
+
+impl<'a> Words<'a> {
+    pub const fn new(scope: &'a Scope, to: Sink) -> Self {
+        Self {
+            scope,
+            to: Some(to),
+        }
+    }
+}
+
+impl Write for Words<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut to = self.to.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let piece = &bytes[..bytes.len().min(PIPE_CHUNK)];
+        let within = if self.scope.is_cancelled() {
             Scope::clone(&SessionScope::default().child_for(TEARDOWN_GRACE))
         } else {
-            scope.shielded(TEARDOWN_GRACE)
+            self.scope.shielded(TEARDOWN_GRACE)
         };
-        if to.write_under(&within, piece.as_bytes()).is_err() {
-            return;
-        }
-        text = rest;
+        to.write_under(&within, piece)?;
+        self.to = Some(to);
+        Ok(piece.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -578,7 +600,7 @@ pub fn without_terminator(bytes: &[u8]) -> &[u8] {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{
-        CapturedBytes, Edge, LINE_CAP, Retained, Sink, WriteFault, tee_with_buffer,
+        CapturedBytes, Edge, LINE_CAP, Retained, Sink, Words, WriteFault, tee_with_buffer,
         without_terminator,
     };
     #[cfg(unix)]
@@ -905,6 +927,22 @@ mod tests {
 
     /// No piece splits a character, and a line of just the cap is whole, even
     /// where its `\r\n` comes in two writes.
+    #[cfg(unix)]
+    #[test]
+    fn after_a_stop_words_that_nobody_reads_are_waited_for_once() {
+        let (_reader, writer) = os_pipe::pipe().unwrap();
+        let full = Sink::File(Arc::new(std::os::fd::OwnedFd::from(writer).into()));
+        let scope = SessionScope::default().child();
+        let mut words = Words::new(&scope, full);
+        scope.cancel(CancelCause::Terminated);
+        let begun = Instant::now();
+        words.write_all(&[0; 1 << 20]).unwrap_err();
+        let waited = begun.elapsed();
+        assert!(waited >= crate::process::TEARDOWN_GRACE, "{waited:?}");
+        words.write_all(b"more").unwrap_err();
+        assert!(begun.elapsed() < waited + crate::process::TEARDOWN_GRACE);
+    }
+
     #[test]
     fn a_long_watched_line_goes_out_in_pieces() {
         let node = SessionScope::default().child();

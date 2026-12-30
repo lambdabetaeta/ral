@@ -28,8 +28,7 @@ pub enum OutputFormat {
     Json,
 }
 
-/// What [`Self::run`] has printed of the run, its totals for the closing `[done]` line, and the
-/// deliberate reply.
+/// What [`Self::run`] has printed of the run, and its totals for the closing `[done]` line.
 pub struct Headless<'a> {
     out: &'a mut (dyn Write + Send),
     err: &'a mut (dyn Write + Send),
@@ -45,9 +44,6 @@ pub struct Headless<'a> {
     /// id, and a cancelled request retaken names it twice.
     turns: u32,
     last_stop: Option<String>,
-    /// The root's deliberate `reply`, kept as a value until the consuming
-    /// projection chooses ral text or [`user_json`].
-    reply: Option<ral_core::data::FOValue>,
     panicked: bool,
     shell_silent: bool,
     fold: Blocks,
@@ -86,7 +82,6 @@ impl<'a> Headless<'a> {
             started: Instant::now(),
             turns: 0,
             last_stop: None,
-            reply: None,
             panicked: false,
             shell_silent: false,
             fold: Blocks::default(),
@@ -121,33 +116,19 @@ impl<'a> Headless<'a> {
             let names = not_given.join(", ");
             self.note(format_args!("exarch: not given: {names}"));
         }
-        let mut r = self.attend(directory);
+        let reply = self.attend(directory);
         self.usage = directory.usage();
         let elapsed = self.started.elapsed();
         // stderr and stdout may be one screen.
         self.end_line();
-        // A write failure here (e.g. a closed pipe) must not report as the clean
-        // success `r` would otherwise carry — text and JSON both project the same
-        // reply the run produced, whether or not the run itself succeeded.
-        let write_err = match format {
-            OutputFormat::Json => {
-                let result = result_json(&self, &r, elapsed);
-                writeln!(self.out, "{result}").err()
+        let written = match (format, &reply) {
+            (OutputFormat::Json, _) => {
+                let result = result_json(&self, &reply, elapsed);
+                writeln!(self.out, "{result}")
             }
-            OutputFormat::Text => match self.write_reply() {
-                Ok(true) => {
-                    // So the next shell prompt lands at column 1.
-                    writeln!(self.out).err()
-                }
-                Ok(_) => None,
-                Err(e) => Some(e),
-            },
+            (OutputFormat::Text, Ok(reply)) => self.write_reply(reply),
+            (OutputFormat::Text, Err(_)) => Ok(()),
         };
-        if let Some(e) = write_err
-            && r.is_ok()
-        {
-            r = Err(format!("writing reply: {e}"));
-        }
         self.note(format_args!("Record: {run_dir}/{}", record::RECORD));
         self.note(format!(
             "[done] {} turns · {:.1}s · {}",
@@ -155,12 +136,13 @@ impl<'a> Headless<'a> {
             elapsed.as_secs_f64(),
             self.usage
         ));
-        r
+        // A reply that nobody got, as on a closed pipe, is no success.
+        reply.and_then(|_| written.map_err(|e| format!("writing reply: {e}")))
     }
 
     /// Print the root's lines since the run began, and what its agents do meanwhile, until the
     /// seed's fate is known.
-    fn attend(&mut self, directory: &AgentDirectory) -> Result<(), String> {
+    fn attend(&mut self, directory: &AgentDirectory) -> Result<FOValue, String> {
         let live = directory.live();
         let begun = live.begun().commit;
         let unread = |why: io::Error| format!("the run's log cannot be read: {why}");
@@ -297,17 +279,14 @@ impl<'a> Headless<'a> {
     fn verdict(
         &mut self,
         certify: impl FnOnce(u64) -> Result<(), Unavailable>,
-    ) -> Result<(), String> {
+    ) -> Result<FOValue, String> {
         match &self.seed {
             Seed::Settled(line, status, _) => {
                 certify(*line).map_err(|why| {
-                    format!("the reply was recorded but could not be certified: {why}")
+                    format!("the outcome was recorded but could not be certified: {why}")
                 })?;
                 match status {
-                    Status::Replied(value) => {
-                        self.reply = Some(value.clone());
-                        Ok(())
-                    }
+                    Status::Replied(value) => Ok(value.clone()),
                     Status::Failed(reason) => Err(reason.to_string()),
                     Status::Stopped => Err("the agent was stopped".into()),
                 }
@@ -325,18 +304,16 @@ impl<'a> Headless<'a> {
         }
     }
 
-    /// Write the deliberate reply whole, a string or bytes as they are, and
-    /// report whether it still owes a newline, as text does.  A unit reply writes nothing.
-    fn write_reply(&mut self) -> io::Result<bool> {
-        let Some(reply) = &self.reply else {
-            return Ok(false);
+    /// Write the deliberate `reply` whole, a string or bytes as they are, and end the line of a
+    /// text, so that the next prompt stands at column 1.  A unit reply writes nothing.
+    fn write_reply(&mut self, reply: &FOValue) -> io::Result<()> {
+        let Some(mut text) = crate::shell_eval::ral_value_whole(reply) else {
+            return Ok(());
         };
-        let Some(text) = crate::shell_eval::ral_value_whole(reply) else {
-            return Ok(false);
-        };
-        self.out.write_all(&text)?;
-        self.out.flush()?;
-        Ok(!matches!(reply, FOValue::Bytes { .. }) && !text.ends_with(b"\n"))
+        if !matches!(reply, FOValue::Bytes { .. }) && !text.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+        self.out.write_all(&text)
     }
 }
 
@@ -388,9 +365,13 @@ fn card_stderr(marks: &[Mark]) -> Vec<String> {
 
 /// The `--output-format json` result object on stdout.  Field names mirror
 /// Claude Code's headless result so a harness can parse either agent
-/// identically; `result` diverges in *type* — `string | object | array | null`,
-/// so a structured reply is not double-encoded into a JSON string.
-fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duration) -> String {
+/// identically; `result` diverges in *type* — any JSON
+/// value, so a structured reply is not double-encoded into a JSON string.
+fn result_json(
+    h: &Headless,
+    reply: &Result<FOValue, String>,
+    elapsed: std::time::Duration,
+) -> String {
     /// The line, its keys in the order harnesses already read.
     #[derive(serde::Serialize)]
     struct Line<'a> {
@@ -421,8 +402,8 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
     let duration_ms = elapsed.as_millis() as u64;
     let line = Line {
         r#type: "result",
-        is_error: r.is_err() || h.panicked,
-        result: h.reply.as_ref().map(|reply| {
+        is_error: reply.is_err() || h.panicked,
+        result: reply.as_ref().ok().map(|reply| {
             RawValue::from_string(user_json(reply)).expect("user JSON is one JSON value")
         }),
         stop_reason: h.last_stop.clone().unwrap_or_else(|| {
@@ -431,7 +412,7 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
             // before producing a `reply`.  The `error` field carries the detail.
             if h.panicked {
                 "panicked".into()
-            } else if r.is_err() {
+            } else if reply.is_err() {
                 "no_reply".into()
             } else {
                 "completed".into()
@@ -447,7 +428,7 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
             cache_read_input_tokens: u.cache_read,
             unreported_turns: u.unreported,
         },
-        error: r.as_ref().err().map(String::as_str),
+        error: reply.as_ref().err().map(String::as_str),
     };
     serde_json::to_string(&line)
         .unwrap_or_else(|_| String::from(r#"{"type":"result","is_error":true}"#))

@@ -24,7 +24,7 @@ mod provider_stream;
 const WAIT: Duration = Duration::from_secs(5);
 const ROOT: AgentId = AgentId::new(1);
 const HELPER: AgentId = AgentId::new(2);
-const UNCERTIFIED: &str = "the reply was recorded but could not be certified: ";
+const UNCERTIFIED: &str = "the outcome was recorded but could not be certified: ";
 
 fn frontend_root(script: Script, returns: bool) -> Agent {
     let mut root = testkit::trunk(returns);
@@ -193,7 +193,7 @@ impl Looks {
 /// The JSON result of a frontend that has seen `commits` and ended with `verdict`.
 fn result_after(
     commits: impl IntoIterator<Item = Commit>,
-    verdict: &Result<(), String>,
+    verdict: &Result<FOValue, String>,
 ) -> serde_json::Value {
     let (mut out, mut err) = (io::sink(), io::sink());
     let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, false);
@@ -208,7 +208,7 @@ fn a_recovered_worker_panic_is_an_error_in_the_json_result() {
     let panic = Forensic::Error {
         text: format!("{WORKER_PANIC_PREFIX}boom"),
     };
-    let result = result_after([row(ROOT, 1, Record::Forensic(panic))], &Ok(()));
+    let result = result_after([row(ROOT, 1, Record::Forensic(panic))], &Ok(FOValue::Unit));
     assert_eq!(result["is_error"], true);
     assert_eq!(result["stop_reason"], "panicked");
 }
@@ -224,7 +224,7 @@ fn only_the_roots_turns_are_counted() {
         };
         row(agent, line, Record::Forensic(started))
     });
-    assert_eq!(result_after(commits, &Ok(()))["num_turns"], 3);
+    assert_eq!(result_after(commits, &Ok(FOValue::Unit))["num_turns"], 3);
 }
 
 /// The shared table of records, then what it lacks: a turn and two calls.
@@ -309,7 +309,7 @@ fn what_the_root_does_after_its_reply_is_not_shown() {
     // It goes on with a helper's report before anyone looks.
     run.happen(ROOT, Transient::Token("noted".into()));
     run.look(&mut h, &[reply, answer(6, "")]);
-    assert_eq!(h.verdict(certifies), Ok(()));
+    assert_eq!(h.verdict(certifies), Ok(FOValue::Unit));
     assert_eq!(String::from_utf8(err).unwrap(), "");
 }
 
@@ -327,7 +327,7 @@ fn cards_and_faults_reach_stderr_and_fail_nothing() {
     run.look(&mut h, &[]);
     take_seed(&mut h);
     h.commit(&status_row(ROOT, 5, Status::Replied(FOValue::Unit)));
-    assert_eq!(h.verdict(certifies), Ok(()));
+    assert_eq!(h.verdict(certifies), Ok(FOValue::Unit));
     assert!(!h.panicked);
     let err = String::from_utf8(err).unwrap();
     for shown in ["a rendered surface", "disk is full"] {
@@ -341,8 +341,8 @@ fn cards_and_faults_reach_stderr_and_fail_nothing() {
 fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
-    let mut h = Headless::new(ROOT, seed_post(), &mut sink_out, &mut sink_err, false);
-    h.reply = Some(FOValue::Map {
+    let h = Headless::new(ROOT, seed_post(), &mut sink_out, &mut sink_err, false);
+    let reply = FOValue::Map {
         entries: vec![
             ("z".into(), FOValue::Int { value: 1 }),
             (
@@ -356,14 +356,14 @@ fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
             ),
         ]
         .into(),
-    });
+    };
     assert_eq!(
-        result_json(&h, &Err("boom".into()), Duration::from_millis(5)),
+        result_json(&h, &Ok(reply), Duration::from_millis(5)),
         concat!(
-            r#"{"type":"result","is_error":true,"result":{"z":1,"a":{"some":"aGk="}},"#,
-            r#""stop_reason":"no_reply","num_turns":0,"duration_ms":5,"total_cost_usd":0.0,"#,
+            r#"{"type":"result","is_error":false,"result":{"z":1,"a":{"some":"aGk="}},"#,
+            r#""stop_reason":"completed","num_turns":0,"duration_ms":5,"total_cost_usd":0.0,"#,
             r#""usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":null,"#,
-            r#""cache_read_input_tokens":null,"unreported_turns":0},"error":"boom"}"#,
+            r#""cache_read_input_tokens":null,"unreported_turns":0}}"#,
         )
     );
 }
@@ -403,8 +403,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
         );
         Ok(())
     });
-    assert_eq!(verdict, Ok(()));
-    assert_eq!(h.reply, Some(FOValue::Unit));
+    assert_eq!(verdict, Ok(FOValue::Unit));
 }
 
 #[test]
@@ -449,7 +448,6 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
             })
             .unwrap_err();
         assert!(why.starts_with(UNCERTIFIED), "{why}");
-        assert!(headless.reply.is_none());
     }
 }
 
