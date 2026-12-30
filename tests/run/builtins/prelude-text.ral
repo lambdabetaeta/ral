@@ -18,6 +18,7 @@ assert_eq 'repeat empty' '' !{repeat $[4] ''}
 # pad-left / pad-right fill to a width and never truncate
 assert_eq 'pad-left' '00042' !{pad-left $[5] '0' '42'}
 assert_eq 'pad-right' 'ab...' !{pad-right $[5] '.' ab}
+assert_eq 'pad-left by a word' 'ababx' !{pad-left $[5] ab x}
 assert_eq 'pad-left exact' '12' !{pad-left $[2] '0' '12'}
 assert_eq 'pad-left overlong' '12345' !{pad-left $[2] '0' '12345'}
 assert_eq 'pad-right overlong' '12345' !{pad-right $[2] '.' '12345'}

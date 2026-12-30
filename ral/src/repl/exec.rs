@@ -30,7 +30,7 @@ const PRINT: PrintParams = PrintParams {
     max_string: 72,
     max_depth: 3,
     min_quote_hashes: 0,
-    quote_bytes: false,
+    quote_bytes: true,
     max_bytes: 64 * 1024,
 };
 
@@ -202,7 +202,7 @@ mod tests {
         let half = "a".repeat(36);
         assert_eq!(
             pretty_print(&record, &PRINT),
-            format!("[\n  out: {half} […elided 128 characters…] {half}\n]")
+            format!("[\n  out: '{half} […elided 128 characters…] {half}'\n]")
         );
     }
 

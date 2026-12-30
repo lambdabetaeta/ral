@@ -432,7 +432,7 @@ pub static WATCH_BUILTIN: &[BuiltinEntry] = &WATCH_BUILTIN_ARR;
 static SURFACE_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("surface"),
     scheme::surface_op,
-    "surface <event>  — forward a tagged variant event to the host's structured-event sink; the identity when no host is installed.",
+    "surface <event>  — forward a tagged variant event to the host's structured-event sink; without one, does nothing.",
     BuiltinBody::Static(misc::builtin_surface),
 )];
 pub static SURFACE_BUILTIN: &[BuiltinEntry] = &SURFACE_BUILTIN_ARR;

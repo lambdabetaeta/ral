@@ -4257,7 +4257,7 @@ After a line that returns, what is printed depends on the result:
 - `Bytes` are written as they are.
 - Any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` alone prints as its text, and a number alone as its digits. Every other value prints in ral's own syntax.
 
-A value in ral's syntax is laid out to the available width, with long lists and deeply nested collections cut short and marked. Inside another value a string is quoted as source (§4.3) and each number stands in its own `$[…]`: `` [name: 'web', ports: [$[80], $[443]], state: `up $[3]] ``.
+A value in ral's syntax is laid out to the available width, with long lists and deeply nested collections cut short and marked. Inside another value a string is quoted as source (§4.3), as are `Bytes`, read as lossy UTF-8, and each number stands in its own `$[…]`: `` [name: 'web', ports: [$[80], $[443]], state: `up $[3]] ``.
 
 So where nothing is cut, a list, record, map or tag made of numbers, `Bool`s, `()`, strings and more of the same prints as one word of ral that evaluates to that value, every `Float` bit for bit. A non-empty map prints, and so pastes back, as a record. Consequently two values do not paste back: a list of maps with different keys, and decoded data that mixes types in one list or map.
 

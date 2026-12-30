@@ -73,8 +73,7 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
 pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     const OP: &str = "_ed-history";
     let prefix = args[0].as_str(OP)?.to_owned();
-    let limit = args[1].expect_int(OP)?;
-    let limit = usize::try_from(limit).ok().filter(|&n| n > 0);
+    let limit = Some(args[1].expect_in::<usize>(OP, 0, i64::MAX)?).filter(|&n| n > 0);
     let enquiry = Enquiry::History { prefix, limit };
     answer::<Vec<String>>(shell, mooring, OP, enquiry).map(|found| found.encode().into())
 }

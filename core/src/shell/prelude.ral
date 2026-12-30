@@ -155,11 +155,11 @@ let drop = { |n items|
 let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range $[0] !{_count 'repeat' $n}}} }
 let _padding = { |w c s|
     let missing = $[$w - !{length !{chars $s}}]
-    if $[$missing > 0] { repeat $missing $c } else { return '' }
+    if $[$missing > 0] { slice !{repeat $missing $c} $[0] $missing } else { return '' }
 }
-## Pad `s` on the left with `c` to width `w`; never truncates.
+## Pad `s` on the left with `c`, repeated, to width `w`; never truncates.
 let pad-left = { |w c s| return "!{_padding $w $c $s}$s" }
-## Pad `s` on the right with `c` to width `w`; never truncates.
+## Pad `s` on the right with `c`, repeated, to width `w`; never truncates.
 let pad-right = { |w c s| return "$s!{_padding $w $c $s}" }
 ## The extension of a path's last component, as an Option: `a.tar.gz` has
 ## `` `some 'gz'``, while `Makefile`, `.bashrc`, `..hidden` and `..` have
@@ -442,22 +442,18 @@ let each-line = { |f|
 ## `bold`, `dim`, or one of `red green yellow blue magenta cyan`. Plain text
 ## unless stdout, where `styled` is called, takes colour.
 let styled = { |style text|
-    if !{_ansi-ok} {
-        let code =
-            if    $[$style == 'reset']   { "\e[0m"    }
-            elsif $[$style == 'bold']    { "\e[1m"    }
-            elsif $[$style == 'dim']     { "\e[2m"    }
-            elsif $[$style == 'red']     { "\e[0;31m" }
-            elsif $[$style == 'green']   { "\e[0;32m" }
-            elsif $[$style == 'yellow']  { "\e[0;33m" }
-            elsif $[$style == 'blue']    { "\e[0;34m" }
-            elsif $[$style == 'magenta'] { "\e[0;35m" }
-            elsif $[$style == 'cyan']    { "\e[0;36m" }
-            else { _refuse "styled: unknown style '$style'" }
-        return "$code$text\e[0m"
-    } else {
-        return $text
-    }
+    let code =
+        if    $[$style == 'reset']   { "\e[0m"    }
+        elsif $[$style == 'bold']    { "\e[1m"    }
+        elsif $[$style == 'dim']     { "\e[2m"    }
+        elsif $[$style == 'red']     { "\e[0;31m" }
+        elsif $[$style == 'green']   { "\e[0;32m" }
+        elsif $[$style == 'yellow']  { "\e[0;33m" }
+        elsif $[$style == 'blue']    { "\e[0;34m" }
+        elsif $[$style == 'magenta'] { "\e[0;35m" }
+        elsif $[$style == 'cyan']    { "\e[0;36m" }
+        else { _refuse "styled: unknown style '$style'" }
+    if !{_ansi-ok} { return "$code$text\e[0m" } else { return $text }
 }
 
 # Editor state — all _ed-* operations are host builtins registered by
