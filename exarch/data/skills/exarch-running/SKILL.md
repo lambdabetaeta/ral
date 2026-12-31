@@ -26,7 +26,7 @@ An exarchate is one exarch process with its agents and their record. `PATH` is i
 - `/detach`, or closing the terminal, leaves it running. `/quit` ends it, and so does a reboot; `--resume` takes it up again.
 - One that a window began, and to which nothing was said, ends with that window.
 - Without a socket, as when `XDG_STATE_HOME` is a very long path, `--detach` and `/detach` are refused.
-- `--detach` prints the folder's name and the exarchate's own. A new one needs `--model` if no model is saved for the folder.
+- `--detach` prints the folder's name and the exarchate's own, and on stderr what its start had to tell, such as an `AGENTS.md` that it skipped. A new one needs `--model` if no model is saved for the folder.
 - `NAME` is the folder's name or path, or the beginning of the exarchate's own name. `attach` needs none when only one is running; `dissolve` always needs one.
 
 ## Resuming

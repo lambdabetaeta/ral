@@ -15,6 +15,7 @@ use ral_core::own::OwnDir;
 use ral_core::path::open_discard;
 use ral_core::process::{CancelCause, Scope, ScopeNode, until_a_signal};
 use ral_core::sync::LockExt as _;
+use ral_core::syntax::printable;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write as _};
@@ -128,6 +129,9 @@ pub(crate) fn detach(
             "no window could ever come to a detached exarchate: {why}"
         ));
     }
+    for why in &window.run_info().told {
+        ral_core::errln!("{}", printable(why));
+    }
     if let Some(words) = words {
         first_words(&mut window, words)?;
     }
@@ -173,7 +177,9 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
                 refused = Some(why);
             }
             WindowEvent::Fault(_, why) => fault = Some(why),
-            WindowEvent::Trouble(trouble) => ral_core::errln!("{trouble}"),
+            WindowEvent::Trouble(why) if !window.run_info().told.contains(&why) => {
+                ral_core::errln!("{}", printable(&why));
+            }
             WindowEvent::Certified if refused.is_none() && window.unsettled().is_empty() => {
                 return Ok(());
             }

@@ -112,6 +112,7 @@ fn served(
             card: Card(Vec::new()),
             resumed: host.resumed().clone(),
             alone: None,
+            told: Vec::new(),
         };
         let provider_source = Arc::clone(host.provider_source());
         let reread = Arc::new(|_: &_| StoreErrors::new());

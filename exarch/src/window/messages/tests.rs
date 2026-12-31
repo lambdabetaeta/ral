@@ -295,6 +295,7 @@ fn to_window() -> Vec<ToWindow> {
                 card: Card(vec![Mark::heading("card")]),
                 resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
                 alone: Some("why".into()),
+                told: vec!["why".into()],
             },
             session: Some(Session {
                 model: "m".into(),

@@ -132,6 +132,8 @@ pub(crate) struct RunInfo {
     pub(crate) resumed: BTreeMap<AgentId, Resumed>,
     /// Why no other window can attach.
     pub(crate) alone: Option<String>,
+    /// What its start had to tell; its first window hears of it as troubles.
+    pub(crate) told: Vec<String>,
 }
 
 #[cfg(test)]
@@ -143,6 +145,7 @@ impl RunInfo {
             card: Card(Vec::new()),
             resumed,
             alone: None,
+            told: Vec::new(),
         }
     }
 }

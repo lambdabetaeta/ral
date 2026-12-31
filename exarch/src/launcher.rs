@@ -67,6 +67,7 @@ impl Launcher {
             card: card::Card(vec![card::Mark::Fields { rows: vec![model] }]),
             resumed: BTreeMap::new(),
             alone: None,
+            told: Vec::new(),
         });
         let window = window.map_err(|why| format!("the window cannot open: {why}"))?;
         Ok(NextWindow::Window(Box::new(window)))

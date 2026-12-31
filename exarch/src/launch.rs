@@ -915,25 +915,27 @@ impl PendingLaunch<'_> {
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
                 let at = host(&living);
+                // What only the start's log heard.
+                let log = run.read(app::STDERR_LOG).unwrap_or_default();
+                let new = String::from_utf8_lossy(log.get(had..).unwrap_or_default());
+                let told = new.lines().filter_map(|line| line.strip_prefix("exarch: "));
+                let told: Vec<_> = told.take(20).map(str::to_owned).collect();
+                for why in &told {
+                    at.directory().live().trouble(why.clone());
+                }
                 let run_info = window::messages::RunInfo {
                     folder: shown(info.folder),
                     run: shown(run.path()),
                     card: card::session::session_card(&info),
                     resumed: at.resumed().clone(),
                     alone,
+                    told,
                 };
                 let account_store = self.process.account_store.clone();
                 let reread = Arc::new(move |store: &_| account_store.refresh(store));
                 let source = Arc::clone(provider_source);
                 let directory = self.answering(at);
                 let hub = window::serve::Hub::new(directory, source, run_info, reread);
-                // What the start had to say, which only its log heard.
-                let log = run.read(app::STDERR_LOG).unwrap_or_default();
-                let new = String::from_utf8_lossy(log.get(had..).unwrap_or_default());
-                let why = new.lines().filter_map(|line| line.strip_prefix("exarch: "));
-                for why in why.take(20) {
-                    host(&living).directory().live().trouble(why.to_owned());
-                }
                 let idle = IdleLimit::After(product.exarchate_idle);
                 if let IdleLimit::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).directory().dissolve_when_idle(idle);

@@ -477,6 +477,7 @@ fn a_link_speaks_before_the_exarchate_greets_and_while_that_takes_long() {
 fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
     let home = Home::new();
     let _model = model(&home);
+    std::fs::create_dir_all(home.at("work/AGENTS.md")).unwrap();
     let done = home
         .exarch(&["--detach", "--prompt", "quince-7c1d"])
         .args(FLAGS)
@@ -484,6 +485,8 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(told.matches("AGENTS.md").count(), 1, "{told}");
     let said = String::from_utf8(done.stdout).unwrap();
     let run = said.trim_end().strip_prefix("work ").expect("its folder");
     let folders = home.folders();
@@ -758,9 +761,10 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_name_that_cannot_be_printed_is_told_on_stderr() {
+fn a_name_that_cannot_be_printed_is_told_on_stderr_and_so_is_what_the_start_skipped() {
     let home = Home::new();
     let _model = model(&home);
+    std::fs::create_dir_all(home.at("work/AGENTS.md")).unwrap();
     let full = std::fs::File::options().write(true).open("/dev/full");
     let done = home
         .exarch(&["--detach"])
@@ -773,6 +777,7 @@ fn a_name_that_cannot_be_printed_is_told_on_stderr() {
     let told = String::from_utf8_lossy(&done.stderr);
     let folders = home.folders();
     assert!(told.contains(&name(&folders[0])), "{told}");
+    assert_eq!(told.matches("AGENTS.md").count(), 1, "{told}");
 }
 
 #[test]
