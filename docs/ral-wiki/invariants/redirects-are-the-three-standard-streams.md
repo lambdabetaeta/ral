@@ -9,7 +9,7 @@ ral has no fd plumbing: stdout and stderr go through the shell's own sinks, neve
 ## Where
 
 - `Redirect<T>` (`Stdin | Stdout | Stderr | StderrToStdout`), `Redirects<T>` (elaborated and evaluated) and `StderrTarget<T>` in `core/src/syntax/redirect.rs`.
-- `REDIRECTS` in `core/src/syntax/lexer.rs` is the table of eight spellings, looked up whole, never parsed numerically; standard error always streams, so `2>` is its one spelling for that; every excluded spelling is refused with advice ([[map/core/syntax|syntax]]).
+- `REDIRECTS` in `core/src/syntax/lexer.rs` is the table of eight spellings, looked up whole, never parsed numerically; standard error always streams, so `2>` is its one spelling for that; every excluded spelling is refused with advice, as is a `2>` spelling that touches the end of anything but a bare word, where the `2` could be text ([[map/core/syntax|syntax]]).
 - Pinned by `redirects_have_exactly_the_eight_spellings` (`core/tests/integration/api/syntax/lexer.rs`).
 
 ## See also

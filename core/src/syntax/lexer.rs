@@ -1400,10 +1400,22 @@ impl<'a> Lexer<'a> {
             }
         }
         let spelling = &self.source[start..self.pos];
-        REDIRECTS
+        let token = REDIRECTS
             .iter()
             .find_map(|&(accepted, op)| (accepted == spelling).then_some(Token::Redirect(op)))
-            .ok_or_else(|| Self::error(self.finish(span), Self::redirect_refusal(spelling)))
+            .ok_or_else(|| Self::error(self.finish(span), Self::redirect_refusal(spelling)))?;
+        // Glued to a unit, the digit could as well be the end of its text.
+        if self.unit_end == Some(start) && spelling.starts_with('2') {
+            return Err(Self::error(
+                self.finish(span),
+                format!(
+                    "`{spelling}` touches what comes before it: with a space before the `2` \
+                     it redirects standard error; a `2` meant as an argument stands alone, \
+                     as in `echo 2 > file`"
+                ),
+            ));
+        }
+        Ok(token)
     }
 
     /// After `<<`: the bash forms that look like here-strings.
@@ -1826,6 +1838,24 @@ mod tests {
                 (&source, spelling, "is not one of ral's redirects"),
                 (&source, spelling, "`2>&1`"),
             ]);
+        }
+    }
+
+    /// After anything but a bare word, which would take the digit, `2>` could
+    /// mean either thing.
+    #[test]
+    fn a_digit_redirect_touching_a_unit_is_refused() {
+        for unit in [
+            "'a'", "\"a\"", "#'a'#", "$(x)", "$h[k]", "$[1]", "!{a}", "{a}", "[a]", ")",
+        ] {
+            for spelling in ["2>", "2>>", "2>&1"] {
+                let source = format!("cmd {unit}{spelling} f");
+                refuses(&[(&source, spelling, "a space before the `2`")]);
+                lex(&format!("cmd {unit} {spelling} f")).expect(unit);
+            }
+        }
+        for source in ["cmd a2>f", "cmd $x2>f", "cmd `ok2>f", "cmd \"a\">f"] {
+            lex(source).expect(source);
         }
     }
 

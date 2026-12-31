@@ -1475,6 +1475,7 @@ A redirect's operand is any atom, so a path held in a record is read where it is
 - `1>`, `02>`, `2>&01` and bash's `&> file`, `>& file` and `|&` are parse errors (P0001) that name the ral spelling.
 - So are `3>`, `4<`, `>&5` and every other numbered descriptor: ral has no descriptors beyond the three streams, and no facility for managing a program's inherited handles. A number meant as an argument takes a space, as in `echo 1 > file`.
 - `2>~` is refused: standard error always streams, and is written `2>`.
+- `2>`, `2>>` and `2>&1` take a space before them after quoted text, `$(name)`, or a closing bracket: `echo "a"2>f` is refused (P0001). In `echo a2>f` the `2` is part of the word `a2`.
 - `1>&2` and `>&2` are refused too. A diagnostic is what `warn` is for, and `2>&1` is the other direction.
 
 **One destination a stream.** Each stream may be redirected once (`cmd > a > b` is refused). Where a stream goes does not depend on the order of the redirects: `cmd 2>&1 > f` and `cmd > f 2>&1` both send both streams to `f`.
