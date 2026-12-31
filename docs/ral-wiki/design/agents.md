@@ -53,7 +53,7 @@
 ## Harness acts are builtins
 
 - **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, posting, scheduling, pinning and replying are ral builtins that enquire of the host.
-- `exarch-agents` offers `list`, `start`, `listen`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows every living agent of the exarchate, for each may be tagged.
+- `exarch-agents` offers `list`, `start`, `listen`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows every living agent of the exarchate, so that one finds whom to tag; a listener is listed, and may not be tagged.
 - `exarch-board` offers `post`, `post-value`, `browse` and `read`.
 - `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]). `exarch-config` asks the person for a change of the config ([[design/exarch-config-dir|exarch-config-dir]]). `mcp-list` and `mcp-call` enquire of the host too, but act on the world ([[design/mcp|mcp]]).
 

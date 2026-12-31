@@ -473,7 +473,7 @@ fn a_listeners_timer_wakes_it_holds_no_job_open_and_is_cleared_with_its_memory()
 }
 
 #[test]
-fn a_blown_fuse_leaves_events_and_rings_unread_until_a_person_speaks_or_clears() {
+fn a_blown_fuse_leaves_events_and_wakeups_unread_until_a_person_speaks_or_clears() {
     let root = Agent::for_test("system").unwrap();
     let mut ear = root.listening_child("chat", listening("c0")).unwrap();
     let chat = ear.address().clone();
@@ -481,7 +481,7 @@ fn a_blown_fuse_leaves_events_and_rings_unread_until_a_person_speaks_or_clears()
     let add = calls(&["exarch-schedules `add [trigger: `after '1s', label: 'r', prompt: 'RING']"]);
     let last = calls(&["to-string 'x'"]).meanwhile(move || {
         late.hear("EVENT-2".into(), Some("c2".into())).unwrap();
-        // Until the timer has rung.
+        // Until the booking has fallen due.
         std::thread::sleep(Duration::from_millis(1500));
     });
     let script = [add, calls(&["to-string 'y'"]), last]

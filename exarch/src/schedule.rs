@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// The longest a loop sleeps toward a wall-clock instant: its clock stops while the machine
-/// sleeps, so after a wake a fire is late by at most this.
+/// sleeps, so after a wake a parked loop fires at most this late.
 pub(crate) const WALL_CHECK: Duration = Duration::from_mins(1);
 
 pub(crate) const RESUME_LABEL: &str = "provider-reset";
