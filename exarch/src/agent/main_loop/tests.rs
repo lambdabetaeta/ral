@@ -383,6 +383,25 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
     }
 }
 
+/// A reset that fell due behind a prompt asks nothing once the prompt is answered.
+#[test]
+fn an_answer_retires_a_reset_wakeup_that_still_waits() {
+    let mut agent = full(|_| Script::new().then(Reply::text("done")));
+    let soon = crate::schedule::Trigger::After(Duration::from_hours(1));
+    let origin = ScheduleOrigin::ProviderReset;
+    let carry_on = "carry on".into();
+    crate::agent::testkit::book(&agent.mailbox, &soon, carry_on, RESUME_LABEL, origin).unwrap();
+    agent.address().say("a prompt").unwrap();
+    let later = jiff::Timestamp::now()
+        .checked_add(Duration::from_hours(2))
+        .unwrap();
+    agent.mailbox.fire_at(later).unwrap();
+    assert_eq!(agent.address().queued_posts().len(), 2);
+    let theirs = agent.take_exchange().expect("the prompt is taken up");
+    let _ = agent.exchange(&theirs);
+    assert_eq!(agent.address().queued_posts(), []);
+}
+
 #[test]
 fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
     for owed in [false, true] {

@@ -13,8 +13,7 @@ use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
     Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
-    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Unavailable, joined, or_a_picture,
-    quiesce_rows,
+    SeedKind, Sender, ShellLocation, SideRow, Unavailable, joined, or_a_picture, quiesce_rows,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -625,27 +624,9 @@ fn retire_resets(draft: &mut Draft, options: &ResumeOptions, id: AgentId) -> io:
     if options.resume_on_reset {
         return Ok(());
     }
-    let state = draft.replay.control(id);
-    let unschedule = state
-        .schedules()
-        .iter()
-        .filter(|(_, schedule)| schedule.origin == ScheduleOrigin::ProviderReset)
-        .map(|(label, _)| LocalControl::Unscheduled {
-            label: label.into(),
-        });
-    let withdraw = NonEmpty::collect(state.mail().pending().filter_map(|(id, post)| {
-        matches!(
-            post.sender,
-            Sender::Wakeup {
-                origin: ScheduleOrigin::ProviderReset,
-                ..
-            }
-        )
-        .then_some(id)
-    }))
-    .map(|posts| LocalControl::Withdrawn { posts });
-    let rows = NonEmpty::collect(unschedule.chain(withdraw).map(LocalRow::Control));
+    let rows = draft.replay.control(id).reset_retirement();
     rows.map_or(Ok(()), |rows| {
+        let rows = rows.map(LocalRow::Control);
         push(draft, Line::Local { agent: id, rows }).map(drop)
     })
 }

@@ -227,7 +227,7 @@ impl Agent {
                         left, say so";
             let note = vec![Forensic::SystemNote { text: text.into() }.into()];
             // The emitter's fault tells of a failure.
-            let _ = self.mailbox.unschedule(RESUME_LABEL, note);
+            let _ = self.mailbox.retire_reset(note);
         }
         self.body.nudges.rest = match ended {
             Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),

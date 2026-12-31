@@ -7,8 +7,9 @@ use super::super::surface_notice;
 use super::{Actor, AgentAddress, AgentMailbox, PostDetail};
 use crate::failure::ScheduleFailure;
 use crate::record::{
-    AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
-    PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
+    AgentId, Authored, Brief, ControlState, Forensic, LocalControl, LocalPost, LocalRow,
+    LocalSender, NonEmpty, PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow,
+    Unavailable,
 };
 use crate::schedule::unix_ms;
 use jiff::Timestamp;
@@ -361,6 +362,20 @@ impl AgentMailbox {
         let _ = guard.local(self.id(), line(removed, tail), None, None)?;
         drop(guard);
         Ok(true)
+    }
+
+    /// Retire the provider reset, booked or waiting, with `tail`; nothing where there is none.
+    pub(crate) fn retire_reset(&self, tail: Vec<SideRow>) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        let state = guard.log.control(self.id());
+        let Some(retired) = state.and_then(ControlState::reset_retirement) else {
+            return Ok(());
+        };
+        let rows = rows_of(retired, tail.into_iter().map(Authored::from));
+        let _ = guard.local(self.id(), rows, None, None)?;
+        drop(guard);
+        Ok(())
     }
 
     /// Write `control` and `tail` as one line: its number.

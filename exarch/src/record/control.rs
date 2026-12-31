@@ -2,8 +2,8 @@
 
 use super::{
     AgentCommand, AgentId, Brief, FolderChange, FolderOutcome, Listening, LocalControl, LocalPost,
-    LocalSender, Mail, Model, ModelSelection, PostId, Proposal, RecordedFolder, ScheduleOrigin,
-    Schedules,
+    LocalSender, Mail, Model, ModelSelection, NonEmpty, PostId, Proposal, RecordedFolder,
+    ScheduleOrigin, Schedules, Sender,
 };
 use crate::card::Card;
 use std::collections::BTreeMap;
@@ -41,6 +41,21 @@ impl ControlState {
             model: Model::new(selected),
             name: name.into(),
         }
+    }
+
+    /// What retires a provider reset: its bookings, and the wakeups of it still pending.
+    pub(crate) fn reset_retirement(&self) -> Option<NonEmpty<LocalControl>> {
+        let reset = |origin| origin == ScheduleOrigin::ProviderReset;
+        let unschedule = (self.schedules.iter())
+            .filter(|(_, schedule)| reset(schedule.origin))
+            .map(|(label, _)| LocalControl::Unscheduled {
+                label: label.into(),
+            });
+        let pending = self.mail.pending().filter_map(|(id, post)| {
+            matches!(post.sender, Sender::Wakeup { origin, .. } if reset(origin)).then_some(id)
+        });
+        let withdraw = NonEmpty::collect(pending).map(|posts| LocalControl::Withdrawn { posts });
+        NonEmpty::collect(unschedule.chain(withdraw))
     }
 
     pub(super) fn step_local(
