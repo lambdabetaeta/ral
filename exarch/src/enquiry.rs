@@ -14,15 +14,19 @@ use ral_core::data::datum::{
     self, Datum, UnsignedInt, bare, exact_keys, field, record_map, tag, tagged, unknown_tag, untag,
 };
 use ral_core::data::{Bytes, FOValue};
-use ral_core::fact::{
-    ActualValue, DecodeCause, DecodeFailure, Expected, RegexCause, RegexFailure, ValueShape,
-};
+use ral_core::fact::{ActualValue, DecodeCause, DecodeFailure, Expected, ValueShape};
 use ral_core::memoized_ty;
 use ral_core::protocol::{Marshalled, RecordedGrants};
+use ral_core::shell::builtins::util::regex_failure;
 use ral_core::ty::{Ty, Typed, closed_record};
 use regex::Regex;
 
-#[derive(Datum)]
+#[derive(Datum, strum::EnumDiscriminants)]
+#[strum_discriminants(
+    name(Ask),
+    derive(strum::Display, strum::VariantArray),
+    strum(serialize_all = "kebab-case")
+)]
 pub(crate) enum Request {
     Agents(AgentsRequest),
     Schedules(SchedulesRequest),
@@ -86,14 +90,6 @@ pub(crate) enum AgentsRequest {
 const START: &str = "start";
 const LISTEN: &str = "listen";
 
-impl Family for AgentsRequest {
-    const CLASS: &'static str = "agents";
-
-    fn request(self) -> Request {
-        Request::Agents(self)
-    }
-}
-
 /// A model's `exarch-agents` argument. The builtin marshals the parent for `start`, and works out
 /// the grant for `listen`.
 pub(crate) enum Word {
@@ -145,10 +141,7 @@ impl<T: Datum> Datum for Launch<T> {
         };
         let mut entries = entries.into_inner();
         entries.push(("grant".into(), self.grant.encode()));
-        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-        FOValue::Map {
-            entries: entries.into(),
-        }
+        record_map(entries)
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
@@ -582,14 +575,9 @@ impl Datum for Grep {
         exact_keys(v, &["pattern", "over"])?;
         let pattern: String = field(v, "pattern")?;
         Ok(Self {
-            pattern: Regex::new(&pattern).map_err(|e| {
-                let cause = match e {
-                    regex::Error::Syntax(detail) => RegexCause::Syntax(detail),
-                    regex::Error::CompiledTooBig(limit) => RegexCause::CompiledTooBig(limit.into()),
-                    other => RegexCause::Unclassified(other.to_string()),
-                };
-                DecodeFailure::new(DecodeCause::Regex(RegexFailure { pattern, cause }))
-                    .field("pattern")
+            pattern: Regex::new(&pattern).map_err(|why| {
+                let cause = DecodeCause::Regex(regex_failure(&pattern, &why));
+                DecodeFailure::new(cause).field("pattern")
             })?,
             scope: field(v, "over")?,
         })

@@ -10,7 +10,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use std::fmt::Write as _;
 
-use super::{Dispatch, EnquiryAction, recording, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, recording, refuse};
 
 fn refused(verb: &'static str, cause: ContextFailure) -> Error {
     super::failure(&ExarchFailure::Context(cause)).with_context(verb)
@@ -73,7 +73,8 @@ impl Dispatch<'_> {
         let all = gists
             .iter()
             .fold(gists.first.span, |all, gist| all.hull(gist.span));
-        let turns = all.to_string();
+        let turns: Vec<_> = gists.iter().map(|gist| gist.span.to_string()).collect();
+        let turns = turns.join(", ");
         // Also where a count since the nudge says that there is more room.
         let fill =
             self.body.nudges.history.one_is_enough() || self.reading()?.past_forced_threshold();
@@ -103,7 +104,6 @@ impl Dispatch<'_> {
         if self.body.nudges.asking() && reading.suffices() {
             self.body.nudges.rest = IdleQuestion::Asking(0);
         }
-        sync_answer(&self.body.log)?;
         let mut answer = self.reckoning(&taken, reading);
         if let Some((count, span)) = under {
             let _ = write!(

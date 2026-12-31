@@ -1,88 +1,32 @@
 //! Per-agent resolution of the launch's prompt: the builtin index filtered by
 //! the agent's own grants, its name, and the sections those grants teach.
 
+use crate::agent::enquiry::refusal;
+use crate::bus::AgentIdentity;
+use crate::enquiry::Ask;
 use crate::mcp::Address;
 use crate::prompt::{BUILTIN_INDEX_PLACEHOLDER, NAME_PLACEHOLDER};
 use crate::provider::roles::Roles;
-use std::borrow::Cow;
 use std::collections::BTreeSet;
-
-/// One agent's construction-fixed authorities — the same facts the enquiries reads
-/// when refusing, so prompt and refusal cannot disagree.
-pub(crate) struct Grants<'a> {
-    /// The parent of an agent that was given a task.
-    pub spawned: Option<&'a str>,
-    pub posts: bool,
-    pub returns: bool,
-    pub spawns: bool,
-    pub roles: &'a Roles,
-    /// The MCP servers that the config files and `--extend` name.
-    pub mcp: &'a BTreeSet<Address>,
-}
-
-/// Each grant admits a family of verbs to the index and, where the family has
-/// one, a prompt section teaching it: `(held, verbs, section)`. In section
-/// order — the return contract last, where recency carries. Both filters are
-/// prompt-only; the enquiries remains the runtime authority, this spares the model
-/// a step finding out.
-///
-/// `exarch-agents` is one builtin covering two grants that do not coincide: `start`
-/// needs spawn fuel, but `reply`/`await` need only a returning role — a leaf
-/// agent with no fuel left still holds `reply`. So the verb name is withheld
-/// only when *neither* grant holds, while the sections that teach it each
-/// gate on their own grant alone.
-type Section = Option<(&'static str, Cow<'static, str>)>;
-fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 7] {
-    let returns = g.returns;
-    [
-        (g.spawns || returns, &["exarch-agents"], None),
-        (
-            g.spawns,
-            &[],
-            Some((
-                "Agents",
-                Cow::Borrowed(include_str!("../../data/agents.md")),
-            )),
-        ),
-        (
-            g.spawns && !g.roles.is_empty(),
-            &[],
-            Some(("Roles", Cow::Owned(g.roles.prompt()))),
-        ),
-        (
-            !g.mcp.is_empty(),
-            &[],
-            Some(("MCP servers", Cow::Owned(servers(g.mcp)))),
-        ),
-        (
-            g.posts,
-            &["exarch-board"],
-            Some((
-                "Message board",
-                Cow::Borrowed(include_str!("../../data/board.md")),
-            )),
-        ),
-        (
-            g.spawned.is_some(),
-            &[],
-            g.spawned.map(|parent| {
-                let taught = include_str!("../../data/spawned.md").replace("{PARENT}", parent);
-                ("Spawned", Cow::Owned(taught))
-            }),
-        ),
-        (
-            returns,
-            &[],
-            Some(("Reply", Cow::Borrowed(include_str!("../../data/reply.md")))),
-        ),
-    ]
-}
+use strum::VariantArray as _;
 
 fn servers(mcp: &BTreeSet<Address>) -> String {
     let listed: Vec<_> = mcp.iter().map(|address| format!("\n- {address}")).collect();
     let about = "You may call these MCP servers, which `mcp-list` and `mcp-call` take by address; \
                  a token saved for one goes with each call to it:\n";
     format!("{about}{}", listed.concat())
+}
+
+/// The verbs that ask `asked`.
+fn verbs(asked: Ask) -> Vec<String> {
+    match asked {
+        Ask::McpList | Ask::McpCall => vec![asked.to_string()],
+        // The library's tasks and goal are pins.
+        Ask::Pins => ["exarch-pins", "exarch-tasks", "exarch-goal"]
+            .map(String::from)
+            .into(),
+        _ => vec![format!("exarch-{asked}")],
+    }
 }
 
 /// Every verb the product installs, resolved once from a booted engine's
@@ -121,20 +65,15 @@ impl BuiltinIndex {
     }
 
     /// The index section for one agent: names only, since the agent
-    /// `explain`s any one for its docs on demand, minus every family whose
-    /// grant is absent.
-    fn section(&self, grants: &Grants) -> String {
-        let families = families(grants);
-        let withheld = |name: &str| {
-            families
-                .iter()
-                .any(|(held, verbs, _)| !held && verbs.contains(&name))
-        };
-        let names: Vec<&str> = self
-            .names
-            .iter()
+    /// `explain`s any one for its docs on demand, minus those it is refused.
+    fn section(&self, who: &AgentIdentity) -> String {
+        let withheld: BTreeSet<String> = (Ask::VARIANTS.iter())
+            .filter(|&&ask| refusal(who, ask).is_some())
+            .flat_map(|&ask| verbs(ask))
+            .collect();
+        let names: Vec<&str> = (self.names.iter())
+            .filter(|&name| !withheld.contains(name))
             .map(String::as_str)
-            .filter(|n| !withheld(n))
             .collect();
         format!(
             "Every builtin and prelude function, by name: call `explain <name>` for any one's signature and docs:\n\n{}",
@@ -142,23 +81,51 @@ impl BuiltinIndex {
         )
     }
 
-    /// Resolve `template` for one agent: fill both placeholders — the
-    /// grant-filtered index and the agent's own name — then append each held
-    /// family's section. A fresh model therefore sees neither a verb nor a
-    /// prompt section it is certain to be refused.
+    /// Resolve `template` for one agent: fill both placeholders, the index and
+    /// the agent's own name, then append what its authorities teach, the return
+    /// contract last, where recency carries. A fresh model therefore sees
+    /// neither a verb nor a section it is certain to be refused.
     ///
-    /// The name is unconditional where the family sections are not: an agent
-    /// with no fuel and no return still appears in every roster and can still
-    /// be messaged, so it still needs to know which row is its own.
-    pub(crate) fn apply(&self, template: &str, grants: &Grants, name: &str) -> String {
+    /// The name is unconditional: an agent with no fuel and no return still
+    /// appears in every roster and can still be messaged.
+    pub(crate) fn apply(
+        &self,
+        template: &str,
+        who: &AgentIdentity,
+        roles: &Roles,
+        mcp: &BTreeSet<Address>,
+    ) -> String {
         let mut resolved = template
-            .replace(BUILTIN_INDEX_PLACEHOLDER, &self.section(grants))
-            .replace(NAME_PLACEHOLDER, name);
-        for (held, _, section) in families(grants) {
-            if let (true, Some((heading, body))) = (held, section) {
-                append_section(&mut resolved, heading, &body);
+            .replace(BUILTIN_INDEX_PLACEHOLDER, &self.section(who))
+            .replace(NAME_PLACEHOLDER, &who.name);
+        let mut teach = |held: bool, heading: &str, body: &str| {
+            if held {
+                append_section(&mut resolved, heading, body);
             }
+        };
+        let may = |ask| refusal(who, ask).is_none();
+        let spawns = who.fuel > 0;
+        // A listener's shell is no snapshot.
+        let spawned = who.parent().filter(|_| !who.listens());
+        teach(may(Ask::Pins), "Tasks", include_str!("../../data/tasks.md"));
+        teach(
+            may(Ask::Give) && may(Ask::Config),
+            "The person",
+            include_str!("../../data/person.md"),
+        );
+        teach(spawns, "Agents", include_str!("../../data/agents.md"));
+        teach(spawns && !roles.is_empty(), "Roles", &roles.prompt());
+        teach(!mcp.is_empty(), "MCP servers", &servers(mcp));
+        teach(
+            may(Ask::Board),
+            "Message board",
+            include_str!("../../data/board.md"),
+        );
+        if let Some(parent) = spawned {
+            let taught = include_str!("../../data/spawned.md").replace("{PARENT}", &parent.name);
+            teach(true, "Spawned", &taught);
         }
+        teach(who.returns(), "Reply", include_str!("../../data/reply.md"));
         resolved
     }
 }

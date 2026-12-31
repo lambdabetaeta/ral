@@ -195,7 +195,6 @@ fn assemble_spine(
             },
         ),
         (Some("Builtins"), BUILTIN_INDEX_PLACEHOLDER.to_string()),
-        (Some("Tasks"), include_str!("../data/tasks.md").into()),
         (
             Some("Context management"),
             include_str!("../data/context.md").into(),

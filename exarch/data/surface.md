@@ -15,7 +15,3 @@ A `role` is `` `plain ``, `` `strong ``, `` `ok ``, `` `warn ``, `` `bad ``, `` 
     exarch-surface `card [`text [spans: [[role: `code, text: $text]]]]
 
 `explain exarch-surface` has the rest of the marks and their rules.
-
-## Asking for more
-
-What your grant withholds only the user can give. If a denial, a variable that is set but not given, or a provider that is not there stops the work, ask with `exarch-config`, whose help says how.

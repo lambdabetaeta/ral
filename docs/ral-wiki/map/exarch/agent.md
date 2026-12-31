@@ -35,7 +35,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/command.rs`: `take_front` and `Decision`, the attending loop's command projection.
 - `agent/living_grant.rs`: `Fleet::renew` puts a new grant into the `Recipe`; `Agent::take_grant` lays it, before each request and command, and `Agent::new_grant` tells of it.
 - `agent/folder_host.rs`: `FolderHost`, the folders as the agent layer knows them, `Rebind`, `RebindOutcome` and `Agent::change_folders`.
-- `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.
+- `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, the prompt's builtin index and sections, which name nothing that `refusal` (`agent/enquiry.rs`) refuses the agent.
 - The enquiry handler (`agent/enquiry.rs`, `agent/enquiry/`) and tool dispatch (`agent/tools.rs`) are on [[map/exarch/tools|tools]].
 
 ## Children

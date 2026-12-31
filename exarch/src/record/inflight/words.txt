@@ -158,6 +158,8 @@ exarch: agent: you have replied already
 exarch: agent: your parent has asked again; end this turn, and answer that
 exarch: agent: until the next message only `exarch-context` is answered
 exarch: agent: strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules
+exarch: agent: only the agent that the person speaks to may ask this: tell your parent
+hint: a file can be named in your reply, so that your parent can give it
 exarch: agent: stopped before this was done (interrupted)
 exarch: agent: agent 'hunter' has no reply
 exarch: agent: agent 'hunter' stopped without a reply

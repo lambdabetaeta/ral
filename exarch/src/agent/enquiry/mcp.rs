@@ -1,6 +1,6 @@
 //! `mcp-list` and `mcp-call`: the requests leave from the host, so no token reaches a shell.
 
-use super::{Dispatch, EnquiryAction, failure, recording, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, failure, recording, refuse};
 use crate::enquiry::McpCall;
 use crate::failure::{ExarchFailure, McpFailure};
 use crate::mcp::{Address, Server};
@@ -37,7 +37,6 @@ impl Dispatch<'_> {
         let (server, request) =
             prepared.map_err(|why| refuse(self.owner, act, Some(&subject), told(why, &asked)))?;
         self.stand(None, act, Some(&subject), String::new())?;
-        sync_answer(&self.body.log)?;
         // Dismissed meanwhile, it sends nothing more.
         let live = self.body.log.emitter().admit();
         live.map_err(|why| recording(&why))?;

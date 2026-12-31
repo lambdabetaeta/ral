@@ -10,11 +10,10 @@ use std::os::unix::fs::symlink as link;
 #[cfg(windows)]
 use std::os::windows::fs::symlink_file as link;
 
-const HEADINGS: [&str; 9] = [
+const HEADINGS: [&str; 8] = [
     "Ral",
     "Editing",
     "Builtins",
-    "Tasks",
     "Context management",
     "Host",
     "Workspace",

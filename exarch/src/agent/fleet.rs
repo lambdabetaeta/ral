@@ -3,13 +3,17 @@
 use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
-use crate::agent::index::{BuiltinIndex, Grants};
+use crate::agent::index::BuiltinIndex;
 use crate::bus::{AgentIdentity, ReportsTo, Run, WORKER_PANIC_PREFIX, panic_msg};
+use crate::mcp::Address;
 use crate::record::AgentId;
+use ral_core::authority::grant::value::Server;
 use ral_core::own::OwnDir;
 use ral_core::process::{Scope, SessionScope};
+use ral_core::protocol::probe::Grants;
 use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
 use ral_core::sync::LockExt;
+use std::collections::BTreeSet;
 #[cfg(test)]
 use std::sync::OnceLock;
 use std::{
@@ -93,6 +97,14 @@ impl Launch {
         AgentIdentity::new(id, name, fuel, parent.home(), reports_to)
     }
 
+    /// The MCP servers that `grants` reaches.
+    pub(super) fn servers(&self, grants: &Grants) -> BTreeSet<Address> {
+        let named = (self.policy.mcp_servers)().into_iter();
+        named
+            .filter(|server| grants.reaches(Server::Mcp(server.to_string())))
+            .collect()
+    }
+
     pub(crate) fn prompt_for(
         &self,
         template: &str,
@@ -106,19 +118,8 @@ impl Launch {
         if self.policy.tools.is_empty() {
             own
         } else {
-            self.index.apply(
-                &own,
-                &Grants {
-                    // A listener's shell is no snapshot.
-                    spawned: (who.parent().filter(|_| !who.listens())).map(|parent| &*parent.name),
-                    posts: !who.listens(),
-                    returns: who.returns(),
-                    spawns: who.fuel > 0,
-                    roles: &self.policy.roles,
-                    mcp: &(self.policy.mcp_servers)(),
-                },
-                &who.name,
-            )
+            let servers = self.servers(engine.grants());
+            (self.index).apply(&own, who, &self.policy.roles, &servers)
         }
     }
 }

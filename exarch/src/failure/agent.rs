@@ -50,6 +50,9 @@ pub(crate) enum AgentFailure {
         "strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules"
     )]
     Listener,
+    /// Asked by a helper of what is the person's agent's alone.
+    #[error("only the agent that the person speaks to may ask this: tell your parent")]
+    PersonsAgent,
     /// What is wrong with the grant of a `` `listen ``.
     #[error("`listen is refused: {0}")]
     ListenGrant(String),
@@ -196,6 +199,9 @@ impl AgentFailure {
             Self::NoFuel => vec![
                 "you may still stop a descendant's exchange or dismiss one of your own helpers"
                     .into(),
+            ],
+            Self::PersonsAgent => vec![
+                "a file can be named in your reply, so that your parent can give it".into(),
             ],
             Self::NameTaken(_) => vec![
                 "pick another name, or wait for its owner to finish teardown; names stay reserved through teardown"

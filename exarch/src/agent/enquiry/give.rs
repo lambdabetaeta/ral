@@ -1,6 +1,6 @@
 //! `exarch-give`: a file that the agent hands to the user.
 
-use super::{Dispatch, EnquiryAction, failure, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, failure, refuse};
 use crate::app::FILES;
 use crate::enquiry::Give;
 use crate::failure::{ExarchFailure, GiveFailure};
@@ -25,17 +25,12 @@ impl Dispatch<'_> {
             refuse(self.owner, act, subject, error)
         })?;
         self.stand(None, act, Some(&kept), path)?;
-        // The script may delete the file next.
-        sync_answer(&self.body.log)?;
         Ok(kept.encode())
     }
 
     /// Keep `bytes` among the exarchate's files: the name they were kept under, and where.
     fn keep(&self, name: &str, bytes: &[u8]) -> Result<(String, String), GiveFailure> {
         portable_name(name).map_err(GiveFailure::Name)?;
-        if self.owner.address().parent().is_some() {
-            return Err(GiveFailure::Helper);
-        }
         if bytes.len() > TEXT_LIMIT {
             return Err(GiveFailure::Heavy);
         }

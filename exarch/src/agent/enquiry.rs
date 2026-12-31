@@ -3,7 +3,7 @@
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::bus::{Actor, AgentIdentity, AgentLog, AgentMailbox};
-use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
+use crate::enquiry::{AgentsRequest, Ask, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     AgentId, Authored, EnquiryAction, NonEmpty, SideRow, Unavailable, ViewEvent, act_line,
@@ -90,7 +90,8 @@ impl<'a> Dispatch<'a> {
         self.acts.push((act, subject.map(str::to_string), newborn));
     }
 
-    /// Commit `effect` with the act's row, then count the act as done.
+    /// Commit `effect` with the act's row, count the act as done and certify it, before the
+    /// script may act on the answer.
     fn stand(
         &mut self,
         effect: Option<Authored>,
@@ -113,7 +114,7 @@ impl<'a> Dispatch<'a> {
                 .map_err(|why| recording(&why))?,
         );
         self.stood(act, subject, None);
-        Ok(())
+        sync_answer(&self.body.log)
     }
 }
 
@@ -173,6 +174,20 @@ mod mcp;
 mod pins;
 mod schedules;
 
+/// Why `who` is refused `asked`, if it is; its prompt then does not name it.
+pub(super) fn refusal(who: &AgentIdentity, asked: Ask) -> Option<AgentFailure> {
+    match asked {
+        Ask::Give | Ask::Config if !who.listens() => {
+            who.parent().map(|_| AgentFailure::PersonsAgent)
+        }
+        // What strangers wrote reaches no other agent; a wakeup reaches only whoever booked it.
+        Ask::Agents | Ask::Board | Ask::Pins | Ask::Give | Ask::Config => {
+            who.listens().then_some(AgentFailure::Listener)
+        }
+        Ask::Schedules | Ask::Context | Ask::Look | Ask::McpList | Ask::McpCall => None,
+    }
+}
+
 /// What the shell of `who` asks, if such an agent may.
 pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Error> {
     let request = Request::decode(req).map_err(|cause| {
@@ -182,19 +197,10 @@ pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Erro
             cause,
         })))
     })?;
-    // What strangers wrote reaches no other agent; a wakeup reaches only whoever booked it.
-    let harmless = matches!(
-        request,
-        Request::McpList(_)
-            | Request::McpCall(_)
-            | Request::Look(_)
-            | Request::Context(_)
-            | Request::Schedules(_)
-    );
-    if who.listens() && !harmless {
-        return Err(failure(&ExarchFailure::Agent(AgentFailure::Listener)));
+    match refusal(who, Ask::from(&request)) {
+        Some(why) => Err(failure(&ExarchFailure::Agent(why))),
+        None => Ok(request),
     }
-    Ok(request)
 }
 
 /// Answer what a worker may ask too; the act is what stands, though the answer be an error.

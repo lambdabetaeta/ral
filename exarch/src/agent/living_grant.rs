@@ -49,10 +49,8 @@ impl Agent {
         let _ = policy.propose.as_ref()?;
         let grants = self.live_engine()?.grants();
         let grant = crate::prompt::grant_section(grants);
-        let servers: Vec<_> = (policy.mcp_servers)()
-            .iter()
+        let servers: Vec<_> = (self.fleet.launch.servers(grants).iter())
             .map(ToString::to_string)
-            .filter(|server| grants.reaches(Server::Mcp(server.clone())))
             .collect();
         let context = self.body.log.context();
         let briefed = context.briefed();

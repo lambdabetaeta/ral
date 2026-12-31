@@ -104,7 +104,10 @@ fn a_helper_may_not_give_a_file() {
         let helper = helper_of(&fleet, root, "mid");
         let mut body = actor_body(&fleet, &helper);
         let mut enquiries = Dispatch::new(&mut body, &helper.mailbox, &fleet, false);
-        refused(&mut enquiries, give("a.txt", vec![1]), Some("a.txt"));
+        let why = enquiries.ask(give("a.txt", vec![1])).unwrap_err();
+        let persons = ExarchFailure::Agent(AgentFailure::PersonsAgent);
+        assert_eq!(why.reason, Reason::host(&persons));
+        assert_eq!(rows(&enquiries), []);
         assert!(!fleet.launch.run_dir().path().join(FILES).exists());
     });
 }

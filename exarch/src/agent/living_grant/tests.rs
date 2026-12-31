@@ -137,3 +137,18 @@ fn a_yes_to_a_program_reaches_a_helper_with_a_narrowing() {
     assert!(read.is_ok(), "{read:?}");
     assert!(view_text(&mut silent, &added).is_err());
 }
+
+#[test]
+fn a_helper_is_told_only_of_the_servers_that_its_grant_reaches() {
+    let servers = ["https://one.example/mcp", "https://two.example/mcp"];
+    let named: std::collections::BTreeSet<Address> = servers.map(|url| url.parse().unwrap()).into();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.mcp_servers = std::sync::Arc::new(move || named.clone());
+    let root = Agent::for_test_with(launch).unwrap();
+    let grant = "`restrict [allow: [read: [], write: [], run: [], net: \
+                 [`mcp 'https://one.example/mcp'], gpu: [], editor: [], shell: [], env: []]]";
+    let helper = marshalled_child(&root, "narrow", grant);
+    let prompt = helper.body.log.context().system().to_string();
+    assert!(prompt.contains(servers[0]), "{prompt}");
+    assert!(!prompt.contains(servers[1]), "{prompt}");
+}

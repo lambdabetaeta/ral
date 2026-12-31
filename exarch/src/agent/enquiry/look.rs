@@ -1,6 +1,6 @@
 //! `exarch-look`: the agent's own view of a file.
 
-use super::{Dispatch, EnquiryAction, failure, recording, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, failure, recording, refuse};
 use crate::enquiry::Look;
 use crate::failure::{ExarchFailure, PictureFailure};
 use crate::picture::Picture;
@@ -40,8 +40,6 @@ impl Dispatch<'_> {
             picture,
         };
         self.stand(Some(row.into()), act, Some(&path), shape)?;
-        // The script may delete the file next.
-        sync_answer(&self.body.log)?;
         Ok(FOValue::Unit)
     }
 }

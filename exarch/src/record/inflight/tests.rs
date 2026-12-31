@@ -324,7 +324,8 @@ fn refusals() -> String {
             F::AlreadyReplied => F::AskedAgain,
             F::AskedAgain => F::AtRest,
             F::AtRest => F::Listener,
-            F::Listener => F::OverFirst(CancelCause::Interrupted),
+            F::Listener => F::PersonsAgent,
+            F::PersonsAgent => F::OverFirst(CancelCause::Interrupted),
             F::OverFirst(_) => F::ReplyAbsent(name()),
             F::ReplyAbsent(_) => F::ReplyStopped(name()),
             F::ReplyStopped(_) => F::ReplyFailed {

@@ -20,9 +20,7 @@ impl Dispatch<'_> {
         } = asked;
         let (act, subject) = (EnquiryAction::Config, file.to_string());
         let propose = self.fleet.launch.policy.propose.as_ref();
-        let proposal = if self.owner.address().parent().is_some() {
-            Err("only an agent that answers to the person may ask: tell your parent".into())
-        } else if rationale.trim().is_empty() || rationale.len() > RATIONALE {
+        let proposal = if rationale.trim().is_empty() || rationale.len() > RATIONALE {
             Err(format!("the rationale is one to {RATIONALE} bytes long"))
         } else if let Some(propose) = propose {
             propose(
