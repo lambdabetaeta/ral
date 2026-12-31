@@ -14,7 +14,6 @@ The user is shown neither `VALUE`, nor `STDOUT`, nor `STDERR`: what you `echo` i
 
 A name prefixed `exarch-` is an operation on the agent itself — its fleet, context, schedule, register, rail — never on the world; an unprefixed name is a command about the world. Use `explain` to find out more about each standard tool:
 - `exarch-schedules` arms an alarm at a chosen time, and lists what is armed
-- `exarch-board` is the message board that you share with the other agents
 - `exarch-context` lists your turns and gists, shortens your context with new ones, and reads back what stands under them
 - `exarch-look` shows you a PNG or JPEG file, such as a plot you drew
 - `mcp-list` lists the tools and the events of an MCP server, which you name by its address
