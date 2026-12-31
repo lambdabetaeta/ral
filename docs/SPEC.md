@@ -646,7 +646,7 @@ The captured bytes are decoded as **strict UTF-8**, and **one final `LF` or `CRL
 
 A capture keeps at most **16 MiB**. Past that it fails rather than bind part of the output, and the failure is an ordinary one, which `try` catches. The limit counts the bytes written to the stream, wherever any were lost: `let x = await $h` fails too when the worker's own buffer (§11.2) has dropped some. Send larger output to a file, and for a worker do so inside its block.
 
-**A failed capture writes nothing.** If the captured computation breaks, the bytes it wrote are dropped with its value, and the failure's report counts them (§7.7). `audit` keeps a command's output.
+**A failed capture writes nothing.** If the captured computation breaks, the bytes it wrote are dropped with its value, and the failure's report counts them (§7.7). `audit` keeps a command's output. A block that ends in `fail` returns nothing, so it is no command and is not captured: `let x = !{ echo one; fail [status: 1] }` prints `one` and fails.
 
 A redirect of standard output takes the output away, so the binding gets the call's value: `let saved = echo hi > f` binds `()` (§9.6). Where the value of a command is wanted beside what it writes to a file, capture it before redirecting.
 
@@ -1393,6 +1393,7 @@ An encoder takes its value as an ordinary argument and writes bytes:
 - A key that the columns do not name is not written.
 - A row that lacks a column is refused, naming the column and the row's zero-based number.
 - A repeated column is refused.
+- An empty cell in a table of one column is written `""`, since a blank line is passed over.
 - No columns and no rows write nothing; rows with no columns are refused.
 - A cell is a `String`, `Int`, `Float` or `Bool`, rendered as `str` renders it. A non-scalar cell is refused, naming its row and key:
 
@@ -2691,7 +2692,7 @@ Characters are compared, not counted, so a tab never matches a space. One line o
 
 `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. What it rounds is the `Float` that `x` times the power of ten gives, so a number a hair below a half may go up: `round $[0.44999999999999996] $[1]` is 0.5. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
 
-`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently: `007` stays bare. It is a word for an argument, not for `$[…]`. `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
+`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently: `007` stays bare. It is a word for an argument, not for `$[…]`. `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf. As in `sh`, a `#` that begins a word starts a comment: `posix-split 'cc -O2 # fast'` gives the words `cc` and `-O2`.
 
 `styled style text` is the whole of ral's public ANSI styling. `style` is `reset`, `bold`, `dim` or one of `red green yellow blue magenta cyan` (no black, white, underline, reverse or bold colour), and the styling resets after the text.
 
@@ -2815,7 +2816,7 @@ with-temp-file  : ∀α ν. {String → Returns[ν] α} → Returns[ν] α
 
 The codecs (§9.3) are the named boundary between values and bytes. `from-lines < $path` reads a file's lines as a list; to go one line at a time, redirect the file into `fold-lines`, `map-lines`, `filter-lines` or `each-line`.
 
-`fold-lines f init` reads UTF-8 lines from standard input through one buffered reader, by the line rule. `f accumulator line` returns the next accumulator, any output passing through; the result is the final one, or `init` on empty input. No list of lines is built.
+`fold-lines f init` reads UTF-8 lines from standard input through one buffered reader, by the line rule. `f accumulator line` returns the next accumulator, any output passing through; the result is the final one, or `init` on empty input. No list of lines is built. It reads ahead, so if it stops early, what follows it on the same input does not get the lines already read; `from-line` takes only its own line.
 
 The prelude builds three bounded-memory filters on it:
 
