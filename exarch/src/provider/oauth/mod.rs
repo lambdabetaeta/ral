@@ -236,10 +236,12 @@ fn check_renewal(sign_in: &SignIn, new: &OAuthToken) -> Result<(), String> {
     if let SignIn::Renew(previous, _) = sign_in
         && account_id(previous) != account_id(new)
     {
+        let pair = [new, previous].map(to_account);
+        let [new, previous] = pair
+            .each_ref()
+            .map(|a| identity::label_in_service(a, &pair));
         return Err(format!(
-            "you signed in as {}, but this sign-in was to renew {}; choose that account when asked who is signing in, or sign in as a new account instead",
-            new.handle(),
-            previous.handle()
+            "you signed in as {new}, but this sign-in was to renew {previous}; choose that account when asked who is signing in, or sign in as a new account instead"
         ));
     }
     Ok(())
@@ -1096,6 +1098,17 @@ mod tests {
         ] {
             let error = renewed(login, issued).unwrap_err();
             assert!(error.contains("previous@work") && error.contains("renamed@work"));
+        }
+    }
+
+    #[test]
+    fn a_refused_renewal_tells_accounts_of_one_handle_apart() {
+        let [previous, new] = ["subject:one", "subject:two"]
+            .map(|issued| token(Login::Codex, issued, Some("same@work")));
+        let sign_in = SignIn::Renew(previous.clone(), Method::Browser);
+        let error = check_renewal(&sign_in, &new).unwrap_err();
+        for account in [previous, new] {
+            assert!(error.contains(account_id(&account).as_str()), "{error}");
         }
     }
 
