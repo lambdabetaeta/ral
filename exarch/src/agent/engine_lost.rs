@@ -20,7 +20,7 @@ enum EnginePhase {
     Running,
 }
 
-/// A short fixed sentence for the window, plus the run directory to read.
+/// A short fixed sentence for the window, plus the exarchate's directory.
 ///
 /// The engine's own words and [`Disconnect::code`] go to the log through
 /// [`Self::logged`].
@@ -58,7 +58,7 @@ impl EngineLost {
         format!("{self}\n\n({}) {}", self.cause.code(), self.cause)
     }
 
-    /// Appends `entry` to the run's `engine.log`. Best-effort: no failure here may hide the loss.
+    /// Appends `entry` to `engine.log`. Best-effort: no failure here may hide the loss.
     pub(crate) fn log(&self, entry: &str) {
         if let Ok(mut log) = self.dir.append(crate::app::ENGINE_LOG) {
             let _ = writeln!(log, "{entry}");

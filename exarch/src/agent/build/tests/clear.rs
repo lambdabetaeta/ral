@@ -170,7 +170,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         cut.values().last(),
         Some(Record::Transcript(Transcript::Cleared))
     ));
-    let tree = super::resume::scan_run(parent.dir());
+    let tree = super::resume::scan_exarchate(parent.dir());
     for emptied in [parent.id(), helper.id()] {
         assert!(tree.replay.control(emptied).pins().is_empty());
     }
@@ -272,8 +272,8 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let old = crate::agent::engine::session_host(&address, agent.generation(), &agent.fleet);
         let next =
             crate::agent::engine::session_host(&address, agent.generation() + 1, &agent.fleet);
-        let run = agent.fleet.exarchate.clone();
-        let since = here(&run);
+        let exarchate = agent.fleet.exarchate.clone();
+        let since = here(&exarchate);
         let recorder = agent.emitter();
         let before = recorder.sync_count();
 
@@ -283,9 +283,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             queued,
             "future generation is refused"
         );
-        assert_eq!(here(&run), since);
+        assert_eq!(here(&exarchate), since);
         say_a_card(&old);
-        let delivery = only_commit(&run, since);
+        let delivery = only_commit(&exarchate, since);
         assert_eq!(delivery.agent(), agent.id());
         let line = delivery.values();
         assert!(matches!(
@@ -303,7 +303,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         old.deliver(&SessionScope::default(), ending).unwrap();
         let posted = *address.queued_posts().last().unwrap();
         assert_eq!(address.queued_posts(), [queued, vec![posted]].concat());
-        let delivered = here(&run);
+        let delivered = here(&exarchate);
 
         let during = address.clone();
         let old_during = old.clone();
@@ -336,7 +336,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 assert_eq!(successor, crate::agent::Successor::Here);
             }
         }
-        let commits = all_commits(&run, Some(delivered));
+        let commits = all_commits(&exarchate, Some(delivered));
         let [cut, fresh] = commits.as_slice() else {
             panic!("{fence:?} writes its fence line, then the fresh delivery: {commits:?}");
         };
@@ -372,7 +372,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         };
         assert!(posts.iter().copied().eq([posted]));
         assert_eq!(cut.number(), delivery.number() + 2);
-        let written = here(&run);
+        let written = here(&exarchate);
         let line = fresh.values();
         assert!(matches!(
             line.as_slice(),
@@ -385,7 +385,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         assert_eq!(agent.address().queued_posts(), [human]);
         assert_eq!(agent.emitter().sync_count(), before + 1);
         assert_eq!(
-            here(&run),
+            here(&exarchate),
             written,
             "a stale delivery appends and syncs nothing"
         );
@@ -623,7 +623,7 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     assert_eq!(agent.fleet.unjoined(Some(agent.id())).len(), 1);
     assert!(!seeded.agent.address().is_live());
     assert!(!emitter.is_synced());
-    let tree = super::resume::scan_run(seeded.agent.dir());
+    let tree = super::resume::scan_exarchate(seeded.agent.dir());
     assert!(
         !tree
             .replay

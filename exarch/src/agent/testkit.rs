@@ -240,9 +240,9 @@ pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -
     test_agent(fleet, name, Some(parent)).expect("a fresh child of a live parent")
 }
 
-/// Where `run`'s log stands.
-pub(crate) fn here(run: &Exarchate) -> Cursor {
-    run.live().look(|state| state.reach.written)
+/// Where `exarchate`'s log stands.
+pub(crate) fn here(exarchate: &Exarchate) -> Cursor {
+    exarchate.live().look(|state| state.reach.written)
 }
 
 /// Each record of `commits`, in order.
@@ -253,46 +253,46 @@ pub(crate) fn rows(commits: Vec<Commit>) -> Vec<Record> {
         .collect()
 }
 
-/// Each record `run` has written past `since`.
-pub(crate) fn records_after(run: &Exarchate, since: Cursor) -> Vec<Record> {
-    rows(all_commits(run, Some(since)))
+/// Each record `exarchate` has written past `since`.
+pub(crate) fn records_after(exarchate: &Exarchate, since: Cursor) -> Vec<Record> {
+    rows(all_commits(exarchate, Some(since)))
 }
 
-/// The one commit of `run` past `since`: one line, of one agent.
-pub(crate) fn only_commit(run: &Exarchate, since: Cursor) -> Commit {
-    let commits = all_commits(run, Some(since));
+/// The one commit of `exarchate` past `since`: one line, of one agent.
+pub(crate) fn only_commit(exarchate: &Exarchate, since: Cursor) -> Commit {
+    let commits = all_commits(exarchate, Some(since));
     <[Commit; 1]>::try_from(commits).map_or_else(
         |commits| panic!("one commit, not {commits:?}"),
         |[commit]| commit,
     )
 }
 
-/// The commits of `run` past `since`, once `done` holds of them.
+/// The commits of `exarchate` past `since`, once `done` holds of them.
 pub(crate) fn until_lines(
-    run: &Exarchate,
+    exarchate: &Exarchate,
     since: Cursor,
     mut done: impl FnMut(&[Commit], &LiveStates) -> bool,
 ) -> Vec<Commit> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let found = run.live().wait(Some(deadline), |state| {
-        let commits = all_commits(run, Some(since));
+    let found = exarchate.live().wait(Some(deadline), |state| {
+        let commits = all_commits(exarchate, Some(since));
         done(&commits, &state.agents).then_some(commits)
     });
-    found.expect("the run gets there before the deadline")
+    found.expect("the exarchate gets there before the deadline")
 }
 
 /// The reason and failures `agent` died with.
-pub(crate) fn until_died(run: &Exarchate, agent: AgentId) -> (Cause, Vec<String>) {
+pub(crate) fn until_died(exarchate: &Exarchate, agent: AgentId) -> (Cause, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let died = run
+    let died = exarchate
         .live()
         .wait(Some(deadline), |state| state.agents.death(agent));
     died.expect("the agent dies")
 }
 
 /// As [`crate::exarchate::LiveStates::seen`].
-pub(crate) fn seen(run: &Exarchate, agent: AgentId) -> Option<(u64, Vitals)> {
-    run.live().look(|state| state.agents.seen(agent))
+pub(crate) fn seen(exarchate: &Exarchate, agent: AgentId) -> Option<(u64, Vitals)> {
+    exarchate.live().look(|state| state.agents.seen(agent))
 }
 
 /// Pin a card under `key`.
@@ -498,7 +498,7 @@ pub(crate) fn schedules(session: &Agent) -> Vec<String> {
             let bookings = view.schedules().iter();
             bookings.map(|(label, _)| label.to_owned()).collect()
         })
-        .expect("a fixture's available run")
+        .expect("a fixture's available exarchate")
 }
 
 pub(crate) fn ral_call(id: &str, cmd: &str) -> ToolCall {
@@ -1273,10 +1273,10 @@ pub(crate) fn answers(record: &Record, text: &str) -> bool {
 
 /// How `helper` last ended, its reply and all, which a report does not carry.
 pub(crate) fn ended(
-    run: &crate::exarchate::Exarchate,
+    exarchate: &crate::exarchate::Exarchate,
     helper: AgentId,
 ) -> crate::record::Status<ral_core::data::FOValue> {
-    let state = run.control(helper);
+    let state = exarchate.control(helper);
     let (_, status) = state.mail().status().expect("it has ended");
     status.clone()
 }

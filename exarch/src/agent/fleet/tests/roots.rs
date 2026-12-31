@@ -11,7 +11,7 @@ use std::sync::mpsc;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
-fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
+fn an_exarchate_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));

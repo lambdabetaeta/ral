@@ -27,14 +27,14 @@ pub(super) fn listen(
     token: McpToken,
     reached: impl Fn(&Address) -> bool + Send + 'static,
 ) {
-    // It must not keep the run alive.
-    let (who, run) = (
+    // It must not keep the exarchate alive.
+    let (who, exarchate) = (
         Arc::clone(address.who()),
         Arc::downgrade(address.exarchate()),
     );
     let here = move |who: &Arc<AgentIdentity>| {
-        let run: Arc<Exarchate> = run.upgrade()?;
-        Some(AgentAddress::new(Arc::clone(who), run))
+        let exarchate: Arc<Exarchate> = exarchate.upgrade()?;
+        Some(AgentAddress::new(Arc::clone(who), exarchate))
     };
     let server = on.server.clone();
     let listener = thread::Builder::new().spawn(move || -> Option<()> {

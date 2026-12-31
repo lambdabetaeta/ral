@@ -164,7 +164,7 @@ fn a_refused_action_writes_nothing() {
 }
 
 #[test]
-fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
+fn a_failed_exarchate_answers_as_failed_after_its_owners_are_gone() {
     let agent = Agent::for_test("system").unwrap();
     let (address, emitter) = (agent.address().clone(), agent.emitter().clone());
     drop(agent);

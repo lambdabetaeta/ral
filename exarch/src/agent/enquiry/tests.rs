@@ -143,11 +143,11 @@ fn next_input(
     fleet: &Fleet,
 ) -> (Post, Option<crate::exarchate::PostDetail>) {
     let root = mailbox.address().who().root().id;
-    let run = fleet.exarchate.clone();
+    let exarchate = fleet.exarchate.clone();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {
         if wait.recv_timeout(Duration::from_secs(10)).is_err() {
-            run.exit_root(root, Cause::Cancelled);
+            exarchate.exit_root(root, Cause::Cancelled);
         }
     });
     let next = mailbox.next();
@@ -188,7 +188,7 @@ fn wait_at_rest(helper: &AgentAddress) {
         .expect("the helper rests");
 }
 
-/// Calls fail with this reason after the run's writer fails.
+/// Calls fail with this reason after the exarchate's writer fails.
 fn recording_failure(enquiries: &Dispatch<'_>) -> Reason {
     let recorder = enquiries.body.log.emitter();
     Reason::host(&ExarchFailure::Recording(

@@ -28,11 +28,11 @@ pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit
     commits
 }
 
-/// The commits of every agent of `run` past `after`.
-pub(crate) fn all_commits(run: &Exarchate, after: Option<Cursor>) -> Vec<Commit> {
+/// The commits of every agent of `exarchate` past `after`.
+pub(crate) fn all_commits(exarchate: &Exarchate, after: Option<Cursor>) -> Vec<Commit> {
     let after = after.map_or(0, |cursor| cursor.commit);
     let mut log = Vec::new();
-    run.record().unwrap().read_to_end(&mut log).unwrap();
+    exarchate.record().unwrap().read_to_end(&mut log).unwrap();
     let mut ledger = Ledger::new();
     log.split_inclusive(|&byte| byte == b'\n')
         .filter(|line| line.ends_with(b"\n"))
@@ -50,16 +50,16 @@ fn head(name: &str) -> Started {
     }
 }
 
-/// A started run and its session scope.
+/// A started exarchate and its session scope.
 pub(in crate::exarchate) fn started(name: &str) -> (TestDir, SessionScope, Arc<Exarchate>) {
-    let (dir, scope, run, _) = start(name);
-    (dir, scope, run)
+    let (dir, scope, exarchate, _) = start(name);
+    (dir, scope, exarchate)
 }
 
 fn start(name: &str) -> (TestDir, SessionScope, Arc<Exarchate>, Commit) {
     let dir = OwnDir::for_test(name).unwrap();
     let scope = SessionScope::default();
-    let (run, commit) = Exarchate::start(
+    let (exarchate, commit) = Exarchate::start(
         &dir,
         &scope,
         Decision::Start {
@@ -72,16 +72,16 @@ fn start(name: &str) -> (TestDir, SessionScope, Arc<Exarchate>, Commit) {
         },
     )
     .unwrap();
-    (dir, scope, run, commit)
+    (dir, scope, exarchate, commit)
 }
 
 /// How often `agent` was written beside the log, if at all.
-fn writes(run: &Exarchate, agent: AgentId) -> Option<u64> {
-    testkit::seen(run, agent).map(|(writes, _)| writes)
+fn writes(exarchate: &Exarchate, agent: AgentId) -> Option<u64> {
+    testkit::seen(exarchate, agent).map(|(writes, _)| writes)
 }
 
-pub(in crate::exarchate) fn helper(run: &Exarchate) -> (AgentId, Commit) {
-    let id = run.allocate().unwrap();
+pub(in crate::exarchate) fn helper(exarchate: &Exarchate) -> (AgentId, Commit) {
+    let id = exarchate.allocate().unwrap();
     let spawn = Decision::Birth(Birth {
         child: id,
         actor: ROOT,
@@ -98,33 +98,39 @@ pub(in crate::exarchate) fn helper(run: &Exarchate) -> (AgentId, Commit) {
             .into(),
         ],
     });
-    let commit = run.write(spawn, None).unwrap().commits.pop().unwrap();
+    let commit = exarchate.write(spawn, None).unwrap().commits.pop().unwrap();
     (id, commit)
 }
 
 #[test]
 fn attachment_is_ordered_with_its_cursor_and_certificate() {
-    let (_dir, scope, run, first) = start("attachment");
-    let root = run.emitter(ROOT);
+    let (_dir, scope, exarchate, first) = start("attachment");
+    let root = exarchate.emitter(ROOT);
     let home = scope.child();
-    let (child, born) = helper(&run);
-    let child_emit = run.emitter(child);
+    let (child, born) = helper(&exarchate);
+    let child_emit = exarchate.emitter(child);
     let child_home = home.child();
     assert!(matches!(
         child_emit.attach_for_test("helper", Some(ROOT), &child_home),
         Err(Unavailable::Ended)
     ));
-    assert_eq!([writes(&run, ROOT), writes(&run, child)], [None; 2]);
+    assert_eq!(
+        [writes(&exarchate, ROOT), writes(&exarchate, child)],
+        [None; 2]
+    );
     root.attach_for_test("root", None, &home).unwrap();
-    assert_eq!([writes(&run, ROOT), writes(&run, child)], [Some(1), None]);
+    assert_eq!(
+        [writes(&exarchate, ROOT), writes(&exarchate, child)],
+        [Some(1), None]
+    );
     root.assert_synced_through(first.number());
-    run.certify(born.number()).unwrap();
+    exarchate.certify(born.number()).unwrap();
     child_emit
         .attach_for_test("helper", Some(ROOT), &child_home)
         .unwrap();
     child_emit.transient(Transient::Boundary);
     assert_eq!(
-        [writes(&run, ROOT), writes(&run, child)],
+        [writes(&exarchate, ROOT), writes(&exarchate, child)],
         [Some(1), Some(2)],
         "born, then its event"
     );
@@ -132,17 +138,17 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
 
 #[test]
 fn a_line_is_written_once_with_ordered_participants() {
-    let (_dir, scope, run, _) = start("publication");
-    let root = run.emitter(ROOT);
+    let (_dir, scope, exarchate, _) = start("publication");
+    let root = exarchate.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
-    let (child, birth) = helper(&run);
-    let child_emit = run.emitter(child);
-    run.certify(birth.number()).unwrap();
+    let (child, birth) = helper(&exarchate);
+    let child_emit = exarchate.emitter(child);
+    exarchate.certify(birth.number()).unwrap();
     child_emit
         .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
-    let since = testkit::here(&run);
+    let since = testkit::here(&exarchate);
     let message = post_line(
         child,
         vec![ROOT],
@@ -153,8 +159,8 @@ fn a_line_is_written_once_with_ordered_participants() {
             .into(),
         ],
     );
-    let line = run.write(message, None).unwrap();
-    let written = all_commits(&run, Some(since));
+    let line = exarchate.write(message, None).unwrap();
+    let written = all_commits(&exarchate, Some(since));
     let [first, second] = written.as_slice() else {
         panic!("one line of two participants: {written:?}");
     };
@@ -169,40 +175,40 @@ fn a_line_is_written_once_with_ordered_participants() {
 
 #[test]
 fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree() {
-    let (dir, scope, run, head) = start("refusal");
-    let root = run.emitter(ROOT);
+    let (dir, scope, exarchate, head) = start("refusal");
+    let root = exarchate.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
-    let before = run.control(ROOT);
+    let before = exarchate.control(ROOT);
     let settled = LocalControl::JobSettled {
         job: 99.into(),
         stopped: false,
     };
     assert!(matches!(
-        run.write_rows(ROOT, rows_of(NonEmpty::one(settled), []), None),
+        exarchate.write_rows(ROOT, rows_of(NonEmpty::one(settled), []), None),
         Err(Unavailable::Failed(_))
     ));
-    assert_eq!(before, run.control(ROOT));
+    assert_eq!(before, exarchate.control(ROOT));
     assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end);
     assert!(home.is_cancelled());
     assert!(
         root.emit(Forensic::Cancelled).is_err(),
         "a cut root is mute"
     );
-    assert_eq!(run.written().unwrap().commit, head.number());
+    assert_eq!(exarchate.written().unwrap().commit, head.number());
     assert!(!scope.child().is_cancelled());
     assert!(matches!(
         root.fault().unwrap().cause(),
         Cause::Recording(RecordingFailure::Refused(_))
     ));
-    assert!(run.health().is_ok());
-    assert_eq!(writes(&run, ROOT), Some(1), "only its birth");
+    assert!(exarchate.health().is_ok());
+    assert_eq!(writes(&exarchate, ROOT), Some(1), "only its birth");
 }
 
 #[test]
 fn a_transcript_needs_its_owners_context_before_writing() {
-    let (dir, _scope, run, _) = start("context-witness");
-    let root = run.emitter(ROOT);
+    let (dir, _scope, exarchate, _) = start("context-witness");
+    let root = exarchate.emitter(ROOT);
     let mut context =
         Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
     let records = || {
@@ -213,13 +219,15 @@ fn a_transcript_needs_its_owners_context_before_writing() {
             .into(),
         ))
     };
-    let commit = run.write_rows(ROOT, records(), Some(&mut context)).unwrap();
+    let commit = exarchate
+        .write_rows(ROOT, records(), Some(&mut context))
+        .unwrap();
     assert_eq!(&**context.system(), "next");
     assert!(matches!(
-        run.write_rows(ROOT, records(), None),
+        exarchate.write_rows(ROOT, records(), None),
         Err(Unavailable::Failed(_))
     ));
-    assert_eq!(run.written().unwrap().commit, commit.number());
+    assert_eq!(exarchate.written().unwrap().commit, commit.number());
     assert!(matches!(
         root.fault().unwrap().cause(),
         Cause::Recording(RecordingFailure::Refused(_))
@@ -228,29 +236,29 @@ fn a_transcript_needs_its_owners_context_before_writing() {
 
 #[test]
 fn reopening_uses_the_scanned_handles_and_cursor() {
-    let (dir, scope, run, _) = start("reopen");
-    let (child, _) = helper(&run);
-    let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
-    drop(run);
+    let (dir, scope, exarchate, _) = start("reopen");
+    let (child, _) = helper(&exarchate);
+    let later = exarchate.emitter(child).emit(Forensic::Cancelled).unwrap();
+    drop(exarchate);
     let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
     let log = draft.install(tree.file).log;
-    let run = Exarchate::new(log, &scope);
-    run.certify(cursor.commit).unwrap();
-    let next = run
+    let exarchate = Exarchate::new(log, &scope);
+    exarchate.certify(cursor.commit).unwrap();
+    let next = exarchate
         .emitter(ROOT)
         .commit(NonEmpty::one(Forensic::Cancelled.into()))
         .unwrap();
     assert_eq!(next.number(), later.locus().seq().commit() + 1);
     assert_eq!(next.bytes().start, later.locus().bytes().end);
-    assert!(run.allocate().unwrap() > child);
+    assert!(exarchate.allocate().unwrap() > child);
 }
 
 #[test]
 fn a_close_detaches_but_its_line_still_certifies() {
-    let (_dir, scope, run, _) = start("detach-at-close");
-    let root = run.emitter(ROOT);
+    let (_dir, scope, exarchate, _) = start("detach-at-close");
+    let root = exarchate.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
     let close = Decision::Close {
@@ -260,22 +268,26 @@ fn a_close_detaches_but_its_line_still_certifies() {
         withdrawn: Vec::new(),
         report: None,
     };
-    let close = run.write(close, None).unwrap().commits.pop().unwrap();
+    let close = exarchate.write(close, None).unwrap().commits.pop().unwrap();
     assert_eq!(root.closed_at(), Some(close.number()));
     assert!(matches!(root.admit(), Err(Unavailable::Ended)));
-    assert!(!run.releasable(ROOT));
+    assert!(!exarchate.releasable(ROOT));
     root.transient(Transient::Boundary);
-    assert_eq!(writes(&run, ROOT), Some(1), "a closed agent tells nothing");
-    run.certify(close.number()).unwrap();
-    assert!(run.releasable(ROOT));
-    let certified = run.live().look(|state| state.reach.certified);
+    assert_eq!(
+        writes(&exarchate, ROOT),
+        Some(1),
+        "a closed agent tells nothing"
+    );
+    exarchate.certify(close.number()).unwrap();
+    assert!(exarchate.releasable(ROOT));
+    let certified = exarchate.live().look(|state| state.reach.certified);
     assert_eq!(certified.commit, close.number());
 }
 
 #[test]
 fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary() {
-    let (_dir, _scope, run, _) = start("flush-append");
-    let root = run.emitter(ROOT);
+    let (_dir, _scope, exarchate, _) = start("flush-append");
+    let root = exarchate.emitter(ROOT);
     let first = root
         .emit(Forensic::Cancelled)
         .unwrap()
@@ -291,7 +303,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
         Ok(())
     });
     let later = std::thread::scope(|threads| {
-        let flush = threads.spawn(|| run.certify(first));
+        let flush = threads.spawn(|| exarchate.certify(first));
         entered.recv().unwrap();
         let later = root
             .emit(Forensic::Cancelled)
@@ -306,7 +318,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
     assert!(later > first);
     assert!(!root.is_synced());
     assert_eq!(root.certified(), first);
-    run.certify(first).unwrap();
+    exarchate.certify(first).unwrap();
     assert_eq!(root.sync_count(), count + 1);
     root.certify().unwrap();
     assert_eq!(root.sync_count(), count + 2);
@@ -315,40 +327,43 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
 
 #[test]
 fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
-    let (_dir, scope, run, head) = start("failed-flush");
-    let root = run.emitter(ROOT);
+    let (_dir, scope, exarchate, head) = start("failed-flush");
+    let root = exarchate.emitter(ROOT);
     root.before_sync(|| Err(io::Error::other("injected sync failure")));
     let dirty = root.emit(Forensic::Cancelled).unwrap();
-    let Err(Unavailable::Failed(first)) = run.certify(dirty.locus().seq().commit()) else {
+    let Err(Unavailable::Failed(first)) = exarchate.certify(dirty.locus().seq().commit()) else {
         panic!("sync must fail");
     };
-    let Err(Unavailable::Failed(again)) = run.certify(dirty.locus().seq().commit()) else {
+    let Err(Unavailable::Failed(again)) = exarchate.certify(dirty.locus().seq().commit()) else {
         panic!("an uncertified line must check health");
     };
     assert!(Arc::ptr_eq(&first, &again));
-    run.certify(head.number()).unwrap();
+    exarchate.certify(head.number()).unwrap();
     assert!(scope.child().is_cancelled());
-    let certified = run.live().look(|state| state.reach.certified);
+    let certified = exarchate.live().look(|state| state.reach.certified);
     assert_eq!(certified.commit, head.number());
-    assert_eq!(writes(&run, ROOT), None);
+    assert_eq!(writes(&exarchate, ROOT), None);
 }
 
 #[test]
-fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
-    let (dir, scope, run, head) = start("partial-append");
-    let root = run.emitter(ROOT);
-    let notified = run.notifications();
+fn a_partial_write_sets_the_exarchate_fault_and_poison_does_not_replace_it() {
+    let (dir, scope, exarchate, head) = start("partial-append");
+    let root = exarchate.emitter(ROOT);
+    let notified = exarchate.notifications();
     root.fail_after(3);
     let Err(Unavailable::Failed(first)) = root.emit(Forensic::Cancelled) else {
         panic!("append must fail");
     };
-    assert!(run.notifications() > notified, "parked owners are woken");
+    assert!(
+        exarchate.notifications() > notified,
+        "parked owners are woken"
+    );
     assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end + 3);
     assert!(scope.child().is_cancelled());
-    // A write now would succeed, so it is the run that refuses it.
-    run.fail_after(usize::MAX);
+    // A write now would succeed, so it is the exarchate that refuses it.
+    exarchate.fail_after(usize::MAX);
     let Err(Unavailable::Failed(again)) = root.emit(Forensic::Cancelled) else {
-        panic!("a failed run takes no line");
+        panic!("a failed exarchate takes no line");
     };
     assert!(Arc::ptr_eq(&first, &again));
     assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end + 3);
@@ -359,21 +374,28 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
 
 #[test]
 fn an_unattached_line_is_announced_and_its_certification_after_it() {
-    let (_dir, _scope, run) = started("exarchate-reach");
-    let starting = run.written().unwrap();
+    let (_dir, _scope, exarchate) = started("exarchate-reach");
+    let starting = exarchate.written().unwrap();
     let note = Forensic::SystemNote { text: "n".into() };
-    let line = run.emitter(ROOT).emit(note).unwrap().locus().seq().commit();
-    let written = run.written().unwrap();
+    let line = exarchate
+        .emitter(ROOT)
+        .emit(note)
+        .unwrap()
+        .locus()
+        .seq()
+        .commit();
+    let written = exarchate.written().unwrap();
     assert_eq!(written.commit, line);
     let reach = || {
-        run.live()
+        exarchate
+            .live()
             .look(|state| (state.reach.written, state.reach.certified))
     };
     assert_eq!(reach(), (written, starting));
-    run.certify(line).unwrap();
+    exarchate.certify(line).unwrap();
     assert_eq!(reach(), (written, written));
     assert_eq!(
-        writes(&run, ROOT),
+        writes(&exarchate, ROOT),
         None,
         "an unattached agent is shown nothing"
     );

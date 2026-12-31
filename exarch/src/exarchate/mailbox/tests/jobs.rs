@@ -142,7 +142,7 @@ fn lending_a_prompt_does_not_open_a_stoppable_job() {
 }
 
 #[test]
-fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
+fn a_failed_job_open_cuts_the_exarchate_without_installing_the_fold() {
     let (_dir, journal, mut root) = journaled("job-append-failed");
     let address = root.address().clone();
     address.say("first").unwrap();

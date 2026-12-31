@@ -19,11 +19,11 @@ use std::time::Duration;
 
 /// Agents by id, through what their mailboxes publish.
 ///
-/// The run holds nothing of the launch, so retaining the directory keeps no
+/// The exarchate holds nothing of the launch, so retaining the directory keeps no
 /// engine factory alive.
 #[derive(Clone)]
 pub struct AgentDirectory {
-    run: Arc<Exarchate>,
+    exarchate: Arc<Exarchate>,
     /// What answers a change of the config; it does not hold the launch either.
     answer: Option<Arc<Answering>>,
 }
@@ -32,8 +32,11 @@ pub struct AgentDirectory {
 type Answering = dyn Fn(ActionId, AgentId, u64, bool) -> Result<Option<u64>, String> + Send + Sync;
 
 impl AgentDirectory {
-    pub(crate) fn new(run: Arc<Exarchate>) -> Self {
-        Self { run, answer: None }
+    pub(crate) fn new(exarchate: Arc<Exarchate>) -> Self {
+        Self {
+            exarchate,
+            answer: None,
+        }
     }
 
     /// This directory, where `answer` can change the config.
@@ -61,23 +64,23 @@ impl AgentDirectory {
     /// is void. The line is written and not certified.
     ///
     /// # Errors
-    /// It cannot be done, and nothing was written; or the run could not record it.
+    /// It cannot be done, and nothing was written; or the exarchate could not record it.
     pub(crate) fn act(
         &self,
         id: ActionId,
         agent: AgentId,
         action: UserAction,
     ) -> Result<Option<u64>, Declined> {
-        self.run.judge(id, agent, action)
+        self.exarchate.judge(id, agent, action)
     }
 
     /// What a frontend waits on.
     pub(crate) fn live(&self) -> &Live {
-        self.run.live()
+        self.exarchate.live()
     }
 
     pub(crate) fn board(&self) -> &Board {
-        self.run.board()
+        self.exarchate.board()
     }
 
     /// How far the log is written and certified.
@@ -87,7 +90,7 @@ impl AgentDirectory {
 
     /// As [`Exarchate::standing`].
     pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
-        self.run.standing()
+        self.exarchate.standing()
     }
 
     /// The log, open for reading.
@@ -95,7 +98,7 @@ impl AgentDirectory {
     /// # Errors
     /// It cannot be opened.
     pub(crate) fn record(&self) -> io::Result<File> {
-        self.run.record()
+        self.exarchate.record()
     }
 
     /// As [`Exarchate::visit`].
@@ -105,27 +108,27 @@ impl AgentDirectory {
         window: &Token,
         sent: Option<u64>,
     ) -> Result<Option<Visit>, Unavailable> {
-        self.run.visit(starter, window, sent)
+        self.exarchate.visit(starter, window, sent)
     }
 
     /// As [`Exarchate::dissolve_if_idle`].
     pub(crate) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
-        self.run.dissolve_if_idle(idle)
+        self.exarchate.dissolve_if_idle(idle)
     }
 
-    /// End the run, as [`crate::host::Host::end`] begins to.
+    /// End the exarchate, as [`crate::host::Host::end`] begins to.
     pub(crate) fn end(&self) {
-        self.run.end(RootCause::Cancelled);
+        self.exarchate.end(RootCause::Cancelled);
     }
 
     /// As [`Exarchate::end_unless_said_since`].
     pub(crate) fn end_unless_said_since(&self, line: u64) {
-        self.run.end_unless_said_since(line);
+        self.exarchate.end_unless_said_since(line);
     }
 
     /// Return the agent's model, or `None` after it ends.
     pub(crate) fn selected(&self, agent: AgentId) -> Option<ModelSelection> {
-        let address = self.run.address(agent).ok()?;
+        let address = self.exarchate.address(agent).ok()?;
         address.inspect(|view| view.selected().clone()).ok()
     }
 
@@ -135,11 +138,11 @@ impl AgentDirectory {
     /// # Errors
     /// The line could not be certified.
     pub fn certify(&self, line: u64) -> Result<(), Unavailable> {
-        self.run.certify(line)
+        self.exarchate.certify(line)
     }
 
-    /// This run's spend, metered on append.
+    /// This exarchate's spend, metered on append.
     pub fn usage(&self) -> Usage {
-        self.run.usage()
+        self.exarchate.usage()
     }
 }

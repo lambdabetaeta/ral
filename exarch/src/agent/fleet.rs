@@ -33,7 +33,7 @@ pub(crate) struct Launch {
     pub(crate) scratch: Arc<str>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
-    /// Every agent's thread until it is joined. Never locked together with the run.
+    /// Every agent's thread until it is joined. Never locked with the exarchate.
     pub(super) threads: Mutex<BTreeMap<AgentId, (Arc<AgentIdentity>, ChildThread)>>,
     #[cfg(test)]
     pub(crate) _scratch: Option<ral_core::own::TestDir>,
@@ -166,7 +166,7 @@ impl Fleet {
         use super::LaunchEngine;
         use crate::exarchate::AgentMailbox;
         use crate::record::{Decision, ModelSelection, Started};
-        let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
+        let scratch = OwnDir::for_test("fixture-fleet").expect("fixture directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
         let prepared = PreparedFleet::new(Launch {
             policy: LaunchConfig::for_test(&scratch),

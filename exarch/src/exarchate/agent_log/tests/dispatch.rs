@@ -413,9 +413,9 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
             .unwrap(),
     );
     let started = scanned(&dir).replay.head(live.id()).started.clone();
-    let (run, mut contexts, _) = recover(&dir, &options(None));
+    let (exarchate, mut contexts, _) = recover(&dir, &options(None));
     let context = contexts.remove(&live.id()).unwrap();
-    let restarted = AgentLog::recovered(run.emitter(live.id()), &started, context);
+    let restarted = AgentLog::recovered(exarchate.emitter(live.id()), &started, context);
     let stopped = interrupted("exarch stopped", &witnesses);
     assert_settled(&restarted, [FIRST_RESULT, &stopped, UNRUN_TOOL_CALL]);
     assert_display(&fold(&scanned(&dir), restarted.id()), &stopped);

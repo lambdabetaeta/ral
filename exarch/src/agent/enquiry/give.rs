@@ -36,8 +36,8 @@ impl Dispatch<'_> {
         }
         // Only the kind: the error names paths of the host.
         let unkept = |why: OwnError| GiveFailure::Unkept(why.kind());
-        let run = self.fleet.launch.dir();
-        let files = run.make_dir(FILES).map_err(unkept)?;
+        let dir = self.fleet.launch.dir();
+        let files = dir.make_dir(FILES).map_err(unkept)?;
         let held: u64 = (files.list().map_err(unkept)?.iter())
             .map(|entry| entry.stat.len)
             .sum();
@@ -45,7 +45,7 @@ impl Dispatch<'_> {
             return Err(GiveFailure::Full);
         }
         // The folder may be new.
-        run.sync().map_err(unkept)?;
+        dir.sync().map_err(unkept)?;
         let (kept, _) = files
             .write_beside(name, bytes, Visibility::Private)
             .map_err(unkept)?;

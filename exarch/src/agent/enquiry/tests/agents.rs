@@ -484,7 +484,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
 }
 
 #[test]
-fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
+fn a_stop_that_cannot_append_its_row_cuts_the_exarchate_without_an_act() {
     with_enquiries(|enquiries, root| {
         let mut child = helper_of(enquiries.fleet, root, "helper");
         let (_, exchange) = take_job(&mut child.mailbox).unwrap();
@@ -496,7 +496,7 @@ fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
         enquiries.body.log.emitter().fail_after(0);
         let error = enquiries.ask(stop("helper")).unwrap_err();
         assert_eq!(error.reason, recording_failure(enquiries));
-        assert!(exchange.is_cancelled(), "writer failure cuts the run");
+        assert!(exchange.is_cancelled(), "writer failure cuts the exarchate");
         assert!(enquiries.audit().is_none());
         let after = (
             enquiries.body.log.emitter().sync_count(),
@@ -662,13 +662,13 @@ fn reply_is_paid_where_it_is_said() {
 }
 
 #[test]
-fn reply_refuses_a_poisoned_run() {
+fn reply_refuses_a_poisoned_exarchate() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     with_enquiries(|enquiries, agent| {
         let poison = || {
             agent
                 .address()
-                .inspect(|_| panic!("panic under the run lock"))
+                .inspect(|_| panic!("panic under the exarchate's lock"))
         };
         assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
         let error = enquiries.ask(reply_req(text("not staged"))).unwrap_err();

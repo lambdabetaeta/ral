@@ -33,7 +33,7 @@ impl SessionHost for ShellHost {
         if let Surfaced::Done(done) = value {
             worker.post_ending(done);
         } else if let Some(row) = surface::row(value, true) {
-            // A shell that is gone records nothing; a failed write has cut the run.
+            // A shell that is gone records nothing; a failed write has cut the exarchate.
             let _ = worker.surfaced_row(row);
         }
         Ok(())
@@ -153,9 +153,9 @@ impl Engine {
         self.transport()
             .set_session_host(session_host(address, generation, fleet));
         if let Link::Socket { transport, .. } = &self.link {
-            let (id, run) = (address.id(), Arc::clone(address.exarchate()));
+            let (id, exarchate) = (address.id(), Arc::clone(address.exarchate()));
             transport.watch_silence(move |silent| {
-                run.live().hear(id, Transient::ShellSilent(silent));
+                exarchate.live().hear(id, Transient::ShellSilent(silent));
             });
         }
     }

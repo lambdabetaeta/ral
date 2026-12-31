@@ -19,7 +19,7 @@ use ral_core::process::Scope;
 use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, EngineSpec, Origin};
 
-/// Makes a run's engines, all in one place.
+/// Makes an exarchate's engines, all in one place.
 pub(crate) trait Factory: Send + Sync {
     /// Make `origin`'s engine, unless `within` stops a wait for it.
     ///
@@ -30,7 +30,7 @@ pub(crate) trait Factory: Send + Sync {
     /// The shell location that a resume needs again.
     fn location(&self) -> ShellLocation;
 
-    /// Hears an agent's engine loss, and keeps in the run's `engine.log` what its sentence
+    /// Hears an agent's engine loss, and keeps in `engine.log` what its sentence
     /// leaves out.
     fn lost(&self, lost: &EngineLost) {
         lost.log(&lost.logged());

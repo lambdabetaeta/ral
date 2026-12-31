@@ -1,4 +1,4 @@
-//! The run judges window actions under one lock. It drops void ones, refuses
+//! The exarchate judges window actions under one lock. It drops void ones, refuses
 //! actions it cannot carry out, and writes a line for each action it takes.
 
 #[cfg(test)]
@@ -180,7 +180,7 @@ impl Exarchate {
     }
 
     /// Say what came of the yes in line `yes`: the line that does, or `None` if a clear or a close
-    /// has taken that post, or the run has failed.
+    /// has taken that post, or the exarchate has failed.
     pub(crate) fn answered(&self, agent: AgentId, yes: u64, said: &str) -> Option<u64> {
         let mut guard = self.lock().ok()?;
         let post = PostId::at(yes);

@@ -10,7 +10,7 @@ fn a_start_a_replacement_and_a_death_read_differently_as_a_place_to_look() {
     use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
     let eof = ConnectionClosed::Eof(ProtocolPeer::Engine);
     let closed = Disconnect::Lost(ConnectionFailure::Closed(eof));
-    let root = OwnDir::for_test("engine-lost").expect("a run directory");
+    let root = OwnDir::for_test("engine-lost").expect("a directory");
     let dir = root.make_dir("2026-09-16-170235-26184").unwrap();
     let told = [
         EngineLost::starting(&closed, &dir),
@@ -38,7 +38,7 @@ fn the_logged_form_keeps_what_the_sentence_drops() {
         },
     )))
     .with_hint("upgrade the engine");
-    let dir = OwnDir::for_test("engine-lost").expect("a run directory");
+    let dir = OwnDir::for_test("engine-lost").expect("a directory");
     let lost = EngineLost::running(&Disconnect::Refused(refused.clone().into()), &dir);
     let logged = lost.logged();
     assert!(logged.starts_with(&lost.to_string()), "{logged}");

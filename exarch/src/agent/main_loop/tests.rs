@@ -61,7 +61,7 @@ fn records_since(agent: &Agent, since: Cursor) -> Vec<Record> {
 }
 
 #[test]
-fn a_writer_failure_cuts_the_run_and_does_not_manufacture_a_report() {
+fn a_writer_failure_cuts_the_exarchate_and_does_not_manufacture_a_report() {
     let parent = trunk(false);
     let mut helper = parent.fresh_child().unwrap();
     take_task(&mut helper.mailbox);
@@ -432,7 +432,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
 }
 
 #[test]
-fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
+fn a_panic_under_the_exarchate_lock_cannot_replace_an_earlier_writer_failure() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let agent = trunk(false);
     let handle = agent.address();
@@ -467,7 +467,10 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
         .unwrap();
     close_exchange(&mut agent, &"x".repeat(100_000), "read");
     agent.emitter().certify().unwrap();
-    assert!(agent.asks_at().is_none(), "whoever opens a run is there");
+    assert!(
+        agent.asks_at().is_none(),
+        "whoever opens an exarchate is there"
+    );
     agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms());
     agent.mailbox.rest_with(Some(Instant::now()), false);
     agent

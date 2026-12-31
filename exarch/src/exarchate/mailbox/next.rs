@@ -250,8 +250,8 @@ impl AgentMailbox {
     pub(crate) fn wait(&mut self, last: &Status<FOValue>) -> Next<'_> {
         let address = self.address();
         let me = &address.who;
-        let run = address.exarchate();
-        let Ok(mut guard) = run.lock() else {
+        let exarchate = address.exarchate();
+        let Ok(mut guard) = exarchate.lock() else {
             return Next::Ended;
         };
         guard.rest(me.id);
@@ -299,7 +299,7 @@ impl AgentMailbox {
                         };
                         let line = guard.pay(me, status, Some((job, stopped)), Vec::new(), None);
                         drop(guard);
-                        line.and_then(|line| run.certify(line))
+                        line.and_then(|line| exarchate.certify(line))
                     } else {
                         let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
                         (guard.local(me.id, NonEmpty::one(settled), None, None)).map(drop)
@@ -309,7 +309,7 @@ impl AgentMailbox {
                 Step::Expire => {
                     if let Ok(closed) = guard.write_close(address, Cause::Ended, None) {
                         drop(guard);
-                        // A failed certification has ended the run.
+                        // A failed certification has ended the exarchate.
                         let _ =
                             address.finish(Point::CloseCommitted, closed, CancelCause::TimedOut);
                     }
@@ -317,10 +317,10 @@ impl AgentMailbox {
                 }
                 Step::Certify(line) => {
                     drop(guard);
-                    if run.certify(line).is_err() {
+                    if exarchate.certify(line).is_err() {
                         return Next::Ended;
                     }
-                    let Ok(again) = run.lock() else {
+                    let Ok(again) = exarchate.lock() else {
                         return Next::Ended;
                     };
                     guard = again;

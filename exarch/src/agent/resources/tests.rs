@@ -118,7 +118,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
     post(&peer.mailbox, session.address(), "go on");
     let depths = session.address().source_depths();
-    let run_bytes = ral_core::path::tree::bytes(session.dir().path());
+    let dir_bytes = ral_core::path::tree::bytes(session.dir().path());
     let rows = probe_rows(&session);
     for (name, current) in [
         ("bindings.count", before + 1),
@@ -126,7 +126,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         ("workers.settled", 1),
         // Shell-only work has not entered the model's view.
         ("log.events", 0),
-        ("disk.run_dir", run_bytes),
+        ("disk.run_dir", dir_bytes),
         ("inbox[user]", 1),
         ("inbox[message]", 1),
         ("inbox[agent]", 0),

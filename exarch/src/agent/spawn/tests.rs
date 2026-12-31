@@ -28,11 +28,11 @@ fn calls(session: &mut Agent, sources: &[&str]) {
 }
 
 fn next(parent: &mut Agent) -> Next<'_> {
-    let run = parent.fleet.exarchate.clone();
+    let exarchate = parent.fleet.exarchate.clone();
     let root = parent.id();
     let _timeout = ral_core::process::Deadlines::start()
         .expect("deadlines")
-        .arm(WAIT, move || run.exit_root(root, Cause::Cancelled));
+        .arm(WAIT, move || exarchate.exit_root(root, Cause::Cancelled));
     parent.mailbox.next()
 }
 
@@ -125,8 +125,8 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     take_task(&mut child.mailbox);
     let mut grandchild = marshalled_child(&child, "grandchild", "`inherit");
     calls(&mut grandchild, &["test-clear-block-forever"]);
-    let run = parent.fleet.exarchate.clone();
-    let since = here(&run);
+    let exarchate = parent.fleet.exarchate.clone();
+    let since = here(&exarchate);
     open_job(&mut parent);
     let grandchild = launch_child(&child, grandchild, None);
     let working = || grandchild.inspect(|view| view.mail().job()).unwrap();
@@ -137,9 +137,13 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
     assert!(!grandchild.is_live());
     // Told before the parent takes its next step, which settles its job.
-    let (reason, failures) = until_died(&run, helper.id());
+    let (reason, failures) = until_died(&exarchate, helper.id());
     let settles = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
-    assert!(!rows(all_commits(&run, Some(since))).iter().any(settles));
+    assert!(
+        !rows(all_commits(&exarchate, Some(since)))
+            .iter()
+            .any(settles)
+    );
     assert!(
         parent.fleet.exarchate.name("grandchild").is_ok(),
         "the grandchild was joined and retired"
@@ -156,7 +160,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(told.unwrap(), (Some(outcome.clone()), false));
     assert!(matches!(next(&mut parent), Next::Settled));
 
-    let commits = all_commits(&run, Some(since));
+    let commits = all_commits(&exarchate, Some(since));
     let line: Vec<_> = commits
         .iter()
         .filter(|c| c.number() == post.get())
@@ -235,7 +239,7 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     assert_eq!((id, outcome), (helper.id(), Status::Failed(Cause::Ended)));
 }
 
-/// A run whose writer failed before its agent starts, or whose sync fails as it
+/// An exarchate whose writer failed before its agent starts, or whose sync fails as it
 /// comes to rest, tells the failure in `Died` and to whoever joins.
 #[test]
 fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
@@ -245,7 +249,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
     ] {
         let agent = trunk(false);
         let id = agent.id();
-        let run = agent.fleet.exarchate.clone();
+        let exarchate = agent.fleet.exarchate.clone();
         let recorder = agent.emitter();
         let text = "uncertified suffix".into();
         if at_rest {
@@ -263,7 +267,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
             matches!(joined.as_slice(), [failure] if failure.contains(says)),
             "{joined:?}"
         );
-        let (reason, failures) = until_died(&run, id);
+        let (reason, failures) = until_died(&exarchate, id);
         assert!(matches!(reason, Cause::Recording(_)), "{reason:?}");
         assert_eq!(failures, joined);
     }
@@ -332,7 +336,7 @@ fn dropping_an_open_owner_neither_closes_nor_flushes_its_dirty_tail() {
 }
 
 #[test]
-fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
+fn a_cut_helper_retires_while_the_log_flush_is_stalled() {
     use std::sync::mpsc;
 
     let parent = trunk(false);
@@ -355,10 +359,10 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
         });
         let flush = scope.spawn(|| recorder.certify());
         at_sync.recv_timeout(WAIT).unwrap();
-        let run = &parent.fleet.exarchate;
-        run.exit_root(parent.id(), Cause::Cancelled);
+        let exarchate = &parent.fleet.exarchate;
+        exarchate.exit_root(parent.id(), Cause::Cancelled);
         let owner = attend_test(child).unwrap();
-        let (reason, failures) = until_died(run, id);
+        let (reason, failures) = until_died(exarchate, id);
         assert_eq!((reason, failures), (Cause::Cancelled, vec![]));
         release.send(()).unwrap();
         assert_eq!(owner.join(), [] as [String; 0]);
@@ -399,13 +403,13 @@ fn a_panicking_root_cuts_without_certifying_its_error_row() {
 }
 
 #[test]
-fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlement() {
-    let held = HeldWorker::new("test-torn-run-hold");
+fn a_panic_under_the_exarchate_lock_stops_a_working_helper_without_a_report_or_settlement() {
+    let held = HeldWorker::new("test-torn-exarchate-hold");
     let builtins = held.builtins();
     let mut parent = dressed_trunk(move |runtime| runtime.install_captured_builtins(&builtins));
     let _release = held.release_on_drop();
     let mut child = marshalled_child(&parent, "torn-helper", "`inherit");
-    calls(&mut child, &["test-torn-run-hold"]);
+    calls(&mut child, &["test-torn-exarchate-hold"]);
     let engine = Arc::clone(child.engine().identity());
     open_job(&mut parent);
     let parent_job = parent.address().inspect(|view| view.mail().job());
@@ -414,9 +418,12 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     held.wait_entered();
     let prefix = parent.dir().read(RECORD).unwrap();
     let paid = parent.emitter().sync_count();
-    let poison = || helper.inspect(|_| panic!("panic under the run lock"));
+    let poison = || helper.inspect(|_| panic!("panic under the exarchate's lock"));
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
-    let fault = parent.emitter().fault().expect("the panic ended the run");
+    let fault = parent
+        .emitter()
+        .fault()
+        .expect("the panic ended the exarchate");
     let expected = fault.to_string();
     assert!(matches!(
         fault.cause(),

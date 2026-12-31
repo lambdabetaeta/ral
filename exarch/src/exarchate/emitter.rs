@@ -1,4 +1,4 @@
-//! Handles on the run writer, fixed to an agent where appropriate.
+//! Handles on the exarchate's writer, fixed to an agent where appropriate.
 
 use super::Exarchate;
 use crate::failure::RecordingStage;
@@ -34,17 +34,17 @@ pub(super) fn rows_of(
 
 #[derive(Debug, Clone)]
 pub struct Emitter {
-    run: Arc<Exarchate>,
+    exarchate: Arc<Exarchate>,
     agent: AgentId,
 }
 
 impl Emitter {
-    pub(crate) fn new(run: Arc<Exarchate>, agent: AgentId) -> Self {
-        Self { run, agent }
+    pub(crate) fn new(exarchate: Arc<Exarchate>, agent: AgentId) -> Self {
+        Self { exarchate, agent }
     }
 
     pub(crate) fn exarchate(&self) -> &Arc<Exarchate> {
-        &self.run
+        &self.exarchate
     }
 
     pub(crate) fn id(&self) -> AgentId {
@@ -52,7 +52,7 @@ impl Emitter {
     }
 
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        self.run.attach(self.agent)
+        self.exarchate.attach(self.agent)
     }
 
     /// Check the writer alone. A closed agent can still certify its final line.
@@ -60,7 +60,7 @@ impl Emitter {
     /// # Errors
     /// Returns the latched writer failure, if any.
     pub fn check_available(&self) -> Result<(), Unavailable> {
-        self.run.health()
+        self.exarchate.health()
     }
 
     pub(crate) fn admit(&self) -> Result<(), Unavailable> {
@@ -68,31 +68,31 @@ impl Emitter {
     }
 
     pub(crate) fn with_admission<T>(&self, admit: impl FnOnce() -> T) -> Result<T, Unavailable> {
-        self.run.with_admission(self.agent, admit)
+        self.exarchate.with_admission(self.agent, admit)
     }
 
     #[cfg(test)]
     pub(crate) fn closed_at(&self) -> Option<u64> {
-        self.run.closed_at(self.agent)
+        self.exarchate.closed_at(self.agent)
     }
 
     pub(crate) fn fault(&self) -> Option<Arc<Failure>> {
-        self.run.fault(self.agent)
+        self.exarchate.fault(self.agent)
     }
 
     pub(crate) fn fail(&self, cause: io::Error) -> Unavailable {
-        self.run
+        self.exarchate
             .fail(RecordingStage::InterruptedCallEvidenceRead, cause)
     }
 
     #[cfg(test)]
     pub(crate) fn is_synced(&self) -> bool {
-        self.run.is_synced(self.agent)
+        self.exarchate.is_synced(self.agent)
     }
 
     /// Return once this agent's latest line is durable.
     pub(crate) fn certify(&self) -> Result<(), Unavailable> {
-        self.run.certify(self.run.last(self.agent)?)
+        self.exarchate.certify(self.exarchate.last(self.agent)?)
     }
 
     fn append(
@@ -100,7 +100,9 @@ impl Emitter {
         rows: NonEmpty<LocalRow>,
         context: Option<&mut Context>,
     ) -> Result<Commit, Unavailable> {
-        self.run.lock()?.local(self.agent, rows, context, None)
+        self.exarchate
+            .lock()?
+            .local(self.agent, rows, context, None)
     }
 
     /// Append transcript and side rows as one line; `context` admits
@@ -137,13 +139,13 @@ impl Emitter {
     }
 
     pub fn transient(&self, t: Transient) {
-        self.run.transient(self.agent, t);
+        self.exarchate.transient(self.agent, t);
     }
 
-    /// The root of a new run, and the run's directory.
+    /// The root of a new exarchate, and its directory.
     ///
     /// # Panics
-    /// Panics if the run cannot be started.
+    /// Panics if the exarchate cannot be started.
     #[cfg(test)]
     pub fn for_test() -> (TestDir, Self) {
         let dir = OwnDir::for_test("emitter").expect("a test directory");
@@ -160,9 +162,9 @@ impl Emitter {
             machine: false,
             system: String::new(),
         };
-        let (run, _) =
+        let (exarchate, _) =
             Exarchate::start(&dir, &SessionScope::default(), starting).expect("a start line");
-        (dir, run.emitter(AgentId::new(0)))
+        (dir, exarchate.emitter(AgentId::new(0)))
     }
 
     /// [`Self::attach`], for an agent no mailbox owns: seat it under `home` first.
@@ -173,49 +175,49 @@ impl Emitter {
         parent: Option<AgentId>,
         home: &ScopeNode,
     ) -> Result<(), Unavailable> {
-        self.run.seat_for_test(self.agent, name, parent, home);
+        self.exarchate.seat_for_test(self.agent, name, parent, home);
         self.attach()
     }
 
     #[cfg(test)]
     pub(super) fn replayed_for_test(&self) -> crate::record::ControlState {
-        self.run.replayed(self.agent)
+        self.exarchate.replayed(self.agent)
     }
 
     #[cfg(test)]
     pub(crate) fn sync_count(&self) -> u64 {
-        self.run.sync_count()
+        self.exarchate.sync_count()
     }
 
     #[cfg(test)]
     pub(crate) fn assert_synced_through(&self, commit: u64) {
-        self.run.assert_synced_through(commit);
+        self.exarchate.assert_synced_through(commit);
     }
 
     #[cfg(test)]
     /// The line each sync set out to certify, in order.
     pub(crate) fn sync_targets(&self) -> Vec<u64> {
-        self.run.sync_targets()
+        self.exarchate.sync_targets()
     }
 
     #[cfg(test)]
     pub(crate) fn certified(&self) -> u64 {
-        self.run.certified()
+        self.exarchate.certified()
     }
 
     #[cfg(test)]
     pub(crate) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {
-        self.run.before_sync(before);
+        self.exarchate.before_sync(before);
     }
 
     #[cfg(test)]
     pub(crate) fn fail_after(&self, bytes: usize) {
-        self.run.fail_after(bytes);
+        self.exarchate.fail_after(bytes);
     }
 
     #[cfg(test)]
     pub(crate) fn poison_append(&self) {
-        self.run.poison();
+        self.exarchate.poison();
     }
 }
 

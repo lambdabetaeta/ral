@@ -29,7 +29,7 @@ fn an_accepted_post_survives_its_authors_end() {
 }
 
 #[test]
-fn a_panic_while_dismissing_ends_the_run_without_appending() {
+fn a_panic_while_dismissing_ends_the_exarchate_without_appending() {
     use crate::record::Unavailable;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 

@@ -93,7 +93,7 @@ impl AgentLog {
             grants: RecordedGrants::default(),
             began: None,
         };
-        let (run, mut commit) = Exarchate::start(
+        let (exarchate, mut commit) = Exarchate::start(
             &dir,
             &root,
             Decision::Start {
@@ -108,7 +108,7 @@ impl AgentLog {
         let owner = AgentId::new(0);
         if id != owner {
             started.name = format!("test-{id}");
-            let command = run.lock()?.local(
+            let command = exarchate.lock()?.local(
                 owner,
                 NonEmpty::one(LocalRow::Control(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(AgentCommand::New { name: None }),
@@ -128,11 +128,11 @@ impl AgentLog {
                 system: String::new(),
                 rows: Vec::new(),
             });
-            let mut born = run.write(hatch, None)?;
+            let mut born = exarchate.write(hatch, None)?;
             commit = born.commits.pop().expect("newborn slice");
-            run.certify(commit.number())?;
+            exarchate.certify(commit.number())?;
         }
-        let emitter = run.emitter(id);
+        let emitter = exarchate.emitter(id);
         emitter.attach_for_test(&started.name, None, &home)?;
         let mut log = Self::born(emitter, &dir, &started, &commit, None);
         log.fixture = Some((dir, home));
@@ -435,19 +435,21 @@ impl AgentLog {
     #[cfg(test)]
     pub(crate) fn resume_note(&mut self, note: &str, received: &str) -> Result<(), Unavailable> {
         let id = self.id();
-        let run = self.emitter.exarchate().clone();
+        let exarchate = self.emitter.exarchate().clone();
         let at = crate::app::now_unix_ms();
         let history = self.context.clone();
-        drop(run.write_built(id, Some(&mut self.context), at, |pre| {
-            pre.open(
-                &history,
-                None,
-                note.into(),
-                received.into(),
-                Vec::new(),
-                String::new(),
-            )
-        })?);
+        drop(
+            exarchate.write_built(id, Some(&mut self.context), at, |pre| {
+                pre.open(
+                    &history,
+                    None,
+                    note.into(),
+                    received.into(),
+                    Vec::new(),
+                    String::new(),
+                )
+            })?,
+        );
         Ok(())
     }
 

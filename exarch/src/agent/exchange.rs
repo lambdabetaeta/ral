@@ -443,7 +443,7 @@ impl Agent {
         !self.address().who().returns()
     }
 
-    /// The cache key uses the run name and agent ID, which survive resume.
+    /// The cache key uses the exarchate name and agent ID, which survive resume.
     pub(super) fn cache_key(&self) -> String {
         format!("exarch-{}-{}", crate::name_of(self.dir()), self.id())
     }

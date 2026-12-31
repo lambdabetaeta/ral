@@ -32,8 +32,8 @@ fn rows(enquiries: &Dispatch<'_>) -> Vec<(Option<String>, Result<String, String>
 
 /// `request` is refused with a row about `subject`, and tells no path of the host.
 fn refused(enquiries: &mut Dispatch<'_>, request: Request, subject: Option<&str>) {
-    let run = enquiries.fleet.launch.dir().path();
-    let host = shown(run.file_name().unwrap());
+    let dir = enquiries.fleet.launch.dir().path();
+    let host = shown(dir.file_name().unwrap());
     let before = rows(enquiries).len();
     let told = enquiries.ask(request).unwrap_err().plain();
     let [(about, Err(why))] = &rows(enquiries)[before..] else {

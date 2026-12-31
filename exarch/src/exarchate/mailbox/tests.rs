@@ -77,7 +77,7 @@ fn mailbox() -> (TestDir, AgentMailbox) {
 fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
-    let (run, _) = Exarchate::start(
+    let (exarchate, _) = Exarchate::start(
         &dir,
         &scope,
         Decision::Start {
@@ -90,7 +90,7 @@ fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
         },
     )
     .unwrap();
-    let journal = run.emitter(AgentId::new(0));
+    let journal = exarchate.emitter(AgentId::new(0));
     let mailbox = attach(&journal, scope.child());
     (dir, journal, mailbox)
 }
@@ -131,8 +131,8 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
 
 /// A helper whose birth is certified and no more.
 fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
-    let run = parent.address().exarchate();
-    let id = run.allocate().unwrap();
+    let exarchate = parent.address().exarchate();
+    let id = exarchate.allocate().unwrap();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(idle),
@@ -144,7 +144,7 @@ fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox
         memory: crate::record::Memory::Amnemon,
     };
     let rows = vec![row("spawn")];
-    let name = run.hold_name(id, &who.name);
+    let name = exarchate.hold_name(id, &who.name);
     let (helper, commit) = parent
         .birth(
             (name, who),
@@ -156,18 +156,18 @@ fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox
         )
         .unwrap()
         .expect("nothing stops the birth");
-    run.certify(commit.number()).unwrap();
+    exarchate.certify(commit.number()).unwrap();
     helper
 }
 
 /// A listener below `parent`, born to hear [`listening`] and attached.
 fn listener_of(parent: &AgentMailbox) -> AgentMailbox {
-    let run = parent.address().exarchate();
-    let id = run.allocate().unwrap();
+    let exarchate = parent.address().exarchate();
+    let id = exarchate.allocate().unwrap();
     let above = ReportsTo::Listener(parent.address().who().clone());
     let who = identity(id, "ear", parent.home().child(), above);
     let kind = BirthKind::Listener(Box::new(crate::record::tests::listening("c0")));
-    let name = run.hold_name(id, &who.name);
+    let name = exarchate.hold_name(id, &who.name);
     let (listener, commit) = parent
         .birth(
             (name, who),
@@ -179,8 +179,8 @@ fn listener_of(parent: &AgentMailbox) -> AgentMailbox {
         )
         .unwrap()
         .expect("nothing stops the birth");
-    run.certify(commit.number()).unwrap();
-    run.emitter(id).attach().unwrap();
+    exarchate.certify(commit.number()).unwrap();
+    exarchate.emitter(id).attach().unwrap();
     listener
 }
 

@@ -1,5 +1,5 @@
 //! Posting on the board: the post is durable first, then its line, before any other post is made.
-//! The board's lock is taken before the run's, so no holder of a [`Guard`] may touch the board.
+//! The board's lock comes before the exarchate's, so no holder of a [`Guard`] may touch the board.
 
 use super::super::Guard;
 use super::Actor;

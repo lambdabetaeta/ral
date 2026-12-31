@@ -10,7 +10,7 @@ const QUIET: Duration = Duration::from_millis(50);
 
 /// Run `next()` on its own thread, and return once it has parked: the count
 /// read here rises in the critical section that goes on to wait. Nobody else may
-/// wait on the run, and the owner's own lines must already be certified. The
+/// wait on the exarchate, and the owner's own lines must already be certified. The
 /// result hands back the mailbox and what `then` made of the wake.
 #[allow(clippy::redundant_closure_for_method_calls)]
 pub(super) fn park<T: Send + 'static>(
@@ -37,7 +37,7 @@ pub(super) fn park<T: Send + 'static>(
 }
 
 #[test]
-fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
+fn a_cut_root_or_an_ended_exarchate_wakes_a_parked_owner() {
     let exit: fn(&AgentAddress) = |address| address.exarchate().end(RootCause::Cancelled);
     for end in [cut, exit] {
         let (_dir, root) = mailbox();
@@ -76,11 +76,13 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     settled(&mut root, false);
     let root = park(root, |next| matches!(next, Next::Ended));
     let helper = park(helper, |next| matches!(next, Next::Ended));
-    let run = address.exarchate();
-    let parked = run.notifications();
-    run.wake();
+    let exarchate = address.exarchate();
+    let parked = exarchate.notifications();
+    exarchate.wake();
     assert!(
-        eventually(QUIET, || (run.notifications() != parked + 1).then_some(())).is_none(),
+        eventually(QUIET, || (exarchate.notifications() != parked + 1)
+            .then_some(()))
+        .is_none(),
         "one wake must be the only notification"
     );
     cut(&address);

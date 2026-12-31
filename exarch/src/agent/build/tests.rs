@@ -82,7 +82,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
 
     let host = resume::resume(&dir, "resume-branch");
     assert_eq!(host.end(), [] as [String; 0]);
-    let tree = resume::scan_run(&dir);
+    let tree = resume::scan_exarchate(&dir);
     let node = tree.replay.forest().get(id).unwrap();
     assert_eq!(node.lineage, Lineage::Branch { actor });
     assert_eq!(node.root, id);
@@ -112,7 +112,7 @@ fn a_resume_sends_a_gist_with_the_same_times() {
 
     let host = resume::resume(&dir, "resume-gist");
     assert_eq!(host.end(), [] as [String; 0]);
-    let tree = resume::scan_run(&dir);
+    let tree = resume::scan_exarchate(&dir);
     let after = tree.replay.context(id).unwrap().rendered();
     assert_eq!(
         serde_json::to_vec(&after[..before.len()]).unwrap(),
@@ -383,10 +383,10 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
             name: Some("branch".into()),
         }))
         .unwrap();
-    let run = parent.dir().clone();
-    let before = run.read(RECORD).unwrap();
-    let source = run.path().join(RECORD);
-    let moved = run.path().join("ancestor-unavailable");
+    let dir = parent.dir().clone();
+    let before = dir.read(RECORD).unwrap();
+    let source = dir.path().join(RECORD);
+    let moved = dir.path().join("ancestor-unavailable");
     let result = {
         let mut offered = parent.mailbox.drain().unwrap();
         fs::rename(&source, &moved).unwrap();
@@ -410,9 +410,9 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
         .id();
     parent.fleet.exarchate.exit_root(child, Cause::Ended);
     assert_eq!(parent.fleet.join_children(), [] as [String; 0]);
-    let after = run.read(RECORD).unwrap();
+    let after = dir.read(RECORD).unwrap();
     assert!(after.len() > before.len() && after.starts_with(&before));
-    let tree = resume::scan_run(&run);
+    let tree = resume::scan_exarchate(&dir);
     assert!(tree.replay.control(parent.id()).mail().post(post).is_none());
     let inherited = tree
         .replay
@@ -518,7 +518,7 @@ fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_g
     assert!(transcript.contains("kept-question"), "{transcript}");
 }
 
-/// The run's log names an engine that could outlive this process before it is sent a command.
+/// The log names an engine that could outlive this process before it is sent a command.
 #[cfg(unix)]
 #[test]
 fn a_remote_engine_is_certified_in_the_log_before_the_agent_has_it() {

@@ -47,7 +47,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     let [certified, uncertified] =
         ["certified", "uncertified"].map(|id| writing(id, &dir.path().join(id)));
     open_tool_batch(&mut session, vec![certified.clone(), uncertified.clone()]);
-    let (run, id) = (session.fleet.exarchate.clone(), session.id());
+    let (exarchate, id) = (session.fleet.exarchate.clone(), session.id());
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let sync_then = |name: &'static str, result: std::io::Result<()>| {
@@ -68,7 +68,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     recorder.assert_synced_through(line.expect("the dispatch is committed").number());
     assert_eq!(dir.read("certified").unwrap(), b"dispatched");
 
-    let (written, _) = seen(&run, id).expect("a born agent");
+    let (written, _) = seen(&exarchate, id).expect("a born agent");
     sync_then(
         "uncertified",
         Err(std::io::Error::other("dispatch sync failed")),
@@ -80,7 +80,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         Err(Uncommitted::Unavailable(ref failure)) if failure.to_string().contains("dispatch sync failed")
     ));
     assert!(dir.stat("uncertified").is_none());
-    let (writes, vitals) = seen(&run, id).expect("a born agent");
+    let (writes, vitals) = seen(&exarchate, id).expect("a born agent");
     assert_eq!(vitals.state, AgentState::Evaluating);
     assert_eq!(writes, written, "no second shell was told of");
     let context = session.body.log.context();
@@ -97,10 +97,10 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
     let call = writing("cut-dispatch", &dir.path().join("effect"));
     open_tool_batch(&mut session, vec![call.clone()]);
     let emitter = session.emitter().clone();
-    let run = session.fleet.exarchate.clone();
+    let exarchate = session.fleet.exarchate.clone();
     let root = session.id();
     emitter.before_sync(move || {
-        run.exit_root(root, Cause::Cancelled);
+        exarchate.exit_root(root, Cause::Cancelled);
         Ok(())
     });
     assert!(matches!(

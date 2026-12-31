@@ -65,7 +65,7 @@ pub(crate) struct Exarchate {
     /// First cause wins; latching cancels the root scope. A leaf lock.
     failure: FirstFailure<Arc<Failure>>,
     live: Live,
-    /// Cancelled, the run has ended; every home is below it.
+    /// Cancelled, the exarchate has ended; every home is below it.
     root: SessionScope,
     /// The log's directory, readable without the lock.
     dir: OwnDir,
@@ -100,7 +100,7 @@ struct State {
     said: Option<Vec<LineUpdate>>,
 }
 
-/// The run reports this state after a line is written.
+/// The exarchate reports this state after a line is written.
 #[cfg(test)]
 pub(crate) struct LineUpdate {
     pub(crate) line: u64,
@@ -172,7 +172,7 @@ impl Drop for Visit {
 /// The only way to the state. Borrowing it mutably marks it changed, and
 /// dropping it then wakes every waiter.
 struct Guard<'a> {
-    run: &'a Exarchate,
+    exarchate: &'a Exarchate,
     /// Vacated only while waiting, and on drop.
     state: Option<MutexGuard<'a, State>>,
     changed: bool,
@@ -183,23 +183,23 @@ impl Guard<'_> {
     /// Release the lock until something changes, or `timeout` passes.
     fn wait(mut self, timeout: Option<Duration>) -> Result<Self, Unavailable> {
         if std::mem::take(&mut self.changed) {
-            self.run.notify();
+            self.exarchate.notify();
         }
         #[cfg(test)]
-        let _ = self.run.waits.fetch_add(1, Ordering::Relaxed);
+        let _ = self.exarchate.waits.fetch_add(1, Ordering::Relaxed);
         let state = self.state.take().expect("a guard holds the state");
         let state = match timeout {
             Some(timeout) => {
-                self.run
+                self.exarchate
                     .changed
                     .wait_timeout_ignore_poison(state, timeout)
                     .0
             }
-            None => self.run.changed.wait_ignore_poison(state),
+            None => self.exarchate.changed.wait_ignore_poison(state),
         };
-        if self.run.state.is_poisoned() {
+        if self.exarchate.state.is_poisoned() {
             drop(state);
-            return Err(self.run.poisoned());
+            return Err(self.exarchate.poisoned());
         }
         self.state = Some(state);
         Ok(self)
@@ -207,26 +207,26 @@ impl Guard<'_> {
 
     fn latch(&mut self, stage: RecordingStage, error: io::Error) -> Unavailable {
         self.changed = true;
-        self.run.latch(stage, error)
+        self.exarchate.latch(stage, error)
     }
 
     fn health(&self) -> Result<(), Unavailable> {
-        self.run.health()
+        self.exarchate.health()
     }
 
-    /// Health first: a failed run is told as failed, not as ended.
+    /// Health first: a failed exarchate is told as failed, not as ended.
     fn check_running(&self) -> Result<(), Unavailable> {
         self.health()?;
-        if self.run.root.is_cancelled() {
+        if self.exarchate.root.is_cancelled() {
             Err(Unavailable::Ended)
         } else {
             Ok(())
         }
     }
 
-    /// End the run, and wake its owners.
+    /// End the exarchate, and wake its owners.
     fn end(mut self) {
-        self.run.root.cancel(RootCause::Cancelled);
+        self.exarchate.root.cancel(RootCause::Cancelled);
         self.changed = true;
     }
 
@@ -241,15 +241,15 @@ impl Guard<'_> {
         }
     }
 
-    /// Whether the run goes on and `agent` is open under an uncut root.
+    /// Whether the exarchate goes on and `agent` is open under an uncut root.
     fn writable(&self, agent: AgentId) -> bool {
-        !self.run.root.is_cancelled() && self.open(agent)
+        !self.exarchate.root.is_cancelled() && self.open(agent)
     }
 
-    /// A run that has ended takes no line, nor does an agent that is closed or cut.
+    /// An exarchate that has ended takes no line, nor does an agent that is closed or cut.
     /// A newborn is not an agent yet.
     fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
-        if self.run.root.is_cancelled() {
+        if self.exarchate.root.is_cancelled() {
             return Err(Unavailable::Ended);
         }
         for &id in agents {
@@ -339,12 +339,12 @@ impl Guard<'_> {
         arrival: Option<(AgentId, PostDetail)>,
         at: u64,
     ) -> Result<Appended, Unavailable> {
-        self.run.health()?;
+        self.exarchate.health()?;
         let named = line.agents();
         self.admit(&named)?;
         match self.log.append(line, context, at) {
             Ok(appended) => {
-                let run = self.run;
+                let exarchate = self.exarchate;
                 let state = &mut **self;
                 state.prune_live_agent_posts();
                 for commit in &appended.commits {
@@ -361,7 +361,7 @@ impl Guard<'_> {
                 {
                     let _ = live.extras.insert(PostId::of(commit), extra);
                 }
-                run.live.advance(&appended.commits, state.reach());
+                exarchate.live.advance(&appended.commits, state.reach());
                 #[cfg(test)]
                 self.note(appended.number);
                 Ok(appended)
@@ -392,7 +392,7 @@ impl Guard<'_> {
                 recallable,
                 pins: control.pins().clone(),
                 selected: control.model().selected().clone(),
-                vitals: (self.run.live)
+                vitals: (self.exarchate.live)
                     .look(|state| state.agents.seen(id).map(|(_, vitals)| vitals)),
             };
             (id, said)
@@ -416,7 +416,7 @@ impl Guard<'_> {
         at: u64,
         build: impl FnOnce(&PreState<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
-        self.run.health()?;
+        self.exarchate.health()?;
         self.admit(&[agent])?;
         let built = build(&self.log.pre(at));
         match built {
@@ -474,7 +474,7 @@ impl Drop for Guard<'_> {
         }
         drop(self.state.take());
         if self.changed {
-            self.run.notify();
+            self.exarchate.notify();
         }
     }
 }
@@ -513,17 +513,17 @@ impl fmt::Debug for Exarchate {
 impl Exarchate {
     /// Do `before` ahead of the next sync, which fails with it.
     pub(crate) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {
-        self.lock().expect("run lock intact").before_sync = Some(Box::new(before));
+        self.lock().expect("exarchate lock intact").before_sync = Some(Box::new(before));
     }
 }
 
 impl Exarchate {
-    /// A run over `log`, whose lines so far are durable.
+    /// An exarchate over `log`, whose lines so far are durable.
     ///
     pub(crate) fn new(log: Log, scope: &SessionScope) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
-        let run = Self {
+        let exarchate = Self {
             state: Mutex::new(State {
                 log,
                 live_agents: BTreeMap::new(),
@@ -552,11 +552,11 @@ impl Exarchate {
             #[cfg(test)]
             waits: AtomicU64::default(),
         };
-        run.failure.bind_root(scope);
-        Arc::new(run)
+        exarchate.failure.bind_root(scope);
+        Arc::new(exarchate)
     }
 
-    /// Start a run in `dir`. Its start line is durable on return.
+    /// Start an exarchate in `dir`. Its start line is durable on return.
     #[cfg(test)]
     pub(crate) fn start(
         dir: &OwnDir,
@@ -566,7 +566,7 @@ impl Exarchate {
         let mut draft = Draft::starting(dir, now_unix_ms());
         let mut commits = draft
             .push(Line::Decision(starting))
-            .expect("a start line applies to the empty run");
+            .expect("a start line applies to the empty exarchate");
         let recovered = draft.publish().map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
             Unavailable::Failed(Arc::new(Failure::recording(
@@ -575,10 +575,10 @@ impl Exarchate {
                 &error,
             )))
         })?;
-        let run = Self::new(recovered.log, scope);
+        let exarchate = Self::new(recovered.log, scope);
         let commit = commits.pop().expect("a start line has one slice");
-        run.syncs.lock_ignore_poison().push(commit.number());
-        Ok((run, commit))
+        exarchate.syncs.lock_ignore_poison().push(commit.number());
+        Ok((exarchate, commit))
     }
 
     pub(crate) const fn board(&self) -> &Board {
@@ -588,7 +588,7 @@ impl Exarchate {
     fn lock(&self) -> Result<Guard<'_>, Unavailable> {
         let state = self.state.lock_strict().map_err(|_| self.poisoned())?;
         Ok(Guard {
-            run: self,
+            exarchate: self,
             state: Some(state),
             changed: false,
             panicking: std::thread::panicking(),
@@ -651,7 +651,7 @@ impl Exarchate {
     }
 
     /// Return once every line through `line` is durable. A certified line stays
-    /// certified after the run has failed.
+    /// certified after the exarchate has failed.
     pub(crate) fn certify(&self, line: u64) -> Result<(), Unavailable> {
         let mut guard = self.lock()?;
         loop {
@@ -705,8 +705,8 @@ impl Exarchate {
         Ok(self.dir.open(RECORD)?)
     }
 
-    /// How far the log is written and certified, and who is open there. Of a run that is ending
-    /// too, for a cancellation is made outside the lock.
+    /// How far the log is written and certified, and who is open there, also while the exarchate
+    /// is ending, for a cancellation is made outside the lock.
     pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
         let guard = self.lock()?;
         let ids = guard.log.forest().iter().map(|(id, _)| id);
@@ -721,7 +721,7 @@ impl Exarchate {
     }
 
     /// What its lines say was spent, a request without an end counted as
-    /// unreported; also once the run has failed.
+    /// unreported; also once the exarchate has failed.
     pub(crate) fn usage(&self) -> Usage {
         self.state.lock_ignore_poison().log.spent()
     }
@@ -753,14 +753,14 @@ impl Exarchate {
         }
     }
 
-    /// End the run: it takes no further line, and every home is cancelled.
+    /// End the exarchate: it takes no further line, and every home is cancelled.
     pub(crate) fn end(&self, cause: RootCause) {
         self.root.cancel(cause);
         self.wake();
     }
 
-    /// Count `window` until what is returned drops. Once the run has ended none is let in but its
-    /// `starter`, who is to hear why. Of one that comes back, nothing that it had `sent` is taken
+    /// Count `window` until what is returned drops. Once the exarchate has ended only its
+    /// `starter` is let in, to hear why. Of one that returns, nothing that it had `sent` is taken
     /// any more; `None` if it was greeted in another life.
     pub(crate) fn visit(
         self: &Arc<Self>,
@@ -785,8 +785,8 @@ impl Exarchate {
         Ok(Some(Visit(Arc::clone(self))))
     }
 
-    /// Dissolve if nothing has held the run for `idle`, or else say when to ask again. The test
-    /// and the cut are made under one lock.
+    /// Dissolve if nothing has held the exarchate for `idle`, or else say when to ask again.
+    /// The test and the cut are made under one lock.
     pub(crate) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
         guard.check_running().ok()?;
@@ -797,7 +797,7 @@ impl Exarchate {
         if !left.is_zero() {
             return Some(left);
         }
-        // A flag may be stale: its owner looks again before it can hold the run another `idle`.
+        // A flag may be stale: its owner looks again before it can hold on another `idle`.
         if guard.live_agents.values().any(|live| live.background) {
             for live in guard.live_agents.values_mut() {
                 live.look |= live.background;
@@ -808,8 +808,8 @@ impl Exarchate {
         None
     }
 
-    /// End the run if no human has said anything after line `line`. The test and the cut are made
-    /// under one lock, so that a message either is in time or finds the run gone.
+    /// End the exarchate if no human has spoken after line `line`. The test and the cut are made
+    /// under one lock, so that a message either is in time or finds it gone.
     pub(crate) fn end_unless_said_since(&self, line: u64) {
         if let Ok(guard) = self.lock()
             && guard.log.spoken() <= line
@@ -818,7 +818,7 @@ impl Exarchate {
         }
     }
 
-    /// The scope every home is below; cancelled, the run has ended.
+    /// The scope every home is below; cancelled, the exarchate has ended.
     pub(crate) fn scope(&self) -> &Scope {
         &self.root
     }
@@ -961,12 +961,12 @@ impl Drop for Bar {
 impl Exarchate {
     /// From now on, one [`LineUpdate`] a line.
     pub(crate) fn listen(&self) {
-        self.lock().expect("run lock intact").said = Some(Vec::new());
+        self.lock().expect("exarchate lock intact").said = Some(Vec::new());
     }
 
     /// Takes what has been said since the last call.
     pub(crate) fn said(&self) -> Vec<LineUpdate> {
-        let mut guard = self.lock().expect("run lock intact");
+        let mut guard = self.lock().expect("exarchate lock intact");
         guard.said.as_mut().map_or_default(std::mem::take)
     }
 
@@ -1005,7 +1005,7 @@ impl Exarchate {
     }
 
     pub(crate) fn control(&self, agent: AgentId) -> ControlState {
-        let guard = self.lock().expect("run lock intact");
+        let guard = self.lock().expect("exarchate lock intact");
         guard.log.control(agent).expect("a born agent").clone()
     }
 
@@ -1020,7 +1020,10 @@ impl Exarchate {
     }
 
     fn subtree(&self, agent: AgentId) -> Vec<AgentId> {
-        self.lock().expect("run lock intact").log.subtree(agent)
+        self.lock()
+            .expect("exarchate lock intact")
+            .log
+            .subtree(agent)
     }
 
     fn waits(&self) -> u64 {
@@ -1034,15 +1037,18 @@ impl Exarchate {
     /// Bar everybody, as a change of folders in `agent`'s hand does. The agent must be at rest,
     /// lest its own rest lift the bar.
     pub(crate) fn bar(self: &Arc<Self>, agent: AgentId) -> Bar {
-        let mut guard = self.lock().expect("run lock intact");
+        let mut guard = self.lock().expect("exarchate lock intact");
         guard.live_agent_mut(agent).expect("a live agent").bars = true;
         drop(guard);
         Bar(Arc::clone(self), agent)
     }
 
-    /// `agent`'s state as replaying the run's lines gives it.
+    /// `agent`'s state as replaying the exarchate's lines gives it.
     fn replayed(&self, agent: AgentId) -> ControlState {
-        self.lock().expect("run lock intact").log.replayed(agent)
+        self.lock()
+            .expect("exarchate lock intact")
+            .log
+            .replayed(agent)
     }
 
     fn sync_count(&self) -> u64 {
@@ -1054,22 +1060,25 @@ impl Exarchate {
     }
 
     fn certified(&self) -> u64 {
-        self.lock().expect("run lock intact").certified.commit
+        self.lock().expect("exarchate lock intact").certified.commit
     }
 
     fn assert_synced_through(&self, commit: u64) {
-        assert!(self.lock().expect("run lock intact").certified.commit >= commit);
+        assert!(self.lock().expect("exarchate lock intact").certified.commit >= commit);
     }
 
     fn fail_after(&self, bytes: usize) {
-        self.lock().expect("run lock intact").log.fail_after(bytes);
+        self.lock()
+            .expect("exarchate lock intact")
+            .log
+            .fail_after(bytes);
     }
 
     fn poison(&self) {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _guard = self.lock().expect("run lock intact");
-                panic!("injected run-lock poison");
+                let _guard = self.lock().expect("exarchate lock intact");
+                panic!("injected exarchate-lock poison");
             }))
             .is_err()
         );

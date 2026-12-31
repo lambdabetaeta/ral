@@ -96,7 +96,7 @@ impl Guard<'_> {
             pictures: Vec::new(),
         };
         let rows = line(LocalControl::Posted(post), tail);
-        // A refused write has already told the run why.
+        // A refused write has already told the exarchate why.
         if let Ok(commit) = self.local(owner, rows, None, done.map(PostDetail::Done))
             && let Ok(live) = self.live_agent_mut(owner)
         {

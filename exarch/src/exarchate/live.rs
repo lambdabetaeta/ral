@@ -1,4 +1,4 @@
-//! How far the run is, and what its agents do that no line says. It is a state and not a
+//! How far the exarchate is, and what its agents do that no line says. It is a state and not a
 //! history: a reader that falls behind sees only the latest.
 
 use crate::app::now_unix_ms;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
-/// How far the log is written, and how far certified. Of one run's, the later
+/// How far the log is written, and how far certified. Of one exarchate's, the later
 /// is the greater.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogCursors {
@@ -17,7 +17,7 @@ pub struct LogCursors {
     pub certified: Cursor,
 }
 
-/// Written by the run, not always under its lock. A leaf: no writer locks under it.
+/// Written by the exarchate, not always under its lock. A leaf: no writer locks under it.
 pub(crate) struct Live {
     begun: Cursor,
     state: Mutex<State>,
@@ -32,7 +32,7 @@ pub(crate) struct State {
 }
 
 impl Live {
-    /// Of a run that begins on a log that stands, certified, at `begun`.
+    /// Of an exarchate that begins on a log that stands, certified, at `begun`.
     pub(super) fn new(begun: Cursor) -> Self {
         let state = State {
             reach: LogCursors {
@@ -48,7 +48,7 @@ impl Live {
         }
     }
 
-    /// Where the log stood when the run began.
+    /// Where the log stood when the exarchate began.
     pub(crate) fn begun(&self) -> Cursor {
         self.begun
     }
@@ -307,7 +307,7 @@ pub(crate) struct TextUpdate {
     pub(crate) add: String,
 }
 
-/// `since` and `silent` are stamps by the run's clock.
+/// `since` and `silent` are stamps by the exarchate's clock.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vitals {

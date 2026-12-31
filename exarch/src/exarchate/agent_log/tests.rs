@@ -32,7 +32,7 @@ fn reader(model: &str) -> Reader {
 }
 
 fn fixture_dir(tag: &str) -> TestDir {
-    OwnDir::for_test(&format!("record-{tag}")).expect("run directory")
+    OwnDir::for_test(&format!("record-{tag}")).expect("exarchate directory")
 }
 
 fn scanned(dir: &OwnDir) -> ValidatedTree {
@@ -55,7 +55,7 @@ fn starting(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         grants,
         began: None,
     };
-    let (run, birth) = Exarchate::start(
+    let (exarchate, birth) = Exarchate::start(
         dir,
         &scope,
         Decision::Start {
@@ -68,7 +68,13 @@ fn starting(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         },
     )
     .unwrap();
-    AgentLog::born(run.emitter(birth.agent()), dir, &started, &birth, None)
+    AgentLog::born(
+        exarchate.emitter(birth.agent()),
+        dir,
+        &started,
+        &birth,
+        None,
+    )
 }
 
 fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
@@ -97,14 +103,14 @@ fn ready(tree: &ValidatedTree) -> BTreeMap<AgentId, Outcome> {
         .collect()
 }
 
-/// A committed recovery: the run, its open agents' transcripts and the seeds.
+/// A committed recovery: the exarchate, its open agents' transcripts and the seeds.
 type Recovery = (
     Arc<Exarchate>,
     BTreeMap<AgentId, Context>,
     Vec<(AgentId, PostId)>,
 );
 
-/// Resume the run in `dir`, `adjust` having its say on what preflight found.
+/// Resume the exarchate in `dir`, `adjust` having its say on what preflight found.
 fn recover_with(
     dir: &OwnDir,
     options: &ResumeOptions,
@@ -117,8 +123,8 @@ fn recover_with(
     let recovery = plan(tree, admitted, options, &outcomes, None, None).unwrap();
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
-    let run = Exarchate::new(recovered.log, &SessionScope::default());
-    (run, recovered.contexts, seeds)
+    let exarchate = Exarchate::new(recovered.log, &SessionScope::default());
+    (exarchate, recovered.contexts, seeds)
 }
 
 fn recover(dir: &OwnDir, options: &ResumeOptions) -> Recovery {
@@ -128,15 +134,15 @@ fn recover(dir: &OwnDir, options: &ResumeOptions) -> Recovery {
 fn recover_root(log: &AgentLog) -> AgentLog {
     let dir = log.context().dir();
     let started = scanned(dir).replay.head(log.id()).started.clone();
-    let (run, mut contexts, _) = recover(dir, &options(None));
+    let (exarchate, mut contexts, _) = recover(dir, &options(None));
     let context = contexts.remove(&log.id()).unwrap();
-    AgentLog::recovered(run.emitter(log.id()), &started, context)
+    AgentLog::recovered(exarchate.emitter(log.id()), &started, context)
 }
 
 fn clear_root(log: &mut AgentLog) {
     let id = log.id();
-    let run = log.emitter().exarchate().clone();
-    let posted = run
+    let exarchate = log.emitter().exarchate().clone();
+    let posted = exarchate
         .write_rows(
             id,
             rows_of(
@@ -152,13 +158,14 @@ fn clear_root(log: &mut AgentLog) {
         .unwrap();
     let command = PostId::of(&posted);
     drop(
-        run.write_built(
-            id,
-            Some(log.context_mut()),
-            crate::app::now_unix_ms(),
-            |pre| pre.clear(id, command),
-        )
-        .unwrap(),
+        exarchate
+            .write_built(
+                id,
+                Some(log.context_mut()),
+                crate::app::now_unix_ms(),
+                |pre| pre.clear(id, command),
+            )
+            .unwrap(),
     );
 }
 
@@ -230,7 +237,7 @@ fn records(log: &AgentLog) -> Vec<Record> {
         .collect()
 }
 
-/// A `mnemon` helper in the parent's run.
+/// A `mnemon` helper in the parent's exarchate.
 fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
     fork_selected(parent, child_id, ModelSelection::for_test("model"))
 }
@@ -258,10 +265,10 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: ModelSelection) ->
             .into(),
         ],
     });
-    let run = parent.emitter().exarchate();
-    let birth = run.write(spawn, None).unwrap().commits.pop().unwrap();
+    let exarchate = parent.emitter().exarchate();
+    let birth = exarchate.write(spawn, None).unwrap().commits.pop().unwrap();
     AgentLog::born(
-        run.emitter(child),
+        exarchate.emitter(child),
         parent.context().dir(),
         &started,
         &birth,
@@ -912,9 +919,9 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
 
 #[test]
 fn recorded_grants_persist_across_start_and_scan() {
-    let run = fixture_dir("grants-persist");
+    let dir = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
-    let log = starting(&run, "sys", grants.clone());
+    let log = starting(&dir, "sys", grants.clone());
     let lines = commits(log.emitter());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line")
@@ -924,7 +931,7 @@ fn recorded_grants_persist_across_start_and_scan() {
         matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Start, started }), Record::Transcript(Transcript::System { text })]
         if started.grants == grants && text == "sys")
     );
-    let back = scanned(&run);
+    let back = scanned(&dir);
     assert_eq!(back.replay.head(log.id()).started.grants, grants);
     assert_eq!(&**back.replay.context(log.id()).unwrap().system(), "sys");
 }

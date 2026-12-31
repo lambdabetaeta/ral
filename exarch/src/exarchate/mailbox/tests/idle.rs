@@ -1,4 +1,4 @@
-//! These tests cover run liveness and shutdown races. A zero idle limit has already passed.
+//! These tests cover exarchate liveness and shutdown races. A zero idle limit has already passed.
 
 use super::*;
 use crate::agent_directory::Declined;
@@ -11,30 +11,32 @@ const NOW: Duration = Duration::ZERO;
 const LATER: Duration = Duration::from_hours(1);
 
 /// As its owners do before they park.
-fn certify(run: &Exarchate) {
-    run.certify(run.written().unwrap().commit).unwrap();
+fn certify(exarchate: &Exarchate) {
+    exarchate
+        .certify(exarchate.written().unwrap().commit)
+        .unwrap();
 }
 
 /// Whether an exarchate that has had enough of nothing dissolves.
 fn dissolves(root: &AgentMailbox) -> bool {
-    let run = root.address().exarchate();
-    certify(run);
-    run.dissolve_if_idle(NOW).is_none()
+    let exarchate = root.address().exarchate();
+    certify(exarchate);
+    exarchate.dissolve_if_idle(NOW).is_none()
 }
 
 /// A new window comes.
-fn visit(run: &Arc<Exarchate>, starter: bool) -> Result<Visit, Unavailable> {
-    let visit = run.visit(starter, &Token::mint().unwrap(), None)?;
+fn visit(exarchate: &Arc<Exarchate>, starter: bool) -> Result<Visit, Unavailable> {
+    let visit = exarchate.visit(starter, &Token::mint().unwrap(), None)?;
     Ok(visit.expect("a new window has no other life"))
 }
 
 /// The count that `begin` starts anew, though it ran before.
-fn starts_the_count(run: &Exarchate, begin: impl FnOnce()) {
-    certify(run);
+fn starts_the_count(exarchate: &Exarchate, begin: impl FnOnce()) {
+    certify(exarchate);
     std::thread::sleep(Duration::from_millis(20));
     let before = Instant::now();
     begin();
-    let left = run.dissolve_if_idle(LATER).expect("not yet");
+    let left = exarchate.dissolve_if_idle(LATER).expect("not yet");
     assert!(left < LATER, "it counts");
     assert!(left + before.elapsed() >= LATER, "anew: {left:?}");
 }
@@ -42,10 +44,10 @@ fn starts_the_count(run: &Exarchate, begin: impl FnOnce()) {
 #[test]
 fn a_window_holds_it_and_its_going_starts_the_count() {
     let (_dir, root) = mailbox();
-    let run = root.address().exarchate().clone();
-    let window = visit(&run, false).unwrap();
+    let exarchate = root.address().exarchate().clone();
+    let window = visit(&exarchate, false).unwrap();
     assert!(!dissolves(&root));
-    starts_the_count(&run, || drop(window));
+    starts_the_count(&exarchate, || drop(window));
     assert!(dissolves(&root));
 }
 
@@ -100,8 +102,8 @@ fn a_background_command_is_looked_at_again_before_it_holds_any_longer() {
         assert!(matches!(root.next(), Next::Look));
         root.rest_with(None, true);
     }
-    let run = root.address().exarchate().clone();
-    starts_the_count(&run, || root.rest_with(None, false));
+    let exarchate = root.address().exarchate().clone();
+    starts_the_count(&exarchate, || root.rest_with(None, false));
     assert!(dissolves(&root));
 }
 
@@ -167,10 +169,10 @@ fn a_resting_agent_is_not_held_by_what_it_would_not_take_up() {
 #[test]
 fn whatever_comes_after_the_end_finds_it_gone() {
     let (_dir, root) = mailbox();
-    let run = root.address().exarchate().clone();
+    let exarchate = root.address().exarchate().clone();
     assert!(dissolves(&root));
-    assert!(visit(&run, false).is_err());
-    let _starter = visit(&run, true).unwrap();
+    assert!(visit(&exarchate, false).is_err());
+    let _starter = visit(&exarchate, true).unwrap();
     assert!(matches!(
         root.address().say("late"),
         Err(Declined::Ended(_))
@@ -178,23 +180,23 @@ fn whatever_comes_after_the_end_finds_it_gone() {
 }
 
 #[test]
-fn a_run_that_was_told_to_end_lets_no_window_in_either() {
+fn an_exarchate_that_was_told_to_end_lets_no_window_in_either() {
     let (_dir, root) = mailbox();
-    let run = root.address().exarchate();
-    run.end(RootCause::Cancelled);
-    assert!(visit(run, false).is_err());
+    let exarchate = root.address().exarchate();
+    exarchate.end(RootCause::Cancelled);
+    assert!(visit(exarchate, false).is_err());
 }
 
 #[test]
-fn a_message_is_in_time_to_keep_a_run_or_finds_it_gone() {
+fn a_message_is_in_time_to_keep_an_exarchate_or_finds_it_gone() {
     let (_dir, root) = mailbox();
-    let run = root.address().exarchate().clone();
+    let exarchate = root.address().exarchate().clone();
     root.address().say("work").unwrap();
-    run.end_unless_said_since(0);
-    assert!(!run.scope().is_cancelled());
+    exarchate.end_unless_said_since(0);
+    assert!(!exarchate.scope().is_cancelled());
     // Of a resumed one, what was said to it before does not count.
-    run.end_unless_said_since(run.written().unwrap().commit);
-    assert!(run.scope().is_cancelled());
+    exarchate.end_unless_said_since(exarchate.written().unwrap().commit);
+    assert!(exarchate.scope().is_cancelled());
     assert!(matches!(
         root.address().say("late"),
         Err(Declined::Ended(_))

@@ -23,9 +23,9 @@ fn control_line(log: &AgentLog, control: LocalControl) -> Commit {
         .unwrap()
 }
 
-fn stage_prompt(run: &Arc<Exarchate>, id: AgentId, text: &str) -> PostId {
+fn stage_prompt(exarchate: &Arc<Exarchate>, id: AgentId, text: &str) -> PostId {
     let stage = Decision::Stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
-    let mut appended = run.write(stage, None).unwrap();
+    let mut appended = exarchate.write(stage, None).unwrap();
     PostId::of(&appended.commits.pop().unwrap())
 }
 
@@ -183,7 +183,7 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
 #[test]
 fn admission_refuses_two_roots_headless_and_one_name_twice() {
     let root = fresh_root();
-    let run = root.emitter().exarchate();
+    let exarchate = root.emitter().exarchate();
     let new = LocalControl::Posted(LocalPost {
         sender: LocalSender::Command(AgentCommand::New { name: None }),
         text: "/new".into(),
@@ -203,7 +203,7 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
         system: String::new(),
         rows: Vec::new(),
     });
-    drop(run.write(second, None).unwrap());
+    drop(exarchate.write(second, None).unwrap());
     for (headless, reason) in [
         (true, "exactly one open agent that answers to you, not 2"),
         (false, "both hold the open name"),
@@ -221,20 +221,21 @@ fn a_staged_prompt_is_reused_or_imported_once() {
     let root = fresh_root();
     let first = stage_prompt(root.emitter().exarchate(), root.id(), "old prompt");
     let dir = root.context().dir();
-    let (run, _, seeds) = recover(dir, &options(Some((SeedKind::Prompt, "old prompt".into()))));
+    let (exarchate, _, seeds) =
+        recover(dir, &options(Some((SeedKind::Prompt, "old prompt".into()))));
     assert_eq!(seeds, [(root.id(), first)]);
-    let state = run.control(root.id());
+    let state = exarchate.control(root.id());
     assert!(state.mail().post(first).is_some());
     assert_eq!(state.mail().life(), Life::Idle);
 
-    let (run, contexts, seeds) =
+    let (exarchate, contexts, seeds) =
         recover(dir, &options(Some((SeedKind::Prompt, "new prompt".into()))));
     let [(seeded, staged)] = seeds[..] else {
         panic!("one staged seed")
     };
     assert_eq!(seeded, root.id());
     assert_ne!(staged, first);
-    let state = run.control(root.id());
+    let state = exarchate.control(root.id());
     assert_eq!(state.mail().life(), Life::Interrupted);
     assert!(state.mail().post(first).is_none());
     assert_eq!(
@@ -271,8 +272,8 @@ fn a_missed_booking_is_imported_once_and_interrupts_nothing() {
     };
     drop(control_line(&root, missed));
     let dir = root.context().dir();
-    let (run, contexts, _) = recover(dir, &options(None));
-    let state = run.control(id);
+    let (exarchate, contexts, _) = recover(dir, &options(None));
+    let state = exarchate.control(id);
     assert!(state.schedules().is_empty());
     assert!(state.mail().pending().next().is_none());
     assert_eq!(state.mail().life(), Life::Idle);
@@ -280,7 +281,7 @@ fn a_missed_booking_is_imported_once_and_interrupts_nothing() {
     let note = context.last().unwrap().content.first_text().unwrap();
     assert_eq!(note.matches("check the meter").count(), 1);
     assert!(note.contains("missed at"));
-    let written = run.written().unwrap();
+    let written = exarchate.written().unwrap();
     let (retry, _, _) = recover(dir, &options(None));
     assert_eq!(retry.written().unwrap(), written);
 }
@@ -378,14 +379,14 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
     ));
     let state = log.emitter().exarchate().control(log.id());
     for text in ["same", "changed", "changed"] {
-        let (run, _, _) = recover_with(&dir, &options(None), |outcomes| {
+        let (exarchate, _, _) = recover_with(&dir, &options(None), |outcomes| {
             let prepared = Outcome::Ready {
                 selected: Box::new(state.model().selected().clone()),
                 system: text.into(),
             };
             let _ = outcomes.insert(log.id(), prepared);
         });
-        assert_eq!(run.control(log.id()).model().window(), Some(100));
+        assert_eq!(exarchate.control(log.id()).model().window(), Some(100));
     }
     let before = scanned(&dir);
     let systems: Vec<_> = before
@@ -469,10 +470,10 @@ fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
     check(&read_context(&log));
 }
 
-/// A run being written, beside everything its writer keeps in memory.
+/// An exarchate being written, beside everything its writer keeps in memory.
 struct Live {
     dir: TestDir,
-    run: Arc<Exarchate>,
+    exarchate: Arc<Exarchate>,
     logs: BTreeMap<AgentId, AgentLog>,
     lines: u64,
     /// Published rows after the start line.
@@ -515,7 +516,7 @@ impl Live {
     fn start() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
         let started = started_as("main");
-        let (run, birth) = Exarchate::start(
+        let (exarchate, birth) = Exarchate::start(
             &dir,
             &SessionScope::default(),
             Decision::Start {
@@ -528,11 +529,17 @@ impl Live {
             },
         )
         .unwrap();
-        let root = AgentLog::born(run.emitter(birth.agent()), &dir, &started, &birth, None);
+        let root = AgentLog::born(
+            exarchate.emitter(birth.agent()),
+            &dir,
+            &started,
+            &birth,
+            None,
+        );
         let mut live = Self {
             logs: BTreeMap::from([(root.id(), root)]),
             dir,
-            run,
+            exarchate,
             lines: 0,
             rows: Vec::new(),
         };
@@ -551,23 +558,23 @@ impl Live {
             "a step writes one line"
         );
         assert!(tree.tear().is_none());
-        assert_eq!(self.run.written().unwrap(), tree.replay.written());
+        assert_eq!(self.exarchate.written().unwrap(), tree.replay.written());
         for (id, node) in tree.replay.forest().iter() {
             let ended = match node.end {
                 End::Open => None,
                 End::Closed(line) => Some(line),
             };
-            assert!(self.run.last(id).is_ok(), "head of agent {id}");
-            assert_eq!(self.run.closed_at(id), ended, "end of agent {id}");
+            assert!(self.exarchate.last(id).is_ok(), "head of agent {id}");
+            assert_eq!(self.exarchate.closed_at(id), ended, "end of agent {id}");
             assert_eq!(
-                self.run.subtree(id),
+                self.exarchate.subtree(id),
                 tree.replay.forest().subtree(id),
                 "subtree of agent {id}"
             );
         }
         for (id, _) in tree.replay.forest().iter() {
             assert_eq!(
-                self.run.control(id),
+                self.exarchate.control(id),
                 *tree.replay.control(id),
                 "control state of agent {id} after line {}",
                 self.lines
@@ -582,7 +589,7 @@ impl Live {
         }
         assert_eq!(
             format!("{:?}", tree.replay.usage()),
-            format!("{:?}", self.run.usage()),
+            format!("{:?}", self.exarchate.usage()),
             "usage after line {}",
             self.lines
         );
@@ -596,7 +603,7 @@ impl Live {
     }
 
     fn pending(&self, agent: AgentId, wanted: impl Fn(&Sender) -> bool) -> PostId {
-        pending_post(&self.run.control(agent), wanted)
+        pending_post(&self.exarchate.control(agent), wanted)
     }
 
     /// Write `decision` through the log, then hold the agents it births.
@@ -624,7 +631,10 @@ impl Live {
             }
             Ok(decision)
         };
-        let written = self.run.write_built(agent, context, AT, build).unwrap();
+        let written = self
+            .exarchate
+            .write_built(agent, context, AT, build)
+            .unwrap();
         for commit in written.commits {
             self.published(&commit);
             let agent = commit.agent();
@@ -635,7 +645,7 @@ impl Live {
                     panic!("a birth opens with its head")
                 };
                 let log = AgentLog::born(
-                    self.run.emitter(agent),
+                    self.exarchate.emitter(agent),
                     &self.dir,
                     started,
                     &commit,
@@ -649,7 +659,7 @@ impl Live {
 
     fn local(&mut self, agent: AgentId, control: LocalControl) -> PostId {
         let rows = rows_of(NonEmpty::one(control), []);
-        let commit = self.run.write_rows(agent, rows, None).unwrap();
+        let commit = self.exarchate.write_rows(agent, rows, None).unwrap();
         self.published(&commit);
         self.check();
         PostId::of(&commit)
@@ -661,7 +671,14 @@ impl Live {
     }
 
     fn take_first(&mut self, agent: AgentId) {
-        let first = self.run.control(agent).mail().pending().next().unwrap().0;
+        let first = self
+            .exarchate
+            .control(agent)
+            .mail()
+            .pending()
+            .next()
+            .unwrap()
+            .0;
         self.local(
             agent,
             LocalControl::Taken {

@@ -79,26 +79,27 @@ fn every_write_wakes_a_waiter() {
 
 #[test]
 fn an_agent_is_told_as_born_only_once_its_birth_is_certified() {
-    let (_dir, scope, run) = started("live-born");
+    let (_dir, scope, exarchate) = started("live-born");
     let home = scope.child();
-    run.emitter(AGENT)
+    exarchate
+        .emitter(AGENT)
         .attach_for_test("root", None, &home)
         .unwrap();
-    let (child, birth) = helper(&run);
-    let emitter = run.emitter(child);
+    let (child, birth) = helper(&exarchate);
+    let emitter = exarchate.emitter(child);
     let early = emitter.attach_for_test("helper", Some(AGENT), &home.child());
     assert!(matches!(early, Err(Unavailable::Ended)));
-    assert_eq!(told(run.live()).len(), 1);
-    run.certify(birth.number()).unwrap();
-    assert!(run.live().look(|state| state.reach.certified.commit) >= birth.number());
+    assert_eq!(told(exarchate.live()).len(), 1);
+    exarchate.certify(birth.number()).unwrap();
+    assert!(exarchate.live().look(|state| state.reach.certified.commit) >= birth.number());
     emitter
         .attach_for_test("helper", Some(AGENT), &home.child())
         .unwrap();
-    assert_eq!(told(run.live()).len(), 2);
+    assert_eq!(told(exarchate.live()).len(), 2);
 }
 
 #[test]
-fn whoever_sees_the_run_ended_sees_its_last_line() {
+fn whoever_sees_the_exarchate_ended_sees_its_last_line() {
     let host = testkit::host(testkit::trunk(false));
     let directory = host.directory();
     directory.end();

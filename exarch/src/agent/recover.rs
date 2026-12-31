@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
-/// Everything acquired before the run's head is written.
+/// Everything acquired before the log's head is written.
 pub(crate) struct PreparedExarchate {
     // Declared before `fleet`: the engines end before their scratch is cleared.
     owners: BTreeMap<AgentId, PreparedAgent>,
@@ -226,8 +226,8 @@ impl PreparedExarchate {
             .remove(&FIRST_ID)
             .expect("a start line has its root");
         let dir = self.fleet.launch.dir();
-        let (run, commit) = Exarchate::start(dir, self.root_scope(), starting)?;
-        let fleet = self.fleet.install(run);
+        let (exarchate, commit) = Exarchate::start(dir, self.root_scope(), starting)?;
+        let fleet = self.fleet.install(exarchate);
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.exarchate));
         let dir = fleet.launch.dir();
         let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
@@ -241,11 +241,11 @@ impl PreparedExarchate {
     /// `contexts` holds every open agent's.
     pub(crate) fn assemble(
         self,
-        run: Arc<Exarchate>,
+        exarchate: Arc<Exarchate>,
         mut contexts: BTreeMap<AgentId, Context>,
     ) -> Assembled {
         let Self { fleet, owners } = self;
-        let fleet = fleet.install(run);
+        let fleet = fleet.install(exarchate);
         let mut assembled = Assembled {
             fleet: fleet.clone(),
             owners: BTreeMap::new(),

@@ -86,10 +86,10 @@ fn a_join_does_not_split_a_human_run() {
 }
 
 #[test]
-fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
-    let dir = OwnDir::for_test("run-lock-poison").unwrap();
+fn a_panic_under_the_exarchate_lock_ends_every_root_without_appending() {
+    let dir = OwnDir::for_test("exarchate-lock-poison").unwrap();
     let scope = SessionScope::default();
-    let (run, _) = Exarchate::start(
+    let (exarchate, _) = Exarchate::start(
         &dir,
         &scope,
         Decision::Start {
@@ -102,7 +102,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         },
     )
     .unwrap();
-    let mut first = attach(&run.emitter(AgentId::new(0)), scope.child());
+    let mut first = attach(&exarchate.emitter(AgentId::new(0)), scope.child());
     let actor = first.address().clone();
     let _ = actor
         .act(UserAction::Command(AgentCommand::New { name: None }))
@@ -110,10 +110,10 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
     let Next::Command { mut offered, .. } = first.next() else {
         panic!("expected a command")
     };
-    let id = run.allocate().unwrap();
+    let id = exarchate.allocate().unwrap();
     let reports_to = ReportsTo::Human { returns: false };
     let who = identity(id, "second", scope.child(), reports_to);
-    let name = run.hold_name(id, &who.name);
+    let name = exarchate.hold_name(id, &who.name);
     let (second, _) = offered
         .take_by(|owner, command| {
             let kind = BirthKind::New { command };
@@ -135,7 +135,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
     let before = written();
     assert!(
         catch_unwind(AssertUnwindSafe(
-            || second.inspect(|_| panic!("unwind under the run lock"))
+            || second.inspect(|_| panic!("unwind under the exarchate's lock"))
         ))
         .is_err()
     );
@@ -207,8 +207,8 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
 /// A helper just born to `parent`, neither certified nor attached, under a home
 /// that no ancestor can cancel. Only its live state holds that scope.
 fn newborn(parent: &AgentMailbox) -> AgentMailbox {
-    let run = parent.address().exarchate();
-    let id = run.allocate().unwrap();
+    let exarchate = parent.address().exarchate();
+    let id = exarchate.allocate().unwrap();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(WAIT),
@@ -219,7 +219,7 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
         task: "task".into(),
         memory: crate::record::Memory::Amnemon,
     };
-    let name = run.hold_name(id, &who.name);
+    let name = exarchate.hold_name(id, &who.name);
     let (child, _) = parent
         .birth(
             (name, who),
@@ -273,7 +273,7 @@ fn a_refused_line_cuts_its_root() {
 }
 
 #[test]
-fn an_ended_run_attaches_nothing_and_a_failed_one_says_why() {
+fn an_ended_exarchate_attaches_nothing_and_a_failed_one_says_why() {
     let (_dir, journal, root) = journaled("attach-after-end");
     let child = newborn(&root);
     let attach = || journal_of(child.address()).attach();

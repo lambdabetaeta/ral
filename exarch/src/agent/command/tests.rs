@@ -20,8 +20,8 @@ use std::sync::Arc;
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let session = Agent::for_test("system").unwrap();
-    let (run, id) = (session.fleet.exarchate.clone(), session.id());
-    let born = testkit::seen(&run, id).map(|(writes, _)| writes);
+    let (exarchate, id) = (session.fleet.exarchate.clone(), session.id());
+    let born = testkit::seen(&exarchate, id).map(|(writes, _)| writes);
     assert!(born.is_some());
     let dir = session.dir();
     let before = dir.read(RECORD).unwrap();
@@ -47,7 +47,10 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     );
     assert!(!handle.is_live());
     assert_eq!(dir.read(RECORD).unwrap(), before);
-    assert_eq!(testkit::seen(&run, id).map(|(writes, _)| writes), born);
+    assert_eq!(
+        testkit::seen(&exarchate, id).map(|(writes, _)| writes),
+        born
+    );
 }
 
 fn take(session: &mut Agent, action: UserAction) -> (PostId, u64, Vec<Commit>) {
@@ -365,8 +368,8 @@ fn a_drained_open_command_is_removed_with_its_post() {
         let mut session = Agent::for_test("system").unwrap();
         let recorder = session.emitter().clone();
         let before = recorder.exarchate().written().unwrap();
-        let run = recorder.exarchate();
-        let newborn = run.allocate().unwrap().get() + 1;
+        let exarchate = recorder.exarchate();
+        let newborn = exarchate.allocate().unwrap().get() + 1;
         let name = name.map(str::to_owned);
         let open = match memory {
             Amnemon => AgentCommand::New { name },
@@ -389,7 +392,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
         }
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");
         drop(offered);
-        assert_eq!(run.allocate().unwrap().get(), newborn + 1);
+        assert_eq!(exarchate.allocate().unwrap().get(), newborn + 1);
         let children = session.fleet.exarchate.roots();
         assert!(children.iter().any(|child| child.id().get() == newborn));
         assert!(commits_after(&recorder, Some(before)).iter().all(|commit| {
@@ -398,7 +401,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
                 .iter()
                 .all(|row| !matches!(row, Record::Forensic(Forensic::Error { .. })))
         }));
-        // As `Host` ends a run: the hatched root is on a thread of its own.
+        // As `Host` ends an exarchate: the hatched root is on a thread of its own.
         session.fleet.exarchate.end(RootCause::Cancelled);
         assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     }

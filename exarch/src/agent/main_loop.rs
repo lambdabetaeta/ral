@@ -306,8 +306,8 @@ impl Agent {
     /// that cannot be read answers nothing.
     fn answered(&self) -> Option<FOValue> {
         let request = self.address().inspect(|view| view.mail().answering());
-        let (run, topic) = (self.address().exarchate(), Topic::Answers(request.ok()??));
-        let found = run.board().find(self.id(), &topic, None);
+        let (exarchate, topic) = (self.address().exarchate(), Topic::Answers(request.ok()??));
+        let found = exarchate.board().find(self.id(), &topic, None);
         let post = found.ok()?.into_iter().next()?;
         Some(post.value.unwrap_or(FOValue::String { value: post.text }))
     }

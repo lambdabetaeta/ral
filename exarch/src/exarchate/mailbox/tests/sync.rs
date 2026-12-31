@@ -130,7 +130,7 @@ fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
     drop(take(&mut helper));
     journal_of(helper.address()).certify().unwrap();
     let writer = helper_of(&root, "writer", WAIT);
-    let run = root.address().exarchate().clone();
+    let exarchate = root.address().exarchate().clone();
     let parked = [root, helper].map(|owner| park(owner, |next| matches!(next, Next::Ended)));
 
     let line = journal_of(writer.address())
@@ -147,9 +147,9 @@ fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
         panic!("injected sync panic")
     });
     let certify = || {
-        let run = run.clone();
+        let exarchate = exarchate.clone();
         let (send, done) = mpsc::channel();
-        std::thread::spawn(move || send.send(run.certify(line)));
+        std::thread::spawn(move || send.send(exarchate.certify(line)));
         done
     };
     let syncing = certify();

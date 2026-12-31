@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub type Rebind<'a> = dyn FnMut(GrantStack, CwdPath, String, Survivors) -> RebindOutcome + 'a;
 
-/// The folders that a run's shells have.
+/// The folders that an exarchate's shells have.
 pub trait FolderHost: Send {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief;
 

@@ -12,8 +12,9 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
 }
 
 /// Fire `label`'s current booking, returning the line that posts its wakeup.
-fn fire(run: &Arc<Exarchate>, agent: AgentId, label: &str, at: u64) -> Commit {
-    run.write_built(agent, None, at, |pre| pre.fire(agent, label, false))
+fn fire(exarchate: &Arc<Exarchate>, agent: AgentId, label: &str, at: u64) -> Commit {
+    exarchate
+        .write_built(agent, None, at, |pre| pre.fire(agent, label, false))
         .unwrap()
         .commits
         .pop()
@@ -54,16 +55,16 @@ fn resume(
     assert_eq!(dir.read(RECORD).unwrap(), before, "planning does not write");
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
-    let run = Exarchate::new(recovered.log, &SessionScope::default());
+    let exarchate = Exarchate::new(recovered.log, &SessionScope::default());
     let disk = scanned(dir);
     for (id, context) in recovered.contexts {
-        assert_eq!(*disk.replay.control(id), run.control(id));
+        assert_eq!(*disk.replay.control(id), exarchate.control(id));
         assert_same_context(&context, disk.replay.context(id).unwrap(), "after a resume");
     }
-    (run, seeds)
+    (exarchate, seeds)
 }
 
-/// Preflight's answer to the run in `dir`, with `root` reconfigured.
+/// Preflight's answer to the exarchate in `dir`, with `root` reconfigured.
 fn reconfigured(dir: &OwnDir, root: AgentId) -> BTreeMap<AgentId, Outcome> {
     let mut outcomes = ready(&scanned(dir));
     let Some(Outcome::Ready {
@@ -85,8 +86,14 @@ fn lose(outcomes: &mut BTreeMap<AgentId, Outcome>, helper: AgentId, below: &[Age
 }
 
 fn take_task(helper: &AgentLog) {
-    let run = helper.emitter().exarchate();
-    let task = run.control(helper.id()).mail().pending().next().unwrap().0;
+    let exarchate = helper.emitter().exarchate();
+    let task = exarchate
+        .control(helper.id())
+        .mail()
+        .pending()
+        .next()
+        .unwrap()
+        .0;
     let taken = NonEmpty {
         first: LocalControl::Taken {
             posts: NonEmpty::one(task),
@@ -94,7 +101,8 @@ fn take_task(helper: &AgentLog) {
         rest: vec![LocalControl::JobOpened],
     };
     drop(
-        run.write_rows(helper.id(), rows_of(taken, []), None)
+        exarchate
+            .write_rows(helper.id(), rows_of(taken, []), None)
             .unwrap(),
     );
 }
@@ -166,9 +174,9 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let _ = book(&root, "spent reset", false, ScheduleOrigin::ProviderReset);
     let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);
     let cron = book(&root, "cron", true, ScheduleOrigin::Agent);
-    let run = root.emitter().exarchate();
-    drop(fire(run, root_id, "spent reset", 10));
-    let pending_cron = PostId::of(&fire(run, root_id, "cron", 10));
+    let exarchate = root.emitter().exarchate();
+    drop(fire(exarchate, root_id, "spent reset", 10));
+    let pending_cron = PostId::of(&fire(exarchate, root_id, "cron", 10));
     let usage = Usage {
         input: 23,
         output: 5,
@@ -320,9 +328,9 @@ fn every_prefix_of_the_recovery_batch_converges() {
         ..options
     };
     let outcomes = reconfigured(&dir, root_id);
-    let (run, seeds) = resume(&dir, &options, &outcomes);
+    let (exarchate, seeds) = resume(&dir, &options, &outcomes);
     assert_eq!(seeds, []);
-    let state = run.control(root_id);
+    let state = exarchate.control(root_id);
     assert_eq!(state.mail().life(), Life::Interrupted);
     assert!(state.mail().post(seed).is_none());
     let reopened = dir.read(RECORD).unwrap();
@@ -333,7 +341,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
             .count(),
         1
     );
-    let opening = run.written().unwrap().commit;
+    let opening = exarchate.written().unwrap().commit;
     assert!(rows_in(&dir, root_id).iter().any(|row| {
         row.locus().seq().commit() == opening
             && matches!(row.value(), Record::Control(Control::Withdrawn { posts })

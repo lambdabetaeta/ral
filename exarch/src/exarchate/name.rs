@@ -1,4 +1,4 @@
-//! The names of the run's agents: each held by one, and free once it is gone for good.
+//! The names of the exarchate's agents: each held by one, and free once it is gone for good.
 
 use super::mailbox::Actor;
 use super::{Exarchate, Guard};
@@ -16,7 +16,7 @@ pub(super) struct NameEntry {
 /// An agent's hold on its name. Dropping it takes the exarchate's lock.
 #[must_use = "a name is held only until it is dropped"]
 pub(crate) struct NameReservation {
-    run: Arc<Exarchate>,
+    exarchate: Arc<Exarchate>,
     held: Arc<str>,
     id: AgentId,
 }
@@ -38,7 +38,7 @@ impl NameReservation {
 
 impl Drop for NameReservation {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.run.lock() {
+        if let Ok(mut guard) = self.exarchate.lock() {
             guard.names.get_mut(&self.held).expect("a held name").gone = true;
         }
     }
@@ -62,7 +62,7 @@ impl Guard<'_> {
         (self.free(name).then_some(())).ok_or_else(|| AgentFailure::NameTaken(name.to_owned()))
     }
 
-    /// Whether `id` was never born, or its close is certified, in a healthy run.
+    /// Whether `id` was never born, or its close is certified, in a healthy exarchate.
     fn releasable(&self, id: AgentId) -> bool {
         self.health().is_ok()
             && self.log.node(id).is_none_or(
@@ -114,7 +114,7 @@ impl Exarchate {
         let _ = guard.names.insert(Arc::clone(&name), holder);
         drop(guard);
         Ok(Ok(NameReservation {
-            run: Arc::clone(self),
+            exarchate: Arc::clone(self),
             held: name,
             id,
         }))
@@ -128,7 +128,7 @@ impl Exarchate {
             let _ = guard.names.insert(Arc::clone(name), holder);
         }
         NameReservation {
-            run: Arc::clone(self),
+            exarchate: Arc::clone(self),
             held: Arc::clone(name),
             id,
         }
@@ -138,24 +138,28 @@ impl Exarchate {
 #[cfg(test)]
 impl NameReservation {
     /// Registered nowhere, for an owner's end that is never dropped.
-    pub(super) fn unregistered(run: Arc<Exarchate>, id: AgentId, held: Arc<str>) -> Self {
-        Self { run, held, id }
+    pub(super) fn unregistered(exarchate: Arc<Exarchate>, id: AgentId, held: Arc<str>) -> Self {
+        Self {
+            exarchate,
+            held,
+            id,
+        }
     }
 }
 
 #[cfg(test)]
 impl Exarchate {
     pub(crate) fn name(self: &Arc<Self>, wanted: &str) -> Result<NameReservation, AgentFailure> {
-        self.reserve(Some(wanted)).expect("the run goes on")
+        self.reserve(Some(wanted)).expect("the exarchate goes on")
     }
 
     pub(crate) fn unnamed(self: &Arc<Self>) -> NameReservation {
-        let reserved = self.reserve(None).expect("the run goes on");
+        let reserved = self.reserve(None).expect("the exarchate goes on");
         reserved.expect("a free name is never refused")
     }
 
     pub(crate) fn all_names_free(&self) -> bool {
-        let guard = self.lock().expect("run lock intact");
+        let guard = self.lock().expect("exarchate lock intact");
         // A test fleet's root holds its name for the fleet's life.
         guard
             .names

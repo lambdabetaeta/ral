@@ -154,18 +154,18 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
     );
 }
 
-/// A covered turn is read back from the run directory, so a run moved whole
+/// A covered turn is read back from the exarchate's directory, so one moved whole
 /// still resumes and its inherited turns still read back.
 #[test]
-fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
+fn a_moved_exarchate_resumes_and_reads_its_inherited_turns_back() {
     let owner = fixture_dir("movable");
-    let run = owner.create_dir("original").unwrap();
-    let mut parent = starting(&run, "", RecordedGrants::default());
+    let dir = owner.create_dir("original").unwrap();
+    let mut parent = starting(&dir, "", RecordedGrants::default());
     complete_round(&mut parent, "one", "answer one");
     gist_and_fold(&mut parent, &[(1, 2, "one")]);
     let child = mnemon(&parent, AgentId::new(1));
     let id = child.id();
-    drop((child, parent, run));
+    drop((child, parent, dir));
     fs::rename(owner.path().join("original"), owner.path().join("moved")).unwrap();
     let moved = owner.dir("moved").unwrap();
     let back = scanned(&moved);

@@ -1,4 +1,4 @@
-//! A birth prepares the engine and thread before it changes the run.
+//! A birth prepares the engine and thread before it changes the exarchate.
 
 use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent, unstarted};
 use super::engine::{Engine, failure};
@@ -168,7 +168,7 @@ fn live(mut agent: Agent) -> Vec<String> {
 fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
     let writer = agent.emitter().clone();
-    let run = Arc::clone(address.exarchate());
+    let exarchate = Arc::clone(address.exarchate());
     let mut failures = agent.end(reason.clone());
     let mut fault = None;
     if let Some(failure) = writer.fault() {
@@ -182,7 +182,7 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
         }
     }
     drop(agent);
-    run.live().hear(
+    exarchate.live().hear(
         address.id(),
         Transient::Died {
             reason,

@@ -1,6 +1,6 @@
 //! Engine preflight must not alter the admitted crash prefix.
 
-use super::resume::{options, planned, scan_run, started};
+use super::resume::{options, planned, scan_exarchate, started};
 use super::*;
 #[cfg(unix)]
 use crate::agent::recover::preflight;
@@ -60,10 +60,10 @@ fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         "system".into(),
         launch,
         Some(&scripted("new-model", Script::new())),
-        &scan_run(&dir),
+        &scan_exarchate(&dir),
     )
     .err()
-    .expect("the run's shells were in this process");
+    .expect("the exarchate's shells were in this process");
     assert!(
         refused
             .to_string()
@@ -81,7 +81,7 @@ fn admission_refuses_an_orderly_closed_forest_without_appending() {
     root.mailbox.close(Cause::Ended, None).unwrap();
     drop(root);
     let before = dir.read(RECORD).unwrap();
-    let mut tree = scan_run(&dir);
+    let mut tree = scan_exarchate(&dir);
     let refused = admit(&mut tree, &options(), |_, _| Ok(()))
         .err()
         .expect("there is no live root to reopen");

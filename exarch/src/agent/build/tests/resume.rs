@@ -15,7 +15,7 @@ use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
-pub(super) fn scan_run(dir: &OwnDir) -> ValidatedTree {
+pub(super) fn scan_exarchate(dir: &OwnDir) -> ValidatedTree {
     scan(dir.open_update(RECORD).unwrap(), dir).unwrap()
 }
 
@@ -30,7 +30,7 @@ pub(super) fn options() -> ResumeOptions {
 }
 
 pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, ResumeEvidence, ResumeOptions) {
-    let mut tree = scan_run(dir);
+    let mut tree = scan_exarchate(dir);
     let options = options();
     let admitted = admit(&mut tree, &options, reopenable).unwrap();
     (tree, admitted, options)
@@ -90,8 +90,8 @@ fn recover(
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
     let recovered = recovery.commit().unwrap();
-    let run = crate::exarchate::Exarchate::new(recovered.log, prepared.root_scope());
-    (outcomes, prepared.assemble(run, recovered.contexts))
+    let exarchate = crate::exarchate::Exarchate::new(recovered.log, prepared.root_scope());
+    (outcomes, prepared.assemble(exarchate, recovered.contexts))
 }
 
 fn openrouter(model: &str) -> ModelSelection {
@@ -140,11 +140,11 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     }
     assert!(!outcomes.contains_key(&under), "no outcome: never booted");
     let lost = [ids.as_slice(), &[under]].concat();
-    let run = &assembled.fleet().exarchate;
-    assert!(lost.iter().all(|&id| run.address(id).is_err()));
-    assert!(run.named("exarch").is_ok() && run.named("kept").is_ok());
+    let exarchate = &assembled.fleet().exarchate;
+    assert!(lost.iter().all(|&id| exarchate.address(id).is_err()));
+    assert!(exarchate.named("exarch").is_ok() && exarchate.named("kept").is_ok());
     drop(assembled);
-    let tree = scan_run(&dir);
+    let tree = scan_exarchate(&dir);
     let open = |id| tree.replay.forest().get(id).unwrap().is_open();
     assert!(!lost.iter().any(|&id| open(id)));
     assert!(open(AgentId::new(0)) && open(kept_id));
@@ -167,7 +167,7 @@ fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
         )
         .unwrap();
         assert_eq!(host.end(), [] as [String; 0]);
-        let tree = scan_run(&dir);
+        let tree = scan_exarchate(&dir);
         let root = tree.replay.control(AgentId::new(0));
         let record = String::from_utf8(dir.read(RECORD).unwrap()).unwrap();
         (
@@ -225,7 +225,10 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     ));
     assert_eq!(account.listing(), None);
     drop(assembled);
-    assert_eq!(scan_run(&dir).replay.control(id).model().selected(), &saved);
+    assert_eq!(
+        scan_exarchate(&dir).replay.control(id).model().selected(),
+        &saved
+    );
 }
 
 #[test]
@@ -247,7 +250,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     assert_eq!(resumed.turn, 2);
     assert_eq!(resumed.bytes, bytes);
     assert_eq!(host.end(), [] as [String; 0]);
-    let tree = scan_run(&dir);
+    let tree = scan_exarchate(&dir);
     let records = crate::record::read_records(&dir.path().join(RECORD)).unwrap();
     let prompts = records
         .iter()
@@ -312,7 +315,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     let poison = || {
         grandchild
             .address()
-            .inspect(|_| panic!("under the run lock"))
+            .inspect(|_| panic!("under the exarchate's lock"))
     };
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
     assert!(matches!(
@@ -373,7 +376,7 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
     let recorded = helper.body.log.grants().clone();
     assert_ne!(recorded, RecordedGrants::default());
     drop((helper, parent));
-    let tree = scan_run(&dir);
+    let tree = scan_exarchate(&dir);
     let (prepared, _) = preflight(
         resume_config(&dir),
         "system".into(),
@@ -474,7 +477,12 @@ fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
     let host = resume(&dir, "resume-board");
     let root = host.fleet().exarchate.address(AgentId::new(0)).unwrap();
     assert_eq!(root.as_owner().post(note(), true).unwrap().id, PostingId(3));
-    let paid = scan_run(&dir).replay.control(id).mail().status().cloned();
+    let paid = scan_exarchate(&dir)
+        .replay
+        .control(id)
+        .mail()
+        .status()
+        .cloned();
     assert!(matches!(paid, Some((_, Status::Failed(Cause::Restarted)))));
     assert_eq!(host.end(), [] as [String; 0]);
 }
@@ -493,5 +501,5 @@ fn a_public_post_cut_before_its_line_is_told_to_nobody_however_often_resumed() {
     for _ in 0..2 {
         assert_eq!(resume(&dir, "resume-untold").end(), [] as [String; 0]);
     }
-    assert_eq!(scan_run(&dir).replay.postings(), PostingId(1));
+    assert_eq!(scan_exarchate(&dir).replay.postings(), PostingId(1));
 }

@@ -73,7 +73,7 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
 }
 
 #[test]
-fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
+fn a_worker_asks_for_the_agents_and_not_for_what_is_the_exarchates() {
     use crate::agent::testkit::records_after;
     use crate::provider::scripted::Script;
     use crate::record::{Control, Cursor, Record};

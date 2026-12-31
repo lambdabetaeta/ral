@@ -137,11 +137,11 @@ fn it_is_said_again_after_a_clear() {
         .unwrap();
     // The agent's end must not take the log with it.
     let fleet = session.fleet.clone();
-    let run = fleet.exarchate.clone();
-    let since = here(&run);
+    let exarchate = fleet.exarchate.clone();
+    let since = here(&exarchate);
     let joined = crate::agent::spawn::attend_test(session).unwrap().join();
     assert_eq!(joined, [] as [String; 0]);
-    let records = all_commits(&run, Some(since))
+    let records = all_commits(&exarchate, Some(since))
         .into_iter()
         .flat_map(Commit::into_records);
     let again = records.filter(|record| {

@@ -17,13 +17,13 @@ fn parked<T: Send + 'static>(
     mut mailbox: AgentMailbox,
     take: impl FnOnce(&mut AgentMailbox) -> T + Send + 'static,
 ) -> std::thread::JoinHandle<(AgentMailbox, T)> {
-    let run = mailbox.address().exarchate().clone();
-    let before = run.waits();
+    let exarchate = mailbox.address().exarchate().clone();
+    let before = exarchate.waits();
     let waiting = std::thread::spawn(move || {
         let unit = take(&mut mailbox);
         (mailbox, unit)
     });
-    assert!(wait_until(|| run.waits() > before));
+    assert!(wait_until(|| exarchate.waits() > before));
     waiting
 }
 
@@ -121,8 +121,8 @@ fn a_listener_hears_during_a_change_takes_it_after_and_stays() {
 fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
     let (_dir, journal, mut root) = journaled("seal-barred-park");
     let address = root.address().clone();
-    let run = address.exarchate().clone();
-    let bar = run.bar(address.id());
+    let exarchate = address.exarchate().clone();
+    let bar = exarchate.bar(address.id());
     let post = address.say("not offered").unwrap();
     let dirty = journal.commit(rows("dirty before park")).unwrap().number();
     let cutting = address.clone();

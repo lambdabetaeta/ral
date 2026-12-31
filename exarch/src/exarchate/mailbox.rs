@@ -113,7 +113,7 @@ impl Deref for AgentMailbox {
 #[derive(Clone)]
 pub struct AgentAddress {
     who: Arc<AgentIdentity>,
-    run: Arc<Exarchate>,
+    exarchate: Arc<Exarchate>,
 }
 
 /// The agent's identity is fixed before its birth is written.
@@ -208,7 +208,7 @@ impl AgentAddress {
     /// A second owner's end, never dropped, for a test whose owner is busy.
     pub(crate) fn as_owner(&self) -> std::mem::ManuallyDrop<AgentMailbox> {
         let name =
-            NameReservation::unregistered(self.run.clone(), self.id(), self.who.name.clone());
+            NameReservation::unregistered(self.exarchate.clone(), self.id(), self.who.name.clone());
         std::mem::ManuallyDrop::new(AgentMailbox::of(self.clone(), name))
     }
 }
@@ -247,7 +247,7 @@ impl Exarchate {
                 },
             ),
         };
-        let mut guard = self.lock().expect("run lock intact");
+        let mut guard = self.lock().expect("exarchate lock intact");
         if !guard.live_agents.contains_key(&id) {
             guard.seat(&who);
         }
@@ -264,11 +264,11 @@ impl AgentMailbox {
     }
 
     /// The owner's end of a started or resumed agent; a birth returns its newborn's.
-    pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Exarchate>) -> Self {
-        let name = run.hold_name(who.id, &who.name);
-        let owner = Self::of(AgentAddress::new(who, run), name);
+    pub(crate) fn new(who: Arc<AgentIdentity>, exarchate: Arc<Exarchate>) -> Self {
+        let name = exarchate.hold_name(who.id, &who.name);
+        let owner = Self::of(AgentAddress::new(who, exarchate), name);
         // A poisoned lock prevents access to the live state.
-        if let Ok(mut guard) = owner.run.lock() {
+        if let Ok(mut guard) = owner.exarchate.lock() {
             guard.seat(&owner.who);
         }
         owner
@@ -280,7 +280,7 @@ impl AgentMailbox {
 
     /// The handle that writes as this agent.
     pub(crate) fn emitter(&self) -> Emitter {
-        Emitter::new(Arc::clone(&self.run), self.id())
+        Emitter::new(Arc::clone(&self.exarchate), self.id())
     }
 
     #[cfg(test)]
@@ -345,8 +345,8 @@ impl Drop for AgentMailbox {
 
 impl AgentAddress {
     /// The address has no live state before ownership begins or after it ends.
-    pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Exarchate>) -> Self {
-        Self { who, run }
+    pub(crate) fn new(who: Arc<AgentIdentity>, exarchate: Arc<Exarchate>) -> Self {
+        Self { who, exarchate }
     }
 
     /// A worker of the agent's shell of `generation`.
@@ -362,7 +362,7 @@ impl AgentAddress {
     }
 
     pub(crate) fn exarchate(&self) -> &Arc<Exarchate> {
-        &self.run
+        &self.exarchate
     }
 
     pub(crate) fn id(&self) -> AgentId {
