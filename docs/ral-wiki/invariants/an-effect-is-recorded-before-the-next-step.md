@@ -8,6 +8,7 @@
 - A worker's write stands before what it asks next, for in process the thread that did it tells it, and over a socket the reader does, which queues none.
 - Once a call is accounted for, its listener is deaf: a worker that outlives the call lays no effect at the next one's feet.
 - A loose worker's effect is told as it happens too, to the session host, and recorded as `deferred`: it is no call's evidence. Such a row asks for no sync of its own: the owner certifies what was written before it, and the worker's ending certifies all before that.
+- A loose worker's effect is recorded only while its shell is the agent's. A quit, a close, a `/clear`, a rebind and an engine's replacement refuse its rows before its engine has ended, so what it does in between is in no log.
 - A row is appended, not certified: this is order, and evidence that reached the surviving log, not a promise against a power cut.
 
 ## Where
