@@ -315,16 +315,15 @@ fn a_reused_helper_keeps_its_thread() {
     wait_settled(&host, 1);
     assert!(replied(&helper, 1));
     root.say("follow up").unwrap();
-    let commits = wait_settled(&host, 2);
+    wait_settled(&host, 2);
     assert!(replied(&helper, 2));
     let states =
         (host.directory().live()).look(|state| state.agents.changed(&mut SentStates::default()));
     let born: Vec<_> = states.iter().map(|live| live.agent).collect();
     assert_eq!(born, [root.id(), helper.id()]);
     assert_eq!(helper.who().parent_id(), Some(root.id()));
-    let results = count(&commits, helper.id(), |record| {
-        matches!(record, Record::Transcript(Transcript::ToolResult(_)))
-    });
-    assert_eq!(results, 2, "the log holds both of its replies");
+    // A reply wakes the root before the helper's call has written its result.
+    let result = |record: &Record| matches!(record, Record::Transcript(Transcript::ToolResult(_)));
+    until_run(&host, |commits, _| count(commits, helper.id(), result) == 2);
     assert_eq!(host.end(), [] as [String; 0]);
 }
