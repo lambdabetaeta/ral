@@ -480,7 +480,7 @@ fn escape_on_a_root_with_a_working_helper_settles_its_job_and_the_report_opens_a
                 sender: Sender::Report { child: id },
                 ..
             },
-            Some(PostDetail::Ended { .. }),
+            Some(PostDetail::Ended(_)),
         ),
         exchange,
     )) = take_job(&mut root.mailbox)

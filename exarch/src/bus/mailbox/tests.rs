@@ -7,7 +7,7 @@ use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record,
-    Started,
+    Started, Status,
 };
 use ral_core::data::FOValue;
 use ral_core::own::{OwnDir, TestDir};
@@ -16,6 +16,7 @@ use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::eventually;
 use std::sync::{Barrier, mpsc};
+use std::time::Duration;
 
 mod acceptance;
 mod admission;

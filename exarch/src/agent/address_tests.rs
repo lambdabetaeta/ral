@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, drain_one, helper_of, post, test_agent};
 use crate::bus::PostDetail;
-use crate::record::{Cause, Control, Post, Record, Sender, Status};
+use crate::record::{Cause, Control, Post, Record, Sender, Status, ViewEvent};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
     test_agent(fleet, name, None).unwrap()
@@ -77,6 +77,6 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
          Record::Control(Control::SessionClosed)]
         if posts.iter().copied().collect::<Vec<_>>() == pending));
     assert!(
-        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended { outcome: Status::Failed(Cause::Ended), .. })) if child == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended(ViewEvent::SubagentDone { outcome: Status::Failed(Cause::Ended), .. }))) if child == helper.id())
     );
 }

@@ -4,7 +4,7 @@ use crate::agent::testkit::{
 use crate::agent::{Agent, roster};
 use crate::bus::{FollowUp, PostDetail};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Post, Sender, Status};
+use crate::record::{Post, Sender, Status, ViewEvent};
 use ral_core::data::FOValue;
 use ral_core::process::SessionScope;
 use ral_core::test_helper::eventually;
@@ -59,7 +59,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
             sender: Sender::Report { .. },
             ..
         },
-        Some(PostDetail::Ended { name: from, .. }),
+        Some(PostDetail::Ended(ViewEvent::SubagentDone { name: from, .. })),
     ) = input
     else {
         panic!("expected a child report");

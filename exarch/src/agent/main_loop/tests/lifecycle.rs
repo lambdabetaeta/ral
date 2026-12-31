@@ -38,7 +38,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
             sender: Sender::Report { child: id },
             ..
         },
-        Some(PostDetail::Ended { .. }),
+        Some(PostDetail::Ended(_)),
     ) = single_input(unit)
     else {
         panic!("a child report")

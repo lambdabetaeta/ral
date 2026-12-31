@@ -31,7 +31,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     assert_eq!(actor.queued_posts(), [PostId::of(posted)]);
     assert!(!owes(&address));
     assert!(
-        matches!(take(&mut parent).0, (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended { outcome: Status::Replied(()), .. })) if child == address.id())
+        matches!(take(&mut parent).0, (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended(ViewEvent::SubagentDone { outcome: Status::Replied(()), .. }))) if child == address.id())
     );
 }
 
@@ -58,10 +58,10 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
                 sender: Sender::Report { .. },
                 ..
             },
-            Some(PostDetail::Ended {
+            Some(PostDetail::Ended(ViewEvent::SubagentDone {
                 outcome: Status::Replied(()),
                 ..
-            })
+            }))
         )
     ));
     assert!(matches!(
@@ -71,10 +71,10 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
                 sender: Sender::Report { .. },
                 ..
             },
-            Some(PostDetail::Ended {
+            Some(PostDetail::Ended(ViewEvent::SubagentDone {
                 outcome: Status::Stopped,
                 ..
-            })
+            }))
         )
     ));
 }
@@ -116,10 +116,10 @@ fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
                 sender: Sender::Report { .. },
                 ..
             },
-            Some(PostDetail::Ended {
+            Some(PostDetail::Ended(ViewEvent::SubagentDone {
                 outcome: Status::Failed(Cause::Ended),
                 ..
-            })
+            }))
         )
     ));
 }

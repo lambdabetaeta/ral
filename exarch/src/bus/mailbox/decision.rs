@@ -13,7 +13,7 @@ use crate::record::posting::{Posting, Said, notice_text};
 use crate::record::{
     AgentId, Audience, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End,
     Forensic, JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal,
-    Sender, SideRow, Started, Status, Unavailable,
+    Sender, SideRow, Started, Status, Unavailable, ViewEvent,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
@@ -86,11 +86,11 @@ impl Guard<'_> {
     ) -> Result<(String, PostDetail), Unavailable> {
         let elapsed = self.view(who)?.elapsed();
         let text = notice(&who.name, status, elapsed);
-        let extra = PostDetail::Ended {
-            name: Arc::clone(&who.name),
+        let extra = PostDetail::Ended(ViewEvent::SubagentDone {
+            name: who.name.to_string(),
             outcome: status.as_ref().map(|_| ()),
-            elapsed,
-        };
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        });
         Ok((text, extra))
     }
 

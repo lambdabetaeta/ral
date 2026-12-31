@@ -79,7 +79,7 @@ fn admit(
     };
     let shown = extra.and_then(|extra| match extra {
         PostDetail::Done(done) => Some(completion_display(done.clone())),
-        PostDetail::Ended { .. } => extra.ended(),
+        PostDetail::Ended(_) => extra.ended(),
     });
     Some((shown, Prompt { text, voice }))
 }

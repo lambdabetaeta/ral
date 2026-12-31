@@ -5,14 +5,13 @@ use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::run::{Guard, Run};
 use crate::record::{
-    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
+    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow,
     Unavailable, ViewEvent,
 };
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::time::Duration;
 
 mod board;
 mod decision;
@@ -36,12 +35,8 @@ pub use crate::schedule::IdleLimit;
 /// This supplements the text of a pending post.
 #[derive(Clone)]
 pub(crate) enum PostDetail {
-    /// A report's helper, as it ended.
-    Ended {
-        name: Arc<str>,
-        outcome: Status<()>,
-        elapsed: Duration,
-    },
+    /// The row that tells of a helper's end.
+    Ended(ViewEvent),
     /// The worker completion a surface post announces.
     Done(DoneEvent),
 }
@@ -51,15 +46,7 @@ impl PostDetail {
     pub(crate) fn ended(&self) -> Option<ViewEvent> {
         match self {
             Self::Done(_) => None,
-            Self::Ended {
-                name,
-                outcome,
-                elapsed,
-            } => Some(ViewEvent::SubagentDone {
-                name: name.to_string(),
-                outcome: outcome.clone(),
-                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-            }),
+            Self::Ended(row) => Some(row.clone()),
         }
     }
 }

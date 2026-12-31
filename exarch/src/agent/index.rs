@@ -109,7 +109,7 @@ impl BuiltinIndex {
         let spawned = who.parent().filter(|_| !who.listens());
         teach(may(Ask::Pins), "Tasks", include_str!("../../data/tasks.md"));
         teach(
-            may(Ask::Give) && may(Ask::Config),
+            may(Ask::Config),
             "The person",
             include_str!("../../data/person.md"),
         );

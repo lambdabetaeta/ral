@@ -420,6 +420,7 @@ mod tests {
     };
     use crate::bus::{AgentIdentity, AgentLog, AgentMailbox, Next, PostDetail, ReportsTo};
     use crate::provider::scripted::{Reply, Script};
+    use crate::record::ViewEvent;
     use crate::record::{
         AgentId, AgentState, Commit, Control, Cursor, Forensic, JobId, Post, Record,
         ScheduleOrigin, SeedKind, Sender, Status, Transcript, Voice,
@@ -960,7 +961,7 @@ mod tests {
             mailbox.deliver_report(reply).unwrap();
             assert_eq!(commit_count(&helper.body.log), before + 1);
             assert!(
-                matches!(drain_one(&mut parent.mailbox), (_, Some(PostDetail::Ended { outcome, .. })) if outcome == Status::Replied(()))
+                matches!(drain_one(&mut parent.mailbox), (_, Some(PostDetail::Ended(ViewEvent::SubagentDone { outcome, .. }))) if outcome == Status::Replied(()))
             );
             assert_eq!(mailbox.address().queued_posts(), []);
             assert_eq!(listed(mailbox), []);

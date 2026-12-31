@@ -173,7 +173,7 @@ fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
                 sender: Sender::Report { child },
                 ..
             },
-            Some(crate::bus::PostDetail::Ended { .. }),
+            Some(crate::bus::PostDetail::Ended(_)),
         ) => crate::agent::testkit::ended(&fleet.log, child),
         _ => panic!("expected a helper's report"),
     }

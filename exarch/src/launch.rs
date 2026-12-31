@@ -936,8 +936,8 @@ impl PendingLaunch<'_> {
                 let source = Arc::clone(provider_source);
                 let directory = self.answering(at);
                 let hub = window::serve::Hub::new(directory, source, run_info, reread);
-                let idle = IdleLimit::After(product.exarchate_idle);
-                let idle = self.c.exarchate_idle.unwrap_or(idle);
+                let idle =
+                    (self.c.exarchate_idle).unwrap_or(IdleLimit::After(product.exarchate_idle));
                 hub.open_to(socket.as_ref().ok(), |handle| {
                     // The starting window reads stderr until here to report startup errors.
                     stderr.keep();
