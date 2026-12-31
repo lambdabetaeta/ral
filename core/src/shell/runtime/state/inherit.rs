@@ -303,7 +303,7 @@ mod tests {
             }
         }
         impl EventSink for Probe {
-            fn emit(&self, _: crate::shell::runtime::Surfaced) {}
+            fn emit(&self, _: crate::shell::runtime::Surfaced, _: &crate::process::Scope) {}
         }
 
         for unwinds in [false, true] {

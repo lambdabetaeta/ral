@@ -33,7 +33,7 @@ impl DeferredSurface {
 }
 
 impl EventSink for DeferredSurface {
-    fn emit(&self, ev: Surfaced) {
+    fn emit(&self, ev: Surfaced, _: &Scope) {
         let mut buf = self.buf.lock_ignore_poison();
         if buf.len() < DEFERRED_SURFACE_CAP {
             buf.push(ev);

@@ -5,9 +5,10 @@ use crate::carrier::testkit::{BARE, attach, boot, boot_at, definition, eval};
 use crate::carrier::{Dispatching, Stoppable, dispatch_to_report};
 use crate::fact::{ConnectionFailure, ConnectionFault};
 use crate::path::EnginePath;
+use crate::process::{CancelCause, ScopeNode};
 use crate::protocol::{Ending, FreshSession, Report, RunResult};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::Surfaced;
+use crate::shell::runtime::{EventSink, SurfaceSink, Surfaced};
 use crate::source::SourceOrigin;
 use std::time::Duration;
 
@@ -47,7 +48,9 @@ struct Reentrant<'a> {
 }
 
 impl Host for Reentrant<'_> {
-    fn surface(&mut self, _: Surfaced, _: &Scope) {}
+    fn listener(&self) -> SurfaceSink {
+        Arc::new(())
+    }
     fn enquire(&mut self, request: FOValue, _: &Scope) -> Result<FOValue, Error> {
         (self.reenter)(self.transport);
         Ok(request)
@@ -73,12 +76,8 @@ fn an_enquiry_handler_cannot_reenter_its_transport() {
             transport: &transport,
             reenter,
         };
-        let enquiries = IdentityHost {
-            host: RefCell::new(&mut host),
-            events: mpsc::channel().1,
-        };
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            enquiries.enquire(
+            host.enquire(
                 FOValue::Unit,
                 &crate::process::SessionScope::default().child(),
             )
@@ -91,6 +90,49 @@ fn an_enquiry_handler_cannot_reenter_its_transport() {
             "{name}: {message:?}"
         );
     }
+}
+
+/// The run is still under way when its host hears of the surface, and stops it.
+#[test]
+fn a_run_in_this_process_is_heard_as_it_goes() {
+    struct Stops(ScopeNode);
+    impl EventSink for Stops {
+        fn emit(&self, _: Surfaced, _: &Scope) {
+            self.0.cancel(CancelCause::Cancelled);
+        }
+    }
+    struct Hearing(SurfaceSink);
+    impl Host for Hearing {
+        fn listener(&self) -> SurfaceSink {
+            self.0.clone()
+        }
+        fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
+            unreachable!("nothing is asked")
+        }
+    }
+    static DEFINITIONS: [EngineDefinition; 1] = [definition(
+        "surfacing",
+        |spec| {
+            let mut runtime = (BARE[0].runtime)(spec)?;
+            runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
+            Ok(runtime)
+        },
+        |_, _| Ok(GrantStack::default()),
+    )];
+    let within = crate::process::SessionScope::default().child();
+    let mut host = Hearing(Arc::new(Stops(within.clone())));
+    let source = format!("surface `running\n{} 30", crate::test_helper::SLEEP);
+    let report = dispatch_to_report(&boot(&DEFINITIONS), captured(&source), &mut host, &within);
+    assert!(
+        matches!(
+            report,
+            Ok(Report::Ran(RunResult {
+                ending: Ending::Stopped(CancelCause::Cancelled),
+                ..
+            }))
+        ),
+        "{report:?}"
+    );
 }
 
 // ── Recovery and teardown ─────────────────────────────────────────────

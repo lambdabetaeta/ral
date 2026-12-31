@@ -206,7 +206,7 @@ fn drop_runs(queue: &mut VecDeque<Next>) {
 /// The handler of the key at `hook`, on `line`.
 fn dispatch_key(
     t: &dyn Transport,
-    host: &ReplHost,
+    host: &Arc<ReplHost>,
     hook: usize,
     mode: InputMode,
     keymap: Keymap,
@@ -234,7 +234,7 @@ fn kept(mut next: Vec<Next>, line: Line) -> Vec<Next> {
 }
 
 /// `line` as the external editor leaves it.
-fn edit_outside(t: &dyn Transport, host: &ReplHost, line: &Line) -> Result<Line, String> {
+fn edit_outside(t: &dyn Transport, host: &Arc<ReplHost>, line: &Line) -> Result<Line, String> {
     let hook = HookName::session(EDITOR_HOOK);
     let args = vec![FOValue::String {
         value: format!("{}{}", line.left, line.right),

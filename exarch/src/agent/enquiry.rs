@@ -15,7 +15,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
-use ral_core::shell::runtime::{Surfaced, no_enquiry_handler};
+use ral_core::shell::runtime::{SurfaceSink, no_enquiry_handler};
 use std::{collections::HashSet, sync::Arc};
 
 /// Who asks for agents, and until when.
@@ -58,7 +58,7 @@ impl<'a> Dispatch<'a> {
     }
 
     pub(crate) fn finish(self) -> (Option<String>, HashSet<u64>) {
-        (self.audit(), self.surface.into_births())
+        (self.audit(), self.surface.finish())
     }
 
     /// Committed acts survive a failed dispatch, even when its bindings do not.
@@ -119,8 +119,8 @@ impl<'a> Dispatch<'a> {
 }
 
 impl Host for Dispatch<'_> {
-    fn surface(&mut self, val: Surfaced, scope: &Scope) {
-        self.surface.surface(val, scope);
+    fn listener(&self) -> SurfaceSink {
+        self.surface.listener()
     }
 
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {

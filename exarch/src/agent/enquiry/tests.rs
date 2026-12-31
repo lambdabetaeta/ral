@@ -20,6 +20,7 @@ use crate::schedule::{Trigger, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
+use ral_core::shell::runtime::SurfaceSink;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -199,7 +200,9 @@ struct Capture<F, R> {
 }
 
 impl<F: FnOnce(Marshalled) -> R, R> Host for Capture<F, R> {
-    fn surface(&mut self, _val: Surfaced, _scope: &Scope) {}
+    fn listener(&self) -> SurfaceSink {
+        Arc::new(())
+    }
 
     fn enquire(&mut self, req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         let Ok(Request::Agents(AgentsRequest::Start(Start { parent, .. }))) = Request::decode(&req)

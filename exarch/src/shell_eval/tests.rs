@@ -7,14 +7,14 @@ use crate::bus::{Emitter, Run};
 use crate::card::{Change, Row, Tag};
 use crate::record::{AgentId, Decision, Record, Started, ViewEvent};
 use ral_core::authority::grant::value::{Grant, Side, listed};
-use ral_core::carrier::{IdentityTransport, Transport as _};
+use ral_core::carrier::{Host as _, IdentityTransport, Transport as _};
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::Read;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::shown;
 use ral_core::process::SessionScope;
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants, Report};
-use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
+use ral_core::shell::runtime::{Observation, Observed, Surfaced, WriteOutcome};
 use ral_core::test_helper::absolute;
 #[cfg(target_os = "linux")]
 use ral_core::test_helper::confinement::{Confining, denied};
@@ -79,7 +79,9 @@ fn run_shell_direct(
         &within,
         false,
     ) {
-        Ok(Report::Ran(ran)) => report::tool_result(ran, applier.births(), None, &[], timeout_secs),
+        Ok(Report::Ran(ran)) => {
+            report::tool_result(ran, &applier.births(), None, &[], timeout_secs)
+        }
         Ok(other) => panic!("{cmd}: {other:?}"),
         Err(loss) => panic!("{cmd}: {}", loss.into_disconnect()),
     }
@@ -936,7 +938,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         assert_eq!(check.resource, ral_core::fact::Resource::Fs);
         assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
         assert_eq!(check.fields.get("path"), Some(&path));
-        report::record_trail(&trail, &mut applier, &SessionScope::default());
+        report::record_trail(&trail, &applier, &SessionScope::default());
         let recorded = observations(&records_after(recorder.run(), since));
         assert_eq!(recorded, [event.what]);
         assert!(report::rejection(&rendered).contains("no command ran"));
@@ -1342,4 +1344,19 @@ fn a_reply_is_whole_where_no_context_bounds_it() {
         value: vec![0xFF, 0xFE],
     };
     assert_eq!(ral_value_whole(&bytes).unwrap(), [0xFF, 0xFE]);
+}
+
+#[test]
+fn a_call_that_is_accounted_for_hears_no_more() {
+    with_recorder(|recorder| {
+        let since = here(recorder.run());
+        let applier = SurfaceApplier::new(recorder.clone());
+        let late = applier.listener();
+        let _births = applier.finish();
+        late.emit(
+            Surfaced::Script(ral_core::data::FOValue::Unit),
+            &SessionScope::default(),
+        );
+        assert_eq!(records_after(recorder.run(), since).len(), 0);
+    });
 }

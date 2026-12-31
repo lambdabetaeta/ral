@@ -605,7 +605,7 @@ fn surfaced_notices(shell: &mut Shell, src: &str) -> Vec<Notice> {
     #[derive(Default)]
     struct CapturingSink(Mutex<Vec<Surfaced>>);
     impl crate::shell::runtime::EventSink for CapturingSink {
-        fn emit(&self, ev: Surfaced) {
+        fn emit(&self, ev: Surfaced, _: &crate::process::Scope) {
             self.0.lock().unwrap().push(ev);
         }
     }

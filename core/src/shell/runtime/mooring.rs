@@ -11,13 +11,14 @@ use std::time::Duration;
 /// A sink for first-order host events. Loose workers use a bounded buffer for
 /// deferred delivery at completion.
 pub trait EventSink: Send + Sync {
-    fn emit(&self, ev: Surfaced);
+    /// `scope` is the one whose stop ends a wait to show `ev`.
+    fn emit(&self, ev: Surfaced, scope: &Scope);
 }
 
 /// The no-op surface, for a caller with no rail to speak into; an absent
 /// sink (`None`) behaves identically.
 impl EventSink for () {
-    fn emit(&self, _ev: Surfaced) {}
+    fn emit(&self, _ev: Surfaced, _scope: &Scope) {}
 }
 
 /// Shared handle to the run-local structured-event sink.
@@ -157,7 +158,7 @@ impl Mooring<'_> {
     /// Emit an event, if a sink is installed.
     pub fn surface_data(&self, ev: Surfaced) {
         if let Some(sink) = self.surface.as_ref() {
-            sink.emit(ev);
+            sink.emit(ev, &self.home);
         }
     }
 
@@ -177,7 +178,7 @@ mod tests {
     fn surface_scrubs_a_handle_instead_of_dropping() {
         struct Recorder(std::sync::mpsc::Sender<Surfaced>);
         impl EventSink for Recorder {
-            fn emit(&self, event: Surfaced) {
+            fn emit(&self, event: Surfaced, _: &Scope) {
                 self.0.send(event).unwrap();
             }
         }

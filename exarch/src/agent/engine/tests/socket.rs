@@ -7,7 +7,8 @@ use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::protocol::{Ending, Origin, Report, RunResult};
-use ral_core::shell::runtime::Surfaced;
+use ral_core::shell::runtime::{EventSink, SurfaceSink, Surfaced};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn socket_engine() -> Engine {
@@ -19,11 +20,24 @@ fn socket_engine() -> Engine {
         .expect("a freshly spawned engine attaches")
 }
 
-struct SurfaceHost<F>(F);
+/// Hears a run with `F`.
+struct SurfaceHost(SurfaceSink);
 
-impl<F: FnMut(Surfaced)> Host for SurfaceHost<F> {
-    fn surface(&mut self, val: Surfaced, _scope: &Scope) {
+struct Hears<F>(F);
+
+impl<F: Fn(Surfaced) + Send + Sync> EventSink for Hears<F> {
+    fn emit(&self, val: Surfaced, _scope: &Scope) {
         (self.0)(val);
+    }
+}
+
+fn surface_host(hears: impl Fn(Surfaced) + Send + Sync + 'static) -> SurfaceHost {
+    SurfaceHost(Arc::new(Hears(hears)))
+}
+
+impl Host for SurfaceHost {
+    fn listener(&self) -> SurfaceSink {
+        self.0.clone()
     }
     fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         unreachable!("this run raises no enquiry")
@@ -57,10 +71,12 @@ fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
 #[test]
 fn socket_engine_run_round_trips_and_surfaces_a_value() {
     let engine = socket_engine();
-    let mut surfaced = Vec::new();
-    let mut host = SurfaceHost(|value| surfaced.push(value));
+    let surfaced = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&surfaced);
+    let mut host = surface_host(move |value| heard.lock().unwrap().push(value));
     dispatched(&engine, "exarch-surface `ping", &mut host);
     let ping = Surfaced::Script(ral_core::data::datum::tag("ping", None));
+    let surfaced = surfaced.lock().unwrap().clone();
     assert!(surfaced.contains(&ping), "{surfaced:?}");
     engine
         .end(&SessionScope::default())
@@ -101,9 +117,10 @@ fn cancelled_within_settles_an_in_flight_socket_run_promptly() {
     let engine = socket_engine();
     let within = SessionScope::default().child();
     let started = std::time::Instant::now();
-    let mut host = SurfaceHost(|value| {
+    let stop = within.clone();
+    let mut host = surface_host(move |value| {
         if value == Surfaced::Script(ral_core::data::datum::tag("running", None)) {
-            within.cancel(CancelCause::Cancelled);
+            stop.cancel(CancelCause::Cancelled);
         }
     });
     let source = "exarch-surface `running\n/bin/sleep 30";

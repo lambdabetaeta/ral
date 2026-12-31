@@ -10,9 +10,11 @@ use ral_core::error::Error;
 use ral_core::fact::Worker;
 use ral_core::process::Scope;
 use ral_core::shell::runtime::{
-    DoneEvent, Notice, Observed, Surfaced, WriteOutcome, no_enquiry_handler,
+    DoneEvent, EventSink, Notice, Observed, SurfaceSink, Surfaced, WriteOutcome, no_enquiry_handler,
 };
+use ral_core::sync::LockExt as _;
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 /// The row `surfaced` is recorded as; none for an observation that
 /// `DrawnObservation::of` keeps off the rail.
@@ -67,47 +69,68 @@ pub(crate) fn completion_display(done: DoneEvent) -> ViewEvent {
     }
 }
 
-/// Records each value a run surfaces as it drains.  Every dispatch's drain
-/// loop ([`ral_core::carrier::dispatch_to_report`]) reaches it through the
-/// protocol, so a call's surfaced values always render off the one applier it
-/// was built with.
-pub(crate) struct SurfaceApplier {
+/// Records each value a call's run surfaces, as it happens and on whichever thread of it.
+pub(crate) struct SurfaceApplier(Arc<Records>);
+
+struct Records {
     recorder: Emitter,
-    /// Every `Observed::Worker` this call's drain has heard: the births the
-    /// orphan sentence joins against the run-boundary `workers` probe.
-    births: HashSet<u64>,
+    /// Every `Observed::Worker` heard: the births the orphan sentence joins against the
+    /// run-boundary `workers` probe. `None` once the call is accounted for, and then a worker
+    /// that outlived it is heard no more. A row is written under this lock.
+    births: Mutex<Option<HashSet<u64>>>,
 }
 
 impl SurfaceApplier {
     pub(crate) fn new(recorder: Emitter) -> Self {
-        Self {
+        Self(Arc::new(Records {
             recorder,
-            births: HashSet::new(),
-        }
+            births: Mutex::new(Some(HashSet::new())),
+        }))
     }
 
     #[cfg(test)]
-    pub(crate) fn births(&self) -> &HashSet<u64> {
-        &self.births
+    pub(crate) fn births(&self) -> HashSet<u64> {
+        self.0
+            .births
+            .lock_ignore_poison()
+            .clone()
+            .unwrap_or_default()
     }
 
-    pub(crate) fn into_births(self) -> HashSet<u64> {
-        self.births
+    /// Stop hearing, and give the births.
+    pub(crate) fn finish(self) -> HashSet<u64> {
+        self.0
+            .births
+            .lock_ignore_poison()
+            .take()
+            .unwrap_or_default()
+    }
+}
+
+impl EventSink for Records {
+    fn emit(&self, val: Surfaced, _scope: &Scope) {
+        // Held until the row is written, so that none follows `finish`.
+        let mut heard = self.births.lock_ignore_poison();
+        let Some(births) = heard.as_mut() else {
+            return;
+        };
+        if let Surfaced::Observed(event) = &val
+            && let Observed::Worker(Worker { id, .. }) = &event.what
+        {
+            births.insert(id.0);
+        }
+        if let Some(row) = row(val, false) {
+            self.recorder.emit_or_end(row);
+        }
+        drop(heard);
     }
 }
 
 /// An applier alone is the mute host the bare harness runs under:
 /// nothing answers.
 impl Host for SurfaceApplier {
-    fn surface(&mut self, val: Surfaced, _scope: &Scope) {
-        if let Surfaced::Observed(event) = &val
-            && let Observed::Worker(Worker { id, .. }) = &event.what
-        {
-            self.births.insert(id.0);
-        }
-        if let Some(row) = row(val, false) {
-            self.recorder.emit_or_end(row);
-        }
+    fn listener(&self) -> SurfaceSink {
+        self.0.clone()
     }
 
     fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {

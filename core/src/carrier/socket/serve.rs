@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
-use crate::engine::{DispatchEventSender, Engine, EngineDefinition, surface};
+use crate::engine::{Engine, EngineDefinition};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
@@ -25,12 +25,29 @@ use crate::protocol::{
     Report, Run, SessionEvent,
 };
 use crate::shell::run::{ReportFault, RunRequest};
-use crate::shell::runtime::{SessionHost, Surfaced};
+use crate::shell::runtime::{EventSink, SessionHost, Surfaced};
 use crate::site::{Silent, site};
 use crate::sync::LockExt;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+
+/// Send a dispatch's events. An unencodable event returns `Unencodable`.
+type DispatchEventSender = Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
+
+/// Attach the dispatch ID to every surfaced value.
+struct Surface {
+    id: DispatchId,
+    send_event: DispatchEventSender,
+}
+
+impl EventSink for Surface {
+    fn emit(&self, ev: Surfaced, _: &Scope) {
+        if let Err(WriteError::Unencodable(e)) = (self.send_event)(self.id, Event::Surface(ev)) {
+            crate::errln!("engine: dropped a surface value: {}", e.to_string());
+        }
+    }
+}
 
 /// A failed write sets `channel_fault`, so that the reader can tell it from a clean EOF, and then
 /// shuts the socket under the write lock. A poisoned lock may hide a partial write and must
@@ -402,7 +419,10 @@ fn engine_session(
                         };
                         let request = RunRequest {
                             run: *run,
-                            surface: Some(surface(id, send_event.clone())),
+                            surface: Some(Arc::new(Surface {
+                                id,
+                                send_event: send_event.clone(),
+                            })),
                             session: Some(Arc::new(RunHost {
                                 channel: host.clone(),
                                 id,

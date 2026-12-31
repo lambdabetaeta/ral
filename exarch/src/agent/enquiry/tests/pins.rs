@@ -136,7 +136,8 @@ fn live_surfaces_record_their_log_twins() {
             Surfaced::Notice(prune),
             Surfaced::Script(text("nope")),
         ] {
-            d.surface(value, &ral_core::process::SessionScope::default());
+            d.listener()
+                .emit(value, &ral_core::process::SessionScope::default());
         }
         d.ask(pin_set_req("tasks", "hi")).unwrap();
         d.ask(pin_clear_req("tasks")).unwrap();

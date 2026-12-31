@@ -289,11 +289,14 @@ impl Transport for SocketTransport {
             Ok(frame) => frame,
             Err(e) => return Ok(Report::refused(unencodable(ProtocolOperation::Dispatch, e))),
         };
-        let mut request =
-            (self.line.ask(id, Some(limit), frame, Some(within))).map_err(DispatchLoss::NotSent)?;
+        let listener = Some(host.listener());
+        let mut request = (self
+            .line
+            .ask(id, Some(limit), frame, Some(within), listener))
+        .map_err(DispatchLoss::NotSent)?;
         loop {
             match request.next().map_err(DispatchLoss::InFlight)? {
-                Event::Surface(value) => host.surface(value, within),
+                Event::Surface(_) => unreachable!("`deliver` tells a surface and queues none"),
                 Event::Enquiry { id, request: asked } => {
                     let answer = answering(id, host.enquire(asked, &request.scope));
                     request.answer(answer).map_err(DispatchLoss::InFlight)?;
@@ -321,7 +324,7 @@ impl Transport for SocketTransport {
         };
         let frame = encode(asked).map_err(|e| rejected(ProbeFailure::Unencodable(e)))?;
         let mut request =
-            (self.line.ask(id, None, frame, within)).map_err(ProbeError::Unanswered)?;
+            (self.line.ask(id, None, frame, within, None)).map_err(ProbeError::Unanswered)?;
         match request.next().map_err(ProbeError::Unanswered)? {
             Event::Reading(answer) => answer.map_err(rejected),
             Event::Surface(_) | Event::Enquiry { .. } | Event::Report(_) => {

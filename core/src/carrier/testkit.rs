@@ -9,6 +9,8 @@ use crate::path::EnginePath;
 use crate::process::SessionScope;
 use crate::protocol::{Attach, EngineSpec, Report, Run};
 use crate::shell::runtime::Runtime;
+#[cfg(unix)]
+use crate::shell::runtime::SurfaceSink;
 use crate::source::SourceOrigin;
 #[cfg(unix)]
 use crate::{
@@ -17,6 +19,8 @@ use crate::{
     protocol::PROTOCOL_VERSION,
     shell::runtime::{SessionHost, Surfaced},
 };
+#[cfg(unix)]
+use std::sync::Arc;
 
 /// An engine definition that refuses child grant profiles.
 pub(crate) const fn definition(
@@ -57,7 +61,9 @@ impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error> + Send + Sync> SessionHost
 
 #[cfg(unix)]
 impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error>> super::Host for Answers<F> {
-    fn surface(&mut self, _: Surfaced, _: &Scope) {}
+    fn listener(&self) -> SurfaceSink {
+        Arc::new(())
+    }
 
     fn enquire(&mut self, request: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         (self.0)(request, scope)

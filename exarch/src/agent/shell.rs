@@ -63,7 +63,7 @@ impl Agent {
             aside,
         );
         if let Ok(Report::Static { trail, .. } | Report::Checked { trail }) = &report {
-            shell_eval::report::record_trail(trail, &mut dispatch, exchange);
+            shell_eval::report::record_trail(trail, &dispatch, exchange);
         }
         let (audit, births) = dispatch.finish();
         if report.is_ok() {

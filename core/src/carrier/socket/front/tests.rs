@@ -6,7 +6,7 @@ use crate::carrier::testkit::{Answers, foreign_frame};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::PROTOCOL_VERSION;
-use crate::shell::runtime::Surfaced;
+use crate::shell::runtime::{EventSink, SurfaceSink, Surfaced};
 use crate::source::SourceOrigin;
 use crate::test_helper::eventually;
 use std::os::unix::net::UnixStream;
@@ -193,11 +193,21 @@ fn asks(peer: &mut channel::Channel, id: EnquiryId, run: Option<DispatchId>) {
     peer.write_frame(Frame::Session(asked)).unwrap();
 }
 
-struct SurfaceLog(Vec<Surfaced>);
+#[derive(Default)]
+struct SurfaceLog(Arc<Heard>);
+
+#[derive(Default)]
+struct Heard(Mutex<Vec<Surfaced>>);
+
+impl EventSink for Heard {
+    fn emit(&self, value: Surfaced, _: &Scope) {
+        self.0.lock().unwrap().push(value);
+    }
+}
 
 impl Host for SurfaceLog {
-    fn surface(&mut self, value: Surfaced, _: &Scope) {
-        self.0.push(value);
+    fn listener(&self) -> SurfaceSink {
+        self.0.clone()
     }
     fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
         Ok(FOValue::Unit)
@@ -236,7 +246,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
     assert_eq!(transport.disconnect_cause(), None);
 
     let value = |value| FOValue::Int { value };
-    let mut told = SurfaceLog(Vec::new());
+    let mut told = SurfaceLog::default();
     std::thread::scope(|threads| {
         let next = threads.spawn(|| {
             let fresh = SessionScope::default().child();
@@ -271,7 +281,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
         assert_eq!(report, Ok(refused("next")));
         assert_eq!(reading, Ok(value(3)));
     });
-    assert_eq!(told.0, [Surfaced::Script(value(2))]);
+    assert_eq!(*told.0.0.lock().unwrap(), [Surfaced::Script(value(2))]);
 }
 
 /// It tells without end of what it was asked and of what it was not, and never gets done: a
@@ -337,7 +347,13 @@ fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
     let earlier = DispatchId(u64::MAX);
     drop(
         (transport.line)
-            .ask(earlier, Some(Duration::MAX), small(Frame::Ping(0)), None)
+            .ask(
+                earlier,
+                Some(Duration::MAX),
+                small(Frame::Ping(0)),
+                None,
+                None,
+            )
             .unwrap(),
     );
     stop.cancel(CancelCause::Interrupted);
@@ -383,14 +399,15 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
     const SIZE: usize = 8 << 20;
     struct Busy(mpsc::Receiver<()>, usize);
     impl Host for Busy {
-        fn surface(&mut self, _: Surfaced, _: &Scope) {
+        fn listener(&self) -> SurfaceSink {
+            Arc::new(())
+        }
+        fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
             if self.1 == 0 {
                 self.0.recv().unwrap();
             }
             self.1 += 1;
-        }
-        fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
-            unreachable!("nothing is asked")
+            Ok(FOValue::Unit)
         }
     }
     let deadline = Duration::from_millis(500);
@@ -405,10 +422,13 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
             let Frame::Dispatch { id, .. } = heard(&mut peer) else {
                 panic!("expected the dispatch")
             };
-            let surface = Event::Surface(Surfaced::Script(FOValue::String {
-                value: "x".repeat(SIZE),
-            }));
-            let frame = encode(Frame::Event { id, event: surface }).unwrap();
+            let asked = Event::Enquiry {
+                id: EnquiryId(1),
+                request: FOValue::String {
+                    value: "x".repeat(SIZE),
+                },
+            };
+            let frame = encode(Frame::Event { id, event: asked }).unwrap();
             begun.send(()).unwrap();
             for _ in 0..EVENTS {
                 peer.put(&frame).unwrap();

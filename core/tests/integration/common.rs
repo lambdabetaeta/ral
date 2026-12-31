@@ -46,7 +46,7 @@ pub fn no_modules(
 pub struct Recorder(pub Arc<Mutex<Vec<Value>>>);
 
 impl EventSink for Recorder {
-    fn emit(&self, ev: Surfaced) {
+    fn emit(&self, ev: Surfaced, _: &ral_core::process::Scope) {
         if let Surfaced::Observed(obs) = ev {
             self.0.lock().unwrap().push(Value::from_datum(*obs));
         }

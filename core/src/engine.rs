@@ -7,13 +7,12 @@ use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure};
 use crate::path::CwdPath;
 use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
-use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, DispatchId, EngineSpec, Event, FreshSession, Origin, RecordedGrants, Report,
+    Attach, DispatchId, EngineSpec, FreshSession, Origin, RecordedGrants, Report,
 };
 use crate::shell::grant::NamedProfile;
 use crate::shell::run::RunRequest;
-use crate::shell::runtime::{Runtime, Shell, SurfaceSink, Surfaced};
+use crate::shell::runtime::{Runtime, Shell};
 use crate::sync::LockExt as _;
 
 pub(crate) mod probe;
@@ -38,28 +37,6 @@ pub struct EngineDefinition {
 pub(crate) struct Engine {
     pub(crate) shell: Shell,
     scopes: Arc<Scopes>,
-}
-
-/// Send a dispatch's events. An unencodable event returns `Unencodable`.
-pub(crate) type DispatchEventSender =
-    Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
-
-/// Attach the dispatch ID to every surfaced value.
-struct Surface {
-    id: DispatchId,
-    send_event: DispatchEventSender,
-}
-
-pub(crate) fn surface(id: DispatchId, send_event: DispatchEventSender) -> SurfaceSink {
-    Arc::new(Surface { id, send_event })
-}
-
-impl crate::shell::runtime::EventSink for Surface {
-    fn emit(&self, ev: Surfaced) {
-        if let Err(WriteError::Unencodable(e)) = (self.send_event)(self.id, Event::Surface(ev)) {
-            crate::errln!("engine: dropped a surface value: {}", e.to_string());
-        }
-    }
 }
 
 fn resolve_definition<'a>(
@@ -227,6 +204,7 @@ impl Scopes {
     }
 
     /// Strike dispatch `id`, even one not yet opened.
+    #[cfg(unix)]
     pub(crate) fn strike(&self, id: DispatchId, cause: CancelCause) {
         let mut slot = self.slot.lock_ignore_poison();
         match &slot.current {

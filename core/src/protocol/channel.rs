@@ -320,12 +320,12 @@ impl Channel {
 
 /// Why a frame did not cross.
 #[derive(Debug)]
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "only a Unix engine writes to a socket")
+)]
 pub(crate) enum WriteError {
     /// The frame cannot be encoded: the writer's fault; no bytes sent.
-    #[cfg_attr(
-        not(unix),
-        allow(dead_code, reason = "only a Unix engine writes to a socket")
-    )]
     Unencodable(FrameTooLarge),
     /// The write failed; the failure was recorded and the channel shut down.
     Disconnected,

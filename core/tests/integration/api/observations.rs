@@ -45,7 +45,7 @@ fn host_shell() -> Shell {
 struct RawRecorder(Arc<Mutex<Vec<Surfaced>>>);
 
 impl EventSink for RawRecorder {
-    fn emit(&self, ev: Surfaced) {
+    fn emit(&self, ev: Surfaced, _: &ral_core::process::Scope) {
         self.0.lock().unwrap().push(ev);
     }
 }

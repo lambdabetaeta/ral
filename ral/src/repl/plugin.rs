@@ -16,8 +16,8 @@ use ral_core::shell::runtime::{
     BufferChange, Candidate, Completion, EventPayload, HookEvent, HookName, Keymap, Line, Mark,
 };
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::host::ReplHost;
@@ -185,7 +185,7 @@ const COMPLETE: Duration = Duration::from_millis(500);
 /// saying so.
 fn run_braked<P: EventPayload>(
     t: &dyn Transport,
-    host: &ReplHost,
+    host: &Arc<ReplHost>,
     hook: &Hook,
     budget: Duration,
     payload: P,
@@ -211,7 +211,7 @@ fn run_braked<P: EventPayload>(
 // ── Braked hooks ────────────────────────────────────────────────────────
 
 /// What the `buffer-change` hooks draw on the line, in load order.
-pub(super) fn marks(t: &dyn Transport, host: &ReplHost, change: &BufferChange) -> Vec<Mark> {
+pub(super) fn marks(t: &dyn Transport, host: &Arc<ReplHost>, change: &BufferChange) -> Vec<Mark> {
     host.plugins()
         .on(BufferChange::EVENT)
         .filter_map(|hook| run_braked(t, host, hook, BUFFER_CHANGE, change.clone()))
@@ -224,7 +224,7 @@ pub(super) fn marks(t: &dyn Transport, host: &ReplHost, change: &BufferChange) -
 /// its word starts at.
 pub(super) fn candidates(
     t: &dyn Transport,
-    host: &ReplHost,
+    host: &Arc<ReplHost>,
     line: &Line,
     keymap: Keymap,
 ) -> Option<(usize, Vec<Candidate>)> {
@@ -256,7 +256,7 @@ mod tests {
     use ral_core::shell::runtime::{Guard, InputMode, KeyPress};
 
     /// What `run` prints above the prompt, as the editor would be given it.
-    fn printed(host: &ReplHost, run: impl FnOnce()) -> Vec<String> {
+    fn printed(host: &Arc<ReplHost>, run: impl FnOnce()) -> Vec<String> {
         const END: &str = "end";
         let heard = heard(&host.above);
         host.above.reading(
@@ -280,7 +280,7 @@ mod tests {
 
     fn asked(
         t: &dyn Transport,
-        host: &ReplHost,
+        host: &Arc<ReplHost>,
         left: &str,
         right: &str,
     ) -> Option<(usize, Vec<Candidate>)> {

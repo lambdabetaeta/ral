@@ -10,7 +10,7 @@ use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
 use crate::protocol::{Ending, PROTOCOL_VERSION, RunResult};
-use crate::shell::runtime::Surfaced;
+use crate::shell::runtime::{EventSink, SurfaceSink, Surfaced};
 use crate::source::SourceOrigin;
 use crate::test_helper::{SLEEP, eventually};
 use std::sync::atomic::AtomicUsize;
@@ -446,24 +446,36 @@ fn answered(
     surfaced: bool,
     answer: Result<FOValue, Error>,
 ) -> Report {
+    let surfaced = Arc::new(Flag(AtomicBool::new(surfaced)));
     let mut host = Answering { surfaced, answer };
     dispatch_to_report(transport, run, &mut host, &SessionScope::default()).unwrap()
 }
 
 /// Answers enquiries with `answer`, once `surface-first` has surfaced.
+#[derive(Default)]
+struct Flag(AtomicBool);
+
+impl EventSink for Flag {
+    fn emit(&self, value: Surfaced, _: &Scope) {
+        if value == Surfaced::Script(tag("surface-first", None)) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 struct Answering {
-    surfaced: bool,
+    surfaced: Arc<Flag>,
     answer: Result<FOValue, Error>,
 }
 
 impl Host for Answering {
-    fn surface(&mut self, value: Surfaced, _: &Scope) {
-        self.surfaced |= value == Surfaced::Script(tag("surface-first", None));
+    fn listener(&self) -> SurfaceSink {
+        self.surfaced.clone()
     }
 
     fn enquire(&mut self, _: FOValue, _: &Scope) -> Result<FOValue, Error> {
         assert!(
-            self.surfaced,
+            self.surfaced.0.load(Ordering::SeqCst),
             "a surface reaches the host before an enquiry"
         );
         self.answer.clone()

@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::mpsc;
 
 use super::{
     ClientEndpoint, Disconnect, DispatchLoss, Host, ProbeError, Transport, WaitError,
@@ -11,14 +10,11 @@ use super::{
 };
 use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
-use crate::engine::{Engine, EngineDefinition, Scopes, surface};
+use crate::engine::{Engine, EngineDefinition, Scopes};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::{RootCause, Scope, SessionScope};
-use crate::protocol::channel::WriteError;
-use crate::protocol::{
-    Attach, DispatchId, Ending, Event, Origin, RecordedGrants, Report, Run, RunResult,
-};
+use crate::protocol::{Attach, DispatchId, Origin, RecordedGrants, Report, Run};
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
@@ -98,29 +94,6 @@ impl IdentityTransport {
     }
 }
 
-/// The host of one dispatch, and what the run has surfaced that the host has yet to hear.
-struct IdentityHost<'a> {
-    host: RefCell<&'a mut dyn Host>,
-    events: mpsc::Receiver<Event>,
-}
-
-impl IdentityHost<'_> {
-    fn surface(&self, scope: &Scope) {
-        let mut host = self.host.borrow_mut();
-        for event in self.events.try_iter() {
-            if let Event::Surface(value) = event {
-                host.surface(value, scope);
-            }
-        }
-    }
-
-    /// On this thread, after all that was surfaced before.
-    fn enquire(&self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
-        self.surface(scope);
-        self.host.borrow_mut().enquire(req, scope)
-    }
-}
-
 impl Transport for IdentityTransport {
     fn endpoint(&self) -> &ClientEndpoint {
         &self.endpoint
@@ -136,38 +109,19 @@ impl Transport for IdentityTransport {
         if let Some(cause) = self.disconnect_cause() {
             return Err(DispatchLoss::NotSent(WaitError::Disconnected(cause)));
         }
-        let (sender, events) = mpsc::channel();
-        let host = IdentityHost {
-            host: RefCell::new(host),
-            events,
-        };
-        let enquiry = |req, scope: &Scope| host.enquire(req, scope);
+        let sink = host.listener();
+        let host = RefCell::new(host);
+        let enquiry = |req, scope: &Scope| host.borrow_mut().enquire(req, scope);
         let request = RunRequest {
             run,
-            surface: Some(surface(
-                id,
-                Arc::new(move |_, event| {
-                    (sender.send(event)).map_err(|_| WriteError::Disconnected)
-                }),
-            )),
+            surface: Some(sink),
             session: self.endpoint.session_host.lock_ignore_poison().clone(),
             enquiry: Some(&enquiry),
         };
         // Opened under the lock, so that the current scope is the one that runs.
         let mut engine = self.engine.lock_ignore_poison();
         let scope = self.scopes.open(id, within);
-        let report = engine.run(request, &scope);
-        // A key or a limit struck only the run below it: what is left to surface is stopped too.
-        if let Report::Ran(RunResult {
-            ending: Ending::Stopped(cause),
-            ..
-        }) = &report
-        {
-            self.scopes.strike(id, *cause);
-        }
-        drop(engine);
-        host.surface(&scope);
-        Ok(report)
+        Ok(engine.run(request, &scope))
     }
 
     /// The reading comes at once, so there is no wait to stop.

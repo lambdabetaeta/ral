@@ -118,7 +118,7 @@ pub(crate) mod in_temp {
 
 /// Dispatch a native directly, as session boot does, without a machine around it.
 pub(crate) fn dispatch_native_hook(
-    host: &ReplHost,
+    host: &Arc<ReplHost>,
     runtime: ral_core::Runtime,
     entry: impl FnOnce(&mut ral_core::Shell) -> BuiltinEntry + 'static,
 ) -> IdentityTransport {

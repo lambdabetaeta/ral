@@ -12,6 +12,7 @@ use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope, ScopeNode, Se
 use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::{Encoded, encode};
 use crate::protocol::{DispatchId, EnquiryId, Event, Frame};
+use crate::shell::runtime::SurfaceSink;
 use crate::sync::{CondvarExt as _, LockExt as _};
 
 /// How many bytes of events wait for whoever asked: these, or one event of any size.
@@ -68,6 +69,8 @@ struct OpenRequest {
     events: Option<Events>,
     /// Above whatever answers the run or its stages.
     scope: ScopeNode,
+    /// Who hears what a run surfaces; a probe has nobody.
+    listener: Option<SurfaceSink>,
 }
 
 /// Events, each with its size in bytes, and the sum.
@@ -213,6 +216,17 @@ impl Line {
     /// Queue an event for whoever waits for it, once there is room; drop one that nobody does.
     pub(super) fn deliver(&self, id: DispatchId, event: Event, size: usize) {
         let mut state = self.lock();
+        // Told at once by whoever first holds it, before the next frame is read, and unlocked.
+        if let Event::Surface(value) = event {
+            let heard = (state.asked(id))
+                .filter(|asked| asked.events.is_some())
+                .and_then(|asked| Some((asked.listener.clone()?, asked.scope.clone())));
+            drop(state);
+            if let Some((listener, scope)) = heard {
+                listener.emit(value, &scope);
+            }
+            return;
+        }
         let is_full = |state: &mut State| {
             let events = state.asked(id).and_then(|asked| asked.events.as_ref());
             events.is_some_and(|events| !events.queue.is_empty() && events.held + size > ROOM)
@@ -349,6 +363,7 @@ impl Line {
         run: Option<Duration>,
         frame: Encoded,
         within: Option<&'a Scope>,
+        mut listener: Option<SurfaceSink>,
     ) -> Result<Request<'a>, WaitError> {
         let mut wait = Wait::new(self, within, within.is_none() && run.is_none());
         let mut strikes = PendingStops {
@@ -373,6 +388,7 @@ impl Line {
                 id,
                 events: Some(Events::default()),
                 scope: scope.clone(),
+                listener: listener.take(),
             });
             self.post(state, frame.take()?);
             Some(Ok(scope))

@@ -14,7 +14,7 @@ use crate::process::domain::RetainedCgroupRow;
 use crate::process::{FirstFailure, Scope};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{DispatchId, Fault, RecordedGrants, Report, Run};
-use crate::shell::runtime::{SessionHost, Surfaced, no_enquiry_handler};
+use crate::shell::runtime::{SessionHost, SurfaceSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
 
 mod identity;
@@ -131,10 +131,10 @@ impl DispatchLoss {
 
 // ── The host ───────────────────────────────────────────────────────────
 
-/// Receives a run's surfaced values and answers its enquiries on the dispatching thread.
+/// Names who hears a run's surfaced values, and answers its enquiries on the dispatching thread.
 pub trait Host {
-    /// `scope` is the one whose stop ends a wait to show `val`.
-    fn surface(&mut self, val: Surfaced, scope: &Scope);
+    /// Who hears what the run surfaces, as it happens and on whichever thread of it.
+    fn listener(&self) -> SurfaceSink;
 
     /// Answer one enquiry, waiting no longer than `scope` lasts.
     ///
@@ -145,7 +145,9 @@ pub trait Host {
 
 /// The mute host: renders nothing, answers nothing.
 impl Host for () {
-    fn surface(&mut self, _val: Surfaced, _scope: &Scope) {}
+    fn listener(&self) -> SurfaceSink {
+        Arc::new(())
+    }
 
     fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())

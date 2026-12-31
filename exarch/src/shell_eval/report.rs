@@ -136,9 +136,10 @@ fn render(
 }
 
 /// Check-time observations have no live surface delivery.
-pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host, scope: &Scope) {
+pub(crate) fn record_trail(trail: &[FOValue], host: &dyn Host, scope: &Scope) {
+    let listener = host.listener();
     for observation in trail.iter().filter_map(|v| Observation::decode(v).ok()) {
-        host.surface(Surfaced::Observed(Box::new(observation)), scope);
+        listener.emit(Surfaced::Observed(Box::new(observation)), scope);
     }
 }
 

@@ -16,7 +16,9 @@ use ral_core::io::{Sink, say, write_stdout};
 use ral_core::process::{CancelCause, Scope, until_a_signal};
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Report, Run, RunResult};
-use ral_core::shell::runtime::{DoneEvent, HookName, HookPayload, SessionHost, Surfaced};
+use ral_core::shell::runtime::{
+    DoneEvent, EventSink, HookName, HookPayload, SessionHost, SurfaceSink, Surfaced,
+};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
@@ -89,7 +91,7 @@ impl ReplHost {
     }
 
     pub(crate) fn dispatch(
-        &self,
+        self: &Arc<Self>,
         t: &dyn Transport,
         run: Run,
         within: &Scope,
@@ -103,7 +105,7 @@ impl ReplHost {
 
     /// Run a plugin's `hook` on `payload`: its result, or the fault to report.
     pub(super) fn fire<P: HookPayload>(
-        &self,
+        self: &Arc<Self>,
         t: &dyn Transport,
         hook: &Hook,
         payload: P,
@@ -127,7 +129,7 @@ impl ReplHost {
 
     /// Run one of the rc's own hooks.
     pub(super) fn run_hook(
-        &self,
+        self: &Arc<Self>,
         t: &dyn Transport,
         name: &HookName,
         args: Vec<FOValue>,
@@ -203,7 +205,7 @@ fn settle(
 }
 
 struct ReplCall<'a> {
-    host: &'a ReplHost,
+    host: &'a Arc<ReplHost>,
     /// The plugin hook being run, if it is one.
     hook: Option<&'a Hook>,
 }
@@ -218,8 +220,8 @@ impl ReplCall<'_> {
 }
 
 impl Host for ReplCall<'_> {
-    fn surface(&mut self, val: Surfaced, scope: &Scope) {
-        let _ = self.host.render(&val, scope);
+    fn listener(&self) -> SurfaceSink {
+        self.host.clone()
     }
 
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
@@ -256,6 +258,12 @@ impl Host for ReplCall<'_> {
                 Ok(whole.encode())
             }
         }
+    }
+}
+
+impl EventSink for ReplHost {
+    fn emit(&self, val: Surfaced, scope: &Scope) {
+        let _ = self.render(&val, scope);
     }
 }
 
