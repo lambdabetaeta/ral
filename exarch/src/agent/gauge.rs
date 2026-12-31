@@ -21,20 +21,16 @@ pub(crate) enum Warning {
     Model(Reminder),
 }
 
-/// A standing condition newly crossed, for the model: the figures, not the
+/// An allowance window newly climbed past a rung, for the model: the figures, not the
 /// sentence, which is [`nudge`](crate::agent::nudge)'s to word.
-pub(crate) enum Reminder {
-    /// An allowance window on `service` has climbed past a rung.
-    Allowance {
-        service: String,
-        label: String,
-        pct: u32,
-        /// Whether the allowance resets on its own — a window — or must be
-        /// topped up.
-        windowed: bool,
-        /// Whether this agent resumes at the reset, or merely waits it out.
-        resumes: bool,
-    },
+pub(crate) struct Reminder {
+    pub(crate) service: String,
+    pub(crate) label: String,
+    pub(crate) pct: u32,
+    /// Whether the allowance resets on its own — a window — or must be topped up.
+    pub(crate) windowed: bool,
+    /// Whether this agent resumes at the reset, or merely waits it out.
+    pub(crate) resumes: bool,
 }
 
 /// Tokens for a request's bytes, both above nought, and those counted beside

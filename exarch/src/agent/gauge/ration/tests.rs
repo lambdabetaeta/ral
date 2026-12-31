@@ -27,13 +27,13 @@ fn told_of(
 ) -> Vec<(u32, bool, bool)> {
     let warnings = model_reminders.climb(&Account::built_in("openrouter"), a, resumes);
     let told = warnings.into_iter().map(|warning| match warning {
-        Warning::Model(Reminder::Allowance {
+        Warning::Model(Reminder {
             pct,
             windowed,
             resumes,
             ..
         }) => (pct, windowed, resumes),
-        _ => panic!("the model is reminded"),
+        Warning::User(_) => panic!("the model is reminded"),
     });
     told.collect()
 }

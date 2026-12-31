@@ -516,6 +516,26 @@ fn a_search_reports_and_skips_a_directory_it_cannot_enter() {
     );
 }
 
+/// A file that the system does not open is named, and the others are searched.
+#[cfg(unix)]
+#[test]
+fn a_search_names_a_file_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        ral_core::errln!("skipped: root opens every file");
+        return;
+    }
+    let engine = fresh();
+    let (_dir, root) = tree(&[("locked", "NEEDLE"), ("open", "NEEDLE")]);
+    std::fs::set_permissions(root.join("locked"), PermissionsExt::from_mode(0o000))
+        .expect("lock the fixture file");
+    let search = format!("cd '{}'\nlength !{{grep-files NEEDLE .}}", shown(&root));
+    let r = run_once(&engine, &search);
+    let stderr = stderr(&r);
+    assert_eq!((r.exit, r.value.as_deref()), (0, Some("1")), "{stderr}");
+    assert!(stderr.contains("locked: skipped"), "{stderr}");
+}
+
 /// An absent root is an error, not an empty walk; where the grant denies the
 /// root, the denial is said, whether it exists or not.
 #[test]

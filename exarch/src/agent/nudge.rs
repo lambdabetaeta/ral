@@ -43,32 +43,25 @@ const BUDGET: u32 = 3;
 
 impl Reminder {
     fn cause(&self) -> String {
-        match self {
-            Self::Allowance { pct, .. } => format!("usage {pct}%"),
-        }
+        format!("usage {}%", self.pct)
     }
 
     fn body(&self) -> String {
-        match self {
-            Self::Allowance {
-                service,
-                label,
-                pct,
-                windowed,
-                resumes,
-            } => {
-                let outcome = match (windowed, resumes) {
-                    (true, true) => {
-                        "If it runs out, this task pauses until it resets and then resumes."
-                    }
-                    (true, false) => "If it runs out, requests are refused until it resets.",
-                    (false, _) => {
-                        "When it runs out, requests fail until its limit is raised or its allowance replenished."
-                    }
-                };
-                format!("Your {service} usage allowance is {pct}% spent ({label}). {outcome}")
+        let Self {
+            service,
+            label,
+            pct,
+            windowed,
+            resumes,
+        } = self;
+        let outcome = match (windowed, resumes) {
+            (true, true) => "If it runs out, this task pauses until it resets and then resumes.",
+            (true, false) => "If it runs out, requests are refused until it resets.",
+            (false, _) => {
+                "When it runs out, requests fail until its limit is raised or its allowance replenished."
             }
-        }
+        };
+        format!("Your {service} usage allowance is {pct}% spent ({label}). {outcome}")
     }
 }
 

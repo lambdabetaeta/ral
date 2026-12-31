@@ -328,6 +328,12 @@ fn walk_beneath<F: Filter>(
     })
 }
 
+/// Tell on stderr of a file that a search left out.
+fn skipped(shell: &mut Shell, name: &str, entry: &WalkEntry, e: &std::io::Error) {
+    let shown = ral_core::path::shown(entry.shown.as_path());
+    let _ = shell.write_stderr(format!("{name}: {shown}: skipped: {e}\n").as_bytes());
+}
+
 /// The next entry a search reads.  An entry the walk could not read is
 /// reported on stderr and skipped.
 fn next_read<F: Filter>(
@@ -384,11 +390,18 @@ fn search_tree(
         if !entry.is_file() {
             continue;
         }
-        let Some(file) = shell
-            .locate_if_admitted::<Reading>(&entry.shown, LeafMode::Follow)
-            .and_then(|located| located.read_regular().ok())
+        let Some(located) = shell.locate_if_admitted::<Reading>(&entry.shown, LeafMode::Follow)
         else {
             continue;
+        };
+        let file = match located.read_regular() {
+            Ok(file) => file,
+            // What is no regular file has nothing to search.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => continue,
+            Err(e) => {
+                skipped(shell, name, &entry, &e);
+                continue;
+            }
         };
         let mut scanned = Scanned::new(file, shell);
         let mut lines = Vec::new();
@@ -409,8 +422,7 @@ fn search_tree(
             return Err(over.with_context(name).into());
         }
         if let Err(e) = searched {
-            let shown = ral_core::path::shown(entry.shown.as_path());
-            let _ = shell.write_stderr(format!("{name}: {shown}: skipped: {e}\n").as_bytes());
+            skipped(shell, name, &entry, &e);
             continue;
         }
         if !lines.is_empty() {

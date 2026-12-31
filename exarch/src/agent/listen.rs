@@ -33,7 +33,8 @@ pub(super) fn listen(
         let run: Arc<Run> = run.upgrade()?;
         Some(AgentAddress::new(Arc::clone(who), run))
     };
-    drop(thread::spawn(move || -> Option<()> {
+    let server = on.server.clone();
+    let listener = thread::Builder::new().spawn(move || -> Option<()> {
         let (mut rest, mut truncated) = (Duration::ZERO, false);
         // Since when the looks have failed, and whether the person was told.
         let (mut failing, mut told) = (None::<Instant>, false);
@@ -94,7 +95,12 @@ pub(super) fn listen(
                 }
             }
         }
-    }));
+    });
+    if listener.is_err() {
+        let text = format!("cannot hear {server}: no thread could be had; a resume tries again");
+        let emitter = Emitter::new(Arc::clone(address.run()), address.id());
+        emitter.emit_or_end(Forensic::SystemNote { text });
+    }
 }
 
 fn look(on: &Listening, token: Option<Secret>, stop: &Scope) -> Result<Polled, McpFailure> {
