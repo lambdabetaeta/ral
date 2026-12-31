@@ -176,6 +176,11 @@ impl Route {
         let (id, secret) = (mint(&self.name)?, mint(&self.name)?);
         let (link, stream, Greeting { here, scratch }) =
             self.ask("run", &[&id], Some(&secret), PATIENCE, Some(within))?;
+        // No path holds NUL, and no environment can.
+        if scratch.contains('\0') {
+            let said = "a scratch path that holds NUL".into();
+            return Err(self.failed(PlaceFailure::Garbled(said)));
+        }
         let machine = here.machine.clone();
         let reaper = Box::new(RemoteReaper {
             route: self.clone(),
