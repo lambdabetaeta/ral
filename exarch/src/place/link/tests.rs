@@ -222,7 +222,7 @@ fn an_exarchates_engines_are_all_on_one_machine() {
     assert!(parting.elapsed() < PARTING * 2);
 }
 
-/// A run that ends before its first engine is asked for: the link ends, and then the scratch goes.
+/// An exarchate that ends before its first engine is asked for: the link ends, and then the scratch goes.
 #[test]
 fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
     let dir = OwnDir::for_test("place-unasked").unwrap();

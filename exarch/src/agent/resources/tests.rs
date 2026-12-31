@@ -126,7 +126,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         ("workers.settled", 1),
         // Shell-only work has not entered the model's view.
         ("log.events", 0),
-        ("disk.run_dir", dir_bytes),
+        ("disk.exarchate", dir_bytes),
         ("inbox[user]", 1),
         ("inbox[message]", 1),
         ("inbox[agent]", 0),

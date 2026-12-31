@@ -190,8 +190,8 @@ impl Machine {
         if living.is_empty() {
             return Err(format!("no exarchate lives {there}"));
         }
-        let list = |runs: &[LiveExarchate]| {
-            let lines: Vec<String> = runs.iter().map(LiveExarchate::line).collect();
+        let list = |living: &[LiveExarchate]| {
+            let lines: Vec<String> = living.iter().map(LiveExarchate::line).collect();
             lines.join("\n")
         };
         if let Some(wanted) = wanted {

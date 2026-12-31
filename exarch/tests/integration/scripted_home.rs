@@ -53,7 +53,7 @@ impl ScriptedHome {
         Pane::open(&mut self.exarch(&[&["--base", "dangerous"], words].concat()))
     }
 
-    /// A run made with no window, which saves its model; and its folder.
+    /// An exarchate made with no window, which saves its model; and its folder.
     pub(crate) fn ran(&self) -> PathBuf {
         said(self.done(&[
             "--base",

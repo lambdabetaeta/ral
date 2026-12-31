@@ -460,7 +460,7 @@ const BEFORE_LOG: [&str; 5] = [
     app::STDOUT_LOG,
 ];
 
-/// Remove the folder `dir` of `project` if nothing was said in it, and tell what was written there
+/// Remove the folder `name` of `project` if nothing was said in it, and tell what was written there
 /// instead; whether nothing was.
 fn clear_unbegun(project: &OwnDir, name: &str) -> bool {
     let Ok(folder) = project.dir(name) else {

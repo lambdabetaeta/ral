@@ -139,10 +139,10 @@ impl PreparedFleet {
         }
     }
 
-    pub(super) fn install(self, log: Arc<Exarchate>) -> Arc<Fleet> {
+    pub(super) fn install(self, exarchate: Arc<Exarchate>) -> Arc<Fleet> {
         Arc::new(Fleet {
             launch: self.launch,
-            exarchate: log,
+            exarchate,
             #[cfg(test)]
             panic_on_run: Mutex::default(),
             #[cfg(test)]
@@ -185,7 +185,7 @@ impl Fleet {
         });
         let root_id = super::build::FIRST_ID;
         let name = "fixture".to_owned();
-        let (log, _) = Exarchate::start(
+        let (exarchate, _) = Exarchate::start(
             prepared.launch.dir(),
             &prepared.scope,
             Decision::Start {
@@ -203,7 +203,7 @@ impl Fleet {
             },
         )
         .expect("fixture start line");
-        let fleet = prepared.install(log);
+        let fleet = prepared.install(exarchate);
         let who = fleet
             .launch
             .root(root_id, name.as_str().into(), fleet.exarchate.scope());

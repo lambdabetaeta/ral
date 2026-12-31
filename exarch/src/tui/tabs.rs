@@ -113,7 +113,7 @@ pub(super) struct TabRow<'a> {
 /// a tab that aged out — to the first that lives.
 #[allow(clippy::struct_field_names)] // `tabs` is the natural name for the tab list.
 pub(super) struct Tabs {
-    /// The matrix's row order, across exarchates.
+    /// The matrix's row order.
     tabs: Vec<Tab>,
     focus: AgentId,
     /// The rung a group's deliberation reads at across every view —

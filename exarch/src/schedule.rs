@@ -738,8 +738,8 @@ mod tests {
     fn job_records(host: &crate::host::Host, since: Cursor) -> Vec<Record> {
         let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
         let root = AgentId::new(0);
-        let log = &host.fleet().exarchate;
-        rows(until_lines(log, since, |commits, agents| {
+        let exarchate = &host.fleet().exarchate;
+        rows(until_lines(exarchate, since, |commits, agents| {
             let stands = agents.death(root).is_none()
                 && agents.seen(root).is_none_or(|(_, v)| v.fault.is_none());
             assert!(stands, "the root must stay live until its job settles");
@@ -791,11 +791,11 @@ mod tests {
 
     fn wait_for_scheduled_rest(host: &crate::host::Host) -> JobId {
         let root = AgentId::new(0);
-        let log = &host.fleet().exarchate;
-        let since = log.live().begun();
+        let exarchate = &host.fleet().exarchate;
+        let since = exarchate.live().begun();
         let answered =
             |r: &Record| matches!(r, Record::Transcript(Transcript::AssistantMessage { .. }));
-        let commits = until_lines(log, since, |commits, agents| {
+        let commits = until_lines(exarchate, since, |commits, agents| {
             let records = rows(commits.to_vec());
             assert!(
                 !records.iter().any(|record| matches!(

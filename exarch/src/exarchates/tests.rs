@@ -189,9 +189,9 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
 
 /// Each step of one resume is given the same deadline.
 #[test]
-fn a_held_run_is_waited_for_once_in_all() {
+fn a_held_exarchate_is_waited_for_once_in_all() {
     with_xdg_home(
-        "exarchates::tests::a_held_run_is_waited_for_once_in_all",
+        "exarchates::tests::a_held_exarchate_is_waited_for_once_in_all",
         |cwd| {
             let dir = nth(&app::EXARCH.project(cwd).unwrap(), 0);
             start(&dir);

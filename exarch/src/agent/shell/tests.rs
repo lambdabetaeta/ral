@@ -317,7 +317,7 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
     let scripts = std::iter::repeat_with(Script::new).take(8);
     launch.policy.provider_source = ProviderSource::scripted(scripts).into();
     let (mut session, _kept) = made(launch);
-    let (log, address) = (session.fleet.exarchate.clone(), session.address().clone());
+    let (exarchate, address) = (session.fleet.exarchate.clone(), session.address().clone());
     let source = r"
         let begin = { |name| attempt { exarch-agents `start [
             prompt: 'x', name: $name, grant: `inherit, model: `inherit, type: `amnemon] } }
@@ -332,7 +332,7 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
         }";
     for (seconds, cause) in [(60, CancelCause::Interrupted), (1, CancelCause::TimedOut)] {
         let early = helper_of(&session.fleet, &session.mailbox, "early");
-        let (since, stop) = (here(&log), SessionScope::default().child());
+        let (since, stop) = (here(&exarchate), SessionScope::default().child());
         let told = std::thread::scope(|threads| {
             threads.spawn(|| {
                 let waits = || (address.awaited() == 1).then_some(());
@@ -346,7 +346,7 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
         assert!(!early.is_live(), "{told}");
         assert!(!told.contains("EXIT: 0"), "a `try` caught a stop: {told}");
         let (mut refused, over) = (0, format!("({})", cause.message()));
-        for row in records_after(&log, since) {
+        for row in records_after(&exarchate, since) {
             match row {
                 Record::Control(Control::SessionStarted { .. } | Control::Scheduled { .. }) => {
                     panic!("{cause:?}: {row:?}")

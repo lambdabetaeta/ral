@@ -30,7 +30,7 @@ fn a_synod_whose_machine_cannot_run_starts_no_conversation() {
         let told = refused(serve(&home, &more));
         assert!(told.contains("virtual machine"), "{told}");
     }
-    assert_eq!(home.runs("synod"), Vec::<PathBuf>::new());
+    assert_eq!(home.folders("synod"), Vec::<PathBuf>::new());
 }
 
 #[test]

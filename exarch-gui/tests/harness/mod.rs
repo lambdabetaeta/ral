@@ -52,7 +52,7 @@ impl Home {
     }
 
     /// The folders of `app`'s exarchates, of every project.
-    pub fn runs(&self, app: &str) -> Vec<PathBuf> {
+    pub fn folders(&self, app: &str) -> Vec<PathBuf> {
         let dirs = |of: &Path| -> Vec<PathBuf> {
             let entries = std::fs::read_dir(of).into_iter().flatten().flatten();
             let paths = entries.map(|entry| entry.path());

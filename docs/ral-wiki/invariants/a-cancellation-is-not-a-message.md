@@ -11,7 +11,7 @@
 ## Where
 
 - `Sender` has the arms `Human`, `Agent`, `Report`, `Surface`, `Wakeup`, `Server`, `Command`, `Answer` and `Seed`; `Command` holds an `AgentCommand` (`exarch/src/record.rs`).
-- `Guard::strike` cancels what is in hand with `Interrupted` (`exarch/src/exarchate/mailbox/ops.rs`). A close, dismiss, clear or rebind certifies its line, cancels the closed agents' home scopes and wakes their owners (`exarch/src/exarchate/mailbox/decision.rs`); `Exarchate::{exit_root, end}` cancel a root or the exarchate (`exarch/src/exarchate.rs`).
+- `Guard::strike` cancels what is in hand with `Interrupted` (`exarch/src/exarchate/mailbox/ops.rs`). A close, dismiss, clear or rebind certifies its line, cancels the closed agents' home scopes and wakes their owners (`exarch/src/exarchate/mailbox/decision.rs`); `Exarchate::{exit_root, end}` cancel a root or the exarchate (`exarch/src/exarchate/state.rs`).
 - Not mechanically enforced beyond the shape of `Sender`: a review rule for any new arm.
 
 ## See also

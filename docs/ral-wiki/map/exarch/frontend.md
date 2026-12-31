@@ -1,7 +1,7 @@
 ---
 generated_at_commit: 15bf21b56
 generated_at_date: 2026-12-30
-covers_paths: [exarch/src/exarchate.rs, exarch/src/exarchate/action.rs, exarch/src/exarchate/action/, exarch/src/exarchate/emitter.rs, exarch/src/exarchate/emitter/, exarch/src/exarchate/live.rs, exarch/src/exarchate/live/, exarch/src/exarchate/post.rs, exarch/src/exarchate/agent_log.rs, exarch/src/exarchate/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+covers_paths: [exarch/src/exarchate.rs, exarch/src/exarchate/state.rs, exarch/src/exarchate/action.rs, exarch/src/exarchate/action/, exarch/src/exarchate/emitter.rs, exarch/src/exarchate/emitter/, exarch/src/exarchate/live.rs, exarch/src/exarchate/live/, exarch/src/exarchate/post.rs, exarch/src/exarchate/agent_log.rs, exarch/src/exarchate/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
@@ -12,8 +12,8 @@ covers_paths: [exarch/src/exarchate.rs, exarch/src/exarchate/action.rs, exarch/s
 
 The flow is [[internals/session-record|session-record]].
 
-- `exarchate.rs`: `Exarchate`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope, `Live` and the `Board` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Exarchate::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, end}`. It is the agent/frontend boundary: posts in, the log and `Live` out.
-- `exarchate/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Exarchate::admits` makes void what a window had sent before it came back; `Exarchate::answered` says what came of a yes.
+- `exarchate/state.rs`: `Exarchate`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope, `Live` and the `Board` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Exarchate::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, end}`. It is the agent/frontend boundary: posts in, the log and `Live` out.
+- `exarchate/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Exarchate::visit` makes void what a window had sent before it came back; `Exarchate::answered` says what came of a yes.
 - `exarchate/emitter.rs`: `Emitter`, the handle on the `Exarchate` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `exarchate/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `exarchate/live.rs`: `Live`, how far the exarchate is and what its agents do that no line says: where the log stood when the exarchate began, its cursors (`LogCursors`), `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.

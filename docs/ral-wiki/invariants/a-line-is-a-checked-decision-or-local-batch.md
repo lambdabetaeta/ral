@@ -16,7 +16,7 @@
 
 ## Where
 
-- `Line::{apply, project}`, `Decision` and `LineEffect` (`exarch/src/record/decision.rs`); `PreState`'s builders, `opening_mail` and `opens` (`exarch/src/record/decision/build.rs`); `LocalRow` (`exarch/src/record.rs`); `Log::append`, `Replay::accept` and `Draft::push` (`exarch/src/record/log.rs`); `Emitter::{transcribe, commit, emit}` (`exarch/src/exarchate/emitter.rs`); `Guard::append` (`exarch/src/exarchate.rs`), where a live refusal cuts the roots the line names.
+- `Line::{apply, project}`, `Decision` and `LineEffect` (`exarch/src/record/decision.rs`); `PreState`'s builders, `opening_mail` and `opens` (`exarch/src/record/decision/build.rs`); `LocalRow` (`exarch/src/record.rs`); `Log::append`, `Replay::accept` and `Draft::push` (`exarch/src/record/log.rs`); `Emitter::{transcribe, commit, emit}` (`exarch/src/exarchate/emitter.rs`); `Guard::append` (`exarch/src/exarchate/state.rs`), where a live refusal cuts the roots the line names.
 - Tests: `every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written`, `a_line_the_state_forbids_is_refused_and_nothing_is_written`, `a_decision_line_has_one_physical_order_and_its_presentation_no_authority`, `a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged`, `a_line_that_chose_otherwise_than_today_is_accepted_and_read_back`, and for the choices themselves `what_an_opening_makes_of_each_pending_post_and_job` and `what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings` (`exarch/src/record/log/tests.rs`); `a_refused_line_names_the_path_and_the_rule` (`exarch/src/record/log/raw/tests.rs`), for what a local row cannot spell; `a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree` (`exarch/src/exarchate/emitter/tests.rs`).
 
 ## See also

@@ -85,7 +85,7 @@ fn an_apps_exarchate_without_a_folder_answers_and_ends_when_told_to_quit() {
         let project = dir.parent().unwrap().file_name().unwrap().to_str().unwrap();
         assert!(project.contains("no-folder"), "{project}");
         assert!(!log(&dir).contains("\"sandboxed\""), "{}", log(&dir));
-        assert_eq!(home.runs("exarch").len(), turn);
+        assert_eq!(home.folders("exarch").len(), turn);
     }
 }
 
@@ -181,7 +181,7 @@ fn a_folder_that_is_a_file_or_holds_another_or_a_restriction_is_refused_and_leav
     std::fs::write(&rules, "return [allow: [write: []]]\n").unwrap();
     let told = refused(serve(&home, &[format!("--restrict={}", rules.display())]));
     assert!(told.contains("no --restrict"), "{told}");
-    assert_eq!(home.runs("exarch"), Vec::<PathBuf>::new());
+    assert_eq!(home.folders("exarch"), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn closing_the_apps_starter_before_the_greeting_cancels_startup() {
     release.send(()).unwrap();
     listing.join().unwrap();
     assert!(!starter.ended().success());
-    assert_eq!(home.runs("exarch"), Vec::<PathBuf>::new());
+    assert_eq!(home.folders("exarch"), Vec::<PathBuf>::new());
 }
 
 /// Each live process's id and parent.

@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Guard::append`, `Exarchate::certify` and `Exarchate::attach` (`exarch/src/exarchate.rs`), `Live::advance` (`exarch/src/exarchate/live.rs`).
+- `Guard::append`, `Exarchate::certify` and `Exarchate::attach` (`exarch/src/exarchate/state.rs`), `Live::advance` (`exarch/src/exarchate/live.rs`).
 - Tests: `a_line_is_written_once_with_ordered_participants`, `attachment_is_ordered_with_its_cursor_and_certificate`, `an_unattached_line_is_announced_and_its_certification_after_it` (`exarch/src/exarchate/emitter/tests.rs`), `whoever_sees_the_exarchate_ended_sees_its_last_line` (`exarch/src/exarchate/live/tests.rs`).
 
 ## See also

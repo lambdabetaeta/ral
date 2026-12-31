@@ -32,5 +32,5 @@ One host process owns every agent of an exarchate, even when its engines live el
 ## Where
 
 - `exarch/src/record/{decision,log,forest}.rs`: `Line`, `Decision`, `Line::apply`, `Log`, `Forest`.
-- `exarch/src/exarchate.rs`: `Exarchate`, `Exarchate::cut_open`; `exarch/src/exarchate/mailbox/decision.rs`: `AgentMailbox::close`.
+- `exarch/src/exarchate/state.rs`: `Exarchate`, `Exarchate::cut_open`; `exarch/src/exarchate/mailbox/decision.rs`: `AgentMailbox::close`.
 - `exarch/src/record/recover.rs`: `scan`, `admit`, `plan`; `exarch/src/host.rs`: `Host::resume`.

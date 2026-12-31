@@ -184,7 +184,7 @@ fn resource_rows(
 
     let dir = fleet.launch.dir().path();
     rows.push(ProbeRow::new(
-        "disk.run_dir",
+        "disk.exarchate",
         ral_core::path::tree::bytes(dir),
         None,
         Policy::Warn,

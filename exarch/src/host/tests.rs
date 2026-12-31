@@ -255,8 +255,8 @@ fn until_settled(host: &Host, since: Cursor) -> Vec<Record> {
         let mine = commits.iter().filter(|commit| commit.agent() == root);
         testkit::rows(mine.cloned().collect())
     };
-    let log = &host.fleet().exarchate;
-    mine(&testkit::until_lines(log, since, |commits, _| {
+    let exarchate = &host.fleet().exarchate;
+    mine(&testkit::until_lines(exarchate, since, |commits, _| {
         mine(commits).iter().any(settled)
     }))
 }

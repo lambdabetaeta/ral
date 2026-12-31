@@ -9,7 +9,7 @@
 
 ## Where
 
-- `Exarchate::{latch, fail, health}` (`exarch/src/exarchate.rs`) and `FirstFailure::{bind_root, latch}` (`core/src/process/first_failure.rs`).
+- `Exarchate::{latch, fail, health}` (`exarch/src/exarchate/state.rs`) and `FirstFailure::{bind_root, latch}` (`core/src/process/first_failure.rs`).
 - Tests: `a_partial_write_sets_the_exarchate_fault_and_poison_does_not_replace_it`, `a_failed_sync_is_sticky_but_a_certified_line_stays_certified` (`exarch/src/exarchate/emitter/tests.rs`); `a_writer_failure_cuts_even_independent_roots_and_freezes_the_view` (`exarch/src/tui/app/tests.rs`); `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/exarchate/agent_log/tests/dispatch.rs`).
 
 ## See also

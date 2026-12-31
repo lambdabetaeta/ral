@@ -52,7 +52,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 
 - **`Scope`** reads (`poll`, `cause`, `child`, `shielded`, `unshielded`) and has no write.
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
-- **`SessionScope`** is what a `Shell` stands under, and exarch holds one per fleet. The run writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks socket calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope.
+- **`SessionScope`** is what a `Shell` stands under, and exarch holds one per fleet. The log writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks socket calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope.
 
 The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A managed pipe sink strikes the stage node it carries, not whatever current scope it polls ([[internals/pipeline-execution|pipeline-execution]]).
 
