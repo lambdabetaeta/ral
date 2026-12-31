@@ -617,6 +617,12 @@ impl App {
         self.tabs.census().live == 0
     }
 
+    /// The agents that have ended and have no row, whether or not this window saw them.
+    pub(super) fn ended(&self) -> usize {
+        let ended = self.window.log().ended();
+        ended.filter(|&id| !self.tabs.in_bar(id)).count()
+    }
+
     /// Open the newborn's tab, a root's under the session card.
     fn born(&mut self, id: AgentId) {
         let log = self.window.log();

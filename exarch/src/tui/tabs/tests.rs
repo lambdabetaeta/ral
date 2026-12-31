@@ -36,7 +36,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
 
     let list = |height| {
         let rows = tabs.rows(|_| None);
-        let lines = matrix::strip(&rows, root, None, height, tabs.ended());
+        let lines = matrix::strip(&rows, root, None, height, 1);
         lines.iter().map(ToString::to_string).collect::<Vec<_>>()
     };
     let roomy = list(8);

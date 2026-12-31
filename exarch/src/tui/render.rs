@@ -122,7 +122,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let queued_lines = queued_lines(app, area);
     let navigating = app.matrix_navigating();
     // An ended count is a line, so a second agent keeps the list up for good.
-    let ended = app.tabs.ended();
+    let ended = app.ended();
     let listed = rows.len() + usize::from(ended > 0);
     let tabs = if navigating || listed > 1 { listed } else { 0 };
     let prompt_h = prompt_height(app, area, queued_lines.len() + tabs.min(2));

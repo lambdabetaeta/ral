@@ -85,6 +85,11 @@ impl WindowLog {
             .is_some_and(|node| node.is_open())
     }
 
+    pub(crate) fn ended(&self) -> impl Iterator<Item = AgentId> {
+        let nodes = self.ledger.forest().iter();
+        nodes.filter_map(|(id, node)| (!node.is_open()).then_some(id))
+    }
+
     /// Whether `agent` is the one open agent without a parent.
     #[must_use]
     pub fn only_root(&self, agent: AgentId) -> bool {

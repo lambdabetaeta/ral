@@ -311,11 +311,6 @@ impl Tabs {
         self.tabs.iter().filter(|t| t.in_bar()).count()
     }
 
-    /// Agents whose rows have left the bar.
-    pub(super) fn ended(&self) -> usize {
-        self.tabs.len() - self.len()
-    }
-
     /// This frame's bar rows, each tab projected as the matrix reads it.  A
     /// row that `demoted` dates is compact, but never the focused one.
     pub(super) fn rows(&self, demoted: impl Fn(AgentId) -> Option<Duration>) -> Vec<TabRow<'_>> {

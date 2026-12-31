@@ -119,6 +119,17 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     (app, served, root, fleet)
 }
 
+#[test]
+fn a_window_attached_later_counts_who_had_ended() {
+    let (_first, served, root, fleet) = app_in_fleet();
+    let child = test_agent(&fleet, "kid", Some(&root.mailbox)).unwrap();
+    child
+        .mailbox
+        .close(crate::record::Cause::Ended, None)
+        .unwrap();
+    assert_eq!(open(&served).ended(), 1);
+}
+
 /// An app on the run of one directly driven `agent`.
 pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
     let served = serve(
