@@ -1,7 +1,7 @@
 //! The process's signals: [`hear`] takes them over, and [`face`] forwards them to every live
 //! root of the fleet as that agent's Stop, or as the run's end.
 
-use crate::bus::Run;
+use crate::exarchate::Exarchate;
 use ral_core::process::{Ambient, AmbientForward, IfIgnored, RootCause, ScopeNode, hear_signals};
 use std::io;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ pub(crate) fn unheard(why: impl std::fmt::Display) -> String {
 
 /// Forward this process's signals to every live root of `run` for as long as
 /// the guard lives: an interrupt stops each root, a shutdown ends the run.
-pub(crate) fn face(run: &Arc<Run>) -> io::Result<AmbientForward> {
+pub(crate) fn face(run: &Arc<Exarchate>) -> io::Result<AmbientForward> {
     let run = Arc::clone(run);
     ral_core::process::forward_ambient(move |ambient| match ambient {
         Ambient::Interrupt => {
@@ -21,7 +21,7 @@ pub(crate) fn face(run: &Arc<Run>) -> io::Result<AmbientForward> {
                 let _ = root.stop_current();
             }
         }
-        Ambient::Root(cause) => run.exit_run(cause),
+        Ambient::Root(cause) => run.end(cause),
     })
 }
 
@@ -52,7 +52,7 @@ mod tests {
         let (_, exchange) =
             take_job(&mut trunk.mailbox).expect("the queued prompt must mint an exchange");
         trunk.say("queued human text").unwrap();
-        let _signals = face(&fleet.log).expect("face");
+        let _signals = face(&fleet.exarchate).expect("face");
 
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0, "raise SIGINT");
         assert!(

@@ -1,6 +1,6 @@
 //! An agent born to listen: events at a server are its mail.
 
-use crate::bus::{AgentAddress, AgentIdentity, Emitter, Run};
+use crate::exarchate::{AgentAddress, AgentIdentity, Emitter, Exarchate};
 use crate::failure::McpFailure;
 use crate::mcp::{Address, McpToken, Polled, Server};
 use crate::provider::credential::Secret;
@@ -28,9 +28,12 @@ pub(super) fn listen(
     reached: impl Fn(&Address) -> bool + Send + 'static,
 ) {
     // It must not keep the run alive.
-    let (who, run) = (Arc::clone(address.who()), Arc::downgrade(address.run()));
+    let (who, run) = (
+        Arc::clone(address.who()),
+        Arc::downgrade(address.exarchate()),
+    );
     let here = move |who: &Arc<AgentIdentity>| {
-        let run: Arc<Run> = run.upgrade()?;
+        let run: Arc<Exarchate> = run.upgrade()?;
         Some(AgentAddress::new(Arc::clone(who), run))
     };
     let server = on.server.clone();
@@ -57,7 +60,7 @@ pub(super) fn listen(
             }
             let address = here(&who)?;
             let note = |text: String| {
-                let emitter = Emitter::new(Arc::clone(address.run()), address.id());
+                let emitter = Emitter::new(Arc::clone(address.exarchate()), address.id());
                 emitter.emit_or_end(Forensic::SystemNote { text });
             };
             if looked.is_ok() {
@@ -98,7 +101,7 @@ pub(super) fn listen(
     });
     if listener.is_err() {
         let text = format!("cannot hear {server}: no thread could be had; a resume tries again");
-        let emitter = Emitter::new(Arc::clone(address.run()), address.id());
+        let emitter = Emitter::new(Arc::clone(address.exarchate()), address.id());
         emitter.emit_or_end(Forensic::SystemNote { text });
     }
 }

@@ -5,7 +5,7 @@ use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindOutcome,
     Successor, gauge,
 };
-use crate::bus::panic_msg;
+use crate::failure::panic_msg;
 use crate::failure::{EngineStep, LocationError};
 use crate::record::{Cause, Forensic, NonEmpty, ShellLocation, SideRow, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
@@ -23,8 +23,8 @@ impl Agent {
     /// End this agent's life, and yield its failures: certify its written close,
     /// else cut its root if it is still open under it; then release what it holds.
     pub(crate) fn end(&mut self, reason: Cause) -> Vec<String> {
-        if let Some(close) = self.fleet.log.closed_at(self.id()) {
-            let _certified = self.fleet.log.certify(close);
+        if let Some(close) = self.fleet.exarchate.closed_at(self.id()) {
+            let _certified = self.fleet.exarchate.certify(close);
         } else {
             self.mailbox.cut(reason);
         }
@@ -56,7 +56,7 @@ impl Agent {
         self.fleet
             .launch
             .factory
-            .lost(&EngineLost::running(cause, self.run_dir()));
+            .lost(&EngineLost::running(cause, self.dir()));
         self.emitter().emit_or_end(Forensic::EngineDisconnected {
             cause: cause.clone(),
         });
@@ -98,7 +98,7 @@ impl Agent {
         let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(row))? else {
             return Ok(None);
         };
-        self.fleet.log.certify(commit.number())?;
+        self.fleet.exarchate.certify(commit.number())?;
         Ok(Some(generation))
     }
 
@@ -181,7 +181,7 @@ impl Agent {
         self.fleet
             .launch
             .factory
-            .lost(&EngineLost::replacing(cause, self.run_dir()));
+            .lost(&EngineLost::replacing(cause, self.dir()));
         let origin = self.replacement();
         let generation = self
             .fence_engine(
@@ -230,7 +230,7 @@ impl Agent {
         survivors: Survivors,
         within: &Scope,
     ) -> RebindOutcome {
-        let roots = self.fleet.log.roots().len();
+        let roots = self.fleet.exarchate.roots().len();
         if roots > 1 {
             return RebindOutcome::Failed(format!(
                 "cannot rebind agent '{}': {roots} roots share this fleet, and launch grants belong to the whole fleet",

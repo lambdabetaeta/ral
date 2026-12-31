@@ -87,8 +87,8 @@ pub enum PlaceFailure {
     Garbled(String),
     /// A later engine of a run is not where the first is.
     #[error(
-        "leads to another machine, or another home there, than the run's first engine has, \
-         and a run's engines share one. Its `run` must always reach the same one"
+        "leads to another machine, or another home there, than the exarchate's first engine has, \
+         and an exarchate's engines share one. Its `run` must always reach the same one"
     )]
     Elsewhere,
     /// Whether an engine is gone cannot be told: another machine answers.

@@ -1,8 +1,8 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::UserAction;
-use crate::bus::{Next, commits_after, run_commits};
+use crate::exarchate::UserAction;
+use crate::exarchate::{Next, all_commits, commits_after};
 use crate::provider::scripted::Script;
 use crate::provider::state;
 use crate::provider::{
@@ -20,10 +20,10 @@ use std::sync::Arc;
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let session = Agent::for_test("system").unwrap();
-    let (run, id) = (session.fleet.log.clone(), session.id());
+    let (run, id) = (session.fleet.exarchate.clone(), session.id());
     let born = testkit::seen(&run, id).map(|(writes, _)| writes);
     assert!(born.is_some());
-    let dir = session.run_dir();
+    let dir = session.dir();
     let before = dir.read(RECORD).unwrap();
     let recorder = session.emitter();
     recorder.fail_after(0);
@@ -61,7 +61,7 @@ fn take_within(
 ) -> (PostId, u64, Vec<Commit>) {
     let post = session.address().act(action).unwrap();
     let recorder = session.emitter();
-    let posted = recorder.run().written().unwrap();
+    let posted = recorder.exarchate().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
     let Next::Command { mut offered, .. } = session.mailbox.next() else {
@@ -80,7 +80,7 @@ fn take_within(
     );
     drop(offered);
     let synced = session.emitter().sync_count() - before;
-    let tail = crate::bus::commits_after(session.emitter(), Some(posted));
+    let tail = crate::exarchate::commits_after(session.emitter(), Some(posted));
     (post, synced, tail)
 }
 
@@ -98,12 +98,12 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     let fleet = session.fleet.clone();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
-    let since = testkit::here(&fleet.log);
+    let since = testkit::here(&fleet.exarchate);
     assert_eq!(
         attend_test(session).unwrap().join(),
         [] as [std::string::String; 0]
     );
-    let commits = run_commits(&fleet.log, Some(since));
+    let commits = all_commits(&fleet.exarchate, Some(since));
     let lines: Vec<_> = commits.chunk_by(|a, b| a.number() == b.number()).collect();
     let [[cleared], [closed]] = lines.as_slice() else {
         panic!("one decision per command, with no terminal line");
@@ -127,7 +127,7 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     let paid = &syncs[usize::try_from(before).unwrap()..];
     assert_eq!(paid, [cleared.number(), closed.number()]);
     assert_eq!(
-        recorder.run().written().unwrap(),
+        recorder.exarchate().written().unwrap(),
         crate::record::Cursor {
             commit: closed.number(),
             end: closed.bytes().end,
@@ -150,11 +150,11 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let fleet = session.fleet.clone();
-    let since = testkit::here(&fleet.log);
+    let since = testkit::here(&fleet.exarchate);
     let teardown = attend_test(session).unwrap().join();
     assert_eq!(teardown, [] as [String; 0]);
     assert_eq!(recorder.sync_count() - before, 1, "only the close syncs");
-    let commits = run_commits(&fleet.log, Some(since));
+    let commits = all_commits(&fleet.exarchate, Some(since));
     let [take, close] = commits.as_slice() else {
         panic!("the command takes, then the close, with no job and no request: {commits:?}");
     };
@@ -323,7 +323,7 @@ fn a_switch_that_cannot_be_certified_is_not_saved_and_that_is_told() {
         .is_err()
     );
     assert_eq!(state::load(&project), None);
-    let troubles = fleet.log.live().look(|state| state.troubles.clone());
+    let troubles = fleet.exarchate.live().look(|state| state.troubles.clone());
     assert!(
         matches!(&troubles[..], [why] if why.contains("switched-model is not saved")
             && why.contains("the disk is full")),
@@ -364,8 +364,8 @@ fn a_drained_open_command_is_removed_with_its_post() {
     ] {
         let mut session = Agent::for_test("system").unwrap();
         let recorder = session.emitter().clone();
-        let before = recorder.run().written().unwrap();
-        let run = recorder.run();
+        let before = recorder.exarchate().written().unwrap();
+        let run = recorder.exarchate();
         let newborn = run.allocate().unwrap().get() + 1;
         let name = name.map(str::to_owned);
         let open = match memory {
@@ -390,7 +390,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");
         drop(offered);
         assert_eq!(run.allocate().unwrap().get(), newborn + 1);
-        let children = session.fleet.log.roots();
+        let children = session.fleet.exarchate.roots();
         assert!(children.iter().any(|child| child.id().get() == newborn));
         assert!(commits_after(&recorder, Some(before)).iter().all(|commit| {
             commit
@@ -399,7 +399,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
                 .all(|row| !matches!(row, Record::Forensic(Forensic::Error { .. })))
         }));
         // As `Host` ends a run: the hatched root is on a thread of its own.
-        session.fleet.log.exit_run(RootCause::Cancelled);
+        session.fleet.exarchate.end(RootCause::Cancelled);
         assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     }
 }
@@ -432,8 +432,8 @@ fn a_stop_with_no_job_ends_a_new_that_waits_for_an_engine() {
     drop(offered);
     frozen.store(false, Ordering::SeqCst);
     assert_eq!(address.queued(), [] as [String; 0]);
-    assert!(session.fleet.log.named("unopened").is_err());
-    let told = crate::bus::commits(session.emitter());
+    assert!(session.fleet.exarchate.named("unopened").is_err());
+    let told = crate::exarchate::commits(session.emitter());
     let told = told.last().expect("the command's line");
     assert!(
         told.values()

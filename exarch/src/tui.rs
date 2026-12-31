@@ -36,9 +36,9 @@ mod providers;
 mod rail;
 mod render;
 mod resources;
+mod resume;
 mod rewind;
 mod row;
-mod runs;
 mod scrollback;
 mod select;
 mod status;
@@ -53,7 +53,7 @@ pub(super) use app::App;
 pub(crate) use app::CommandCtx;
 #[cfg(test)]
 pub(crate) use commands::listed as commands;
-pub(crate) use export::export_run;
+pub(crate) use export::export_exarchate;
 pub(crate) use terminal::TerminalGuard;
 pub(crate) use tui_loop::{WindowExit, not_kept, run};
 

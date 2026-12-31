@@ -46,6 +46,24 @@ pub(crate) use skill::{FrontmatterFailure, PodKind, SkillFailure, SkillField, Sk
 use ral_core::Error;
 use ral_core::fact::{ActualValue, Count, HostCause, Reason};
 
+/// Prefix of the [`crate::record::Forensic::Error`] a recovered worker panic
+/// records, so that a reader can tell it from a clean completion without matching
+/// free text.
+pub(crate) const WORKER_PANIC_PREFIX: &str = "worker panicked: ";
+
+/// The message of a recovered panic payload, for either string shape.
+pub(crate) fn panic_msg(p: &Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<String>()
+        .cloned()
+        .or_else(|| p.downcast_ref::<&'static str>().map(|s| (*s).into()))
+        .unwrap_or_else(|| "non-string payload".into())
+}
+
+/// How a recovered worker panic is told: [`WORKER_PANIC_PREFIX`] and its message.
+pub(crate) fn panicked(payload: &Box<dyn std::any::Any + Send>) -> String {
+    format!("{WORKER_PANIC_PREFIX}{}", panic_msg(payload))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DecodeRefusal {
     #[error("{}", describe_invalid_agent_name(.0))]

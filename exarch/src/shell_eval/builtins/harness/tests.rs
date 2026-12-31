@@ -2,7 +2,7 @@ use crate::agent::testkit::{
     close_exchange, ral_call, schedules, scripted, set_provider, single_input,
 };
 use crate::agent::{Agent, roster};
-use crate::bus::{FollowUp, PostDetail};
+use crate::exarchate::{FollowUp, PostDetail};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Post, Sender, Status, ViewEvent};
 use ral_core::data::FOValue;
@@ -65,10 +65,10 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
         panic!("expected a child report");
     };
     assert_eq!(&*from, name);
-    let helper = session.fleet.log.named(name).expect("a live helper");
+    let helper = session.fleet.exarchate.named(name).expect("a live helper");
     let rests = || helper.inspect(|view| !view.working()).unwrap();
     eventually(WAIT, || rests().then_some(())).expect("the helper rests");
-    crate::agent::testkit::ended(&session.fleet.log, helper.id())
+    crate::agent::testkit::ended(&session.fleet.exarchate, helper.id())
 }
 
 /// Every example the help gives is a request that works, on the turns it

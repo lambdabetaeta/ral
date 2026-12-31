@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-use crate::app::{App, RunLock, SCRATCH_VAR};
+use crate::app::{App, ExarchateLock, SCRATCH_VAR};
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
     Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, Reaper, undialled,
@@ -712,7 +712,7 @@ impl Guest {
     ///
     /// # Panics
     /// Panics if internal teardown failed to release every factory reference.
-    pub(crate) fn end(self, lock: RunLock) -> Vec<String> {
+    pub(crate) fn end(self, lock: ExarchateLock) -> Vec<String> {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, shutdown, and net join.
         let mut failures = host.end();
@@ -891,10 +891,10 @@ mod tests {
         }
     }
 
-    fn net_config(run_dir: &OwnDir) -> netgate::Config {
+    fn net_config(dir: &OwnDir) -> netgate::Config {
         netgate::Config {
             policy: Arc::new(guest_abi::egress::NetPolicy::for_test(&[])),
-            audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
+            audit: netgate::AuditLog::open(dir.make_dir("network").expect("audit directory"))
                 .expect("audit ledger"),
             dialer: Arc::new(netgate::System),
         }
@@ -920,7 +920,7 @@ mod tests {
         use crate::provider::{Provider, scripted::Script};
         use ral_core::path::EnginePath;
 
-        let run_dir = OwnDir::for_test("guest-end").expect("run directory");
+        let dir = OwnDir::for_test("guest-end").expect("run directory");
         let machine = FakeMachine::default();
         machine.stuck.store(stuck, Ordering::SeqCst);
         let factory = MachineFactory::new(Box::new(machine.clone()));
@@ -941,7 +941,7 @@ mod tests {
             },
         };
         let (host, _) = Host::start(
-            crate::host::LaunchConfig::for_test(&run_dir),
+            crate::host::LaunchConfig::for_test(&dir),
             "system".into(),
             engine,
             Arc::new(Provider::scripted("test-model", Script::new())),
@@ -949,18 +949,18 @@ mod tests {
             None,
         )
         .expect("host launches its root");
-        let net = Gate::new(net_config(&run_dir));
+        let net = Gate::new(net_config(&dir));
         let guest = Guest { factory, host, net };
         let (directory, root) = (guest.host().directory(), guest.root());
         assert!(directory.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
-        let lock = RunLock::try_acquire(&run_dir).expect("the run's lock");
+        let lock = ExarchateLock::try_acquire(&dir).expect("the run's lock");
         assert_eq!(!guest.end(lock).is_empty(), stuck);
         assert_eq!(directory.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));
-        assert_eq!(RunLock::try_existing(&run_dir).is_err(), stuck);
+        assert_eq!(ExarchateLock::try_existing(&dir).is_err(), stuck);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -981,9 +981,9 @@ mod tests {
 
     #[test]
     fn a_machine_that_ends_takes_its_tunnels_with_it() {
-        let run_dir = OwnDir::for_test("guest-tunnels").expect("run directory");
+        let dir = OwnDir::for_test("guest-tunnels").expect("run directory");
         let hypervisor = FakeHypervisor::default();
-        let (_booted, gate) = boot_with(&hypervisor, net_config(&run_dir)).expect("a fake boots");
+        let (_booted, gate) = boot_with(&hypervisor, net_config(&dir)).expect("a fake boots");
         let tunnels = hypervisor.0.lock_ignore_poison().take().expect("booted");
         let (mut guest, host) = local_pair().expect("a tunnel");
         tunnels(host);
@@ -997,8 +997,8 @@ mod tests {
 
     #[test]
     fn a_machine_ends_before_its_tunnels() {
-        let run_dir = OwnDir::for_test("guest-tunnels-last").expect("run directory");
-        let gate = Gate::new(net_config(&run_dir));
+        let dir = OwnDir::for_test("guest-tunnels-last").expect("run directory");
+        let gate = Gate::new(net_config(&dir));
         let (guest, host) = local_pair().expect("a tunnel");
         gate.admit(host);
         let machine = FakeMachine::default();
@@ -1012,8 +1012,8 @@ mod tests {
     /// meanwhile shares nothing with it.
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
-        let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
-        let shared = shared_of(&[SharedFolder::for_test(run_dir.path())]);
+        let dir = OwnDir::for_test("guest-start-failure").expect("run directory");
+        let shared = shared_of(&[SharedFolder::for_test(dir.path())]);
         for given_up in [false, true] {
             let machine = FakeMachine::default();
             let (mut control_peer, control) = local_pair().expect("control connection");
@@ -1031,7 +1031,7 @@ mod tests {
             }
             let started = Guest::start(
                 &stop,
-                (booted, Gate::new(net_config(&run_dir))),
+                (booted, Gate::new(net_config(&dir))),
                 Vec::new(),
                 &shared,
                 |_, _| Err::<(_, ()), _>(std::io::Error::other("no log")),
@@ -1044,14 +1044,14 @@ mod tests {
 
     #[test]
     fn the_console_is_captured_at_the_first_loss_only() {
-        let run_dir = OwnDir::for_test("guest-capture-once").expect("run directory");
+        let dir = OwnDir::for_test("guest-capture-once").expect("run directory");
         let factory = MachineFactory::new(Box::new(FakeMachine::default()));
         let cause = ral_core::carrier::Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
             ral_core::fact::ConnectionClosed::TransportDropped,
         ));
-        factory.lost(&EngineLost::running(&cause, &run_dir));
-        factory.lost(&EngineLost::starting(&cause, &run_dir));
-        let log = std::fs::read_to_string(run_dir.path().join(crate::app::ENGINE_LOG))
+        factory.lost(&EngineLost::running(&cause, &dir));
+        factory.lost(&EngineLost::starting(&cause, &dir));
+        let log = std::fs::read_to_string(dir.path().join(crate::app::ENGINE_LOG))
             .expect("captured loss");
         assert_eq!(log.matches("Assistant engine lost").count(), 1, "{log}");
         assert_eq!(log.matches("(engine-closed)").count(), 2, "{log}");

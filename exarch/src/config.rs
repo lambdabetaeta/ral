@@ -7,7 +7,7 @@
 //! ([`crate::provider::credential`]).
 
 use crate::app::App;
-use crate::bus::IdleLimit;
+use crate::exarchate::IdleLimit;
 use crate::library;
 use crate::mcp::Address;
 use crate::place::Place;

@@ -8,7 +8,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum RecordingFailure {
     #[error(
-        "run ended because record '{}' {} failed: {cause}",
+        "the exarchate ended because record '{}' {} failed: {cause}",
         .record.escape_debug(),
         <&str>::from(*.stage)
     )]
@@ -35,7 +35,7 @@ impl RecordingFailure {
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
             Self::Recording { .. } => vec![
-                "this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed".into(),
+                "this session can record nothing more; its record keeps everything before the failure, so the exarchate can be resumed once the cause is fixed".into(),
             ],
             Self::Ended => Vec::new(),
             Self::Refused(_) => vec!["this is a bug in the live decision; no line was appended".into()],

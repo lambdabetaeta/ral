@@ -5,7 +5,7 @@ use crate::provider::accounts::{AccountRow, CredentialSource};
 use crate::provider::listing::ModelsState;
 use crate::provider::pricing::ModelCaps;
 use crate::tui::picker::{Picker, tests::listing};
-use crate::tui::{board, proposal, providers, rewind, runs};
+use crate::tui::{board, proposal, providers, resume, rewind};
 use ratatui::{Frame, Terminal, backend::TestBackend};
 
 /// Each of `words` stands whole on the screen that `draw` paints.
@@ -83,9 +83,9 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
     let words = ["no account has a model to pick", "/providers takes a key"];
     shows(|f| model.render(f, f.area()), &words);
 
-    let mut living = runs::tests::entry("a", Some("tidy the notes"), 0);
+    let mut living = resume::tests::entry("a", Some("tidy the notes"), 0);
     living.lives = true;
-    let mut resume = runs::RunsOverlay::new(vec![living], "a").expect("one entry");
+    let mut resume = resume::ResumeOverlay::new(vec![living], "a").expect("one entry");
     resume.note = "it gave no answer ".repeat(6) + "in time";
     let words = ["esc keep · enter open · d dissolve", "in time"];
     shows(|f| resume.render(f, f.area()), &words);

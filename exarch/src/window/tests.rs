@@ -1,6 +1,6 @@
 //! Windows on a live run, over the pipes.
 
-use super::messages::{Greeting, RunInfo, SHAPE, ToWindow, send, shape_of};
+use super::messages::{ExarchateInfo, Greeting, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
 use super::socket::{Reading, Socket};
 use super::window_log::tests::{WAIT, config, folded, held};
@@ -8,7 +8,7 @@ use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, SavedModel};
 use crate::agent_directory::{LiveStates, LiveUpdate, SentStates, TextUpdate, Vitals};
-use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
+use crate::app::{EXARCH, ExarchateLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::picture::tests::pictured;
 use crate::provider::roles::Roles;
@@ -103,7 +103,7 @@ fn open_session(window: &mut Window, from: AgentId, name: &str) -> AgentId {
 }
 
 fn scratch(run: &OwnDir) -> Arc<Scratch> {
-    let lock = RunLock::try_acquire(run).unwrap();
+    let lock = ExarchateLock::try_acquire(run).unwrap();
     Arc::new(Scratch::start(EXARCH, run, lock).unwrap())
 }
 
@@ -113,7 +113,7 @@ fn hub(host: &Host) -> Arc<Hub> {
     Hub::new(
         host.directory(),
         provider_source,
-        RunInfo::for_test(resumed),
+        ExarchateInfo::for_test(resumed),
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     )
 }
@@ -159,7 +159,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         let agents = [main, open_session(&mut eager, main, "other")];
 
         let line = format!("{}\n", "x".repeat(2000));
-        let emitters = agents.map(|agent| host.fleet().log.emitter(agent));
+        let emitters = agents.map(|agent| host.fleet().exarchate.emitter(agent));
         let mut written = Vec::new();
         for _ in 0..ROUNDS {
             for (agent, emit) in agents.iter().zip(&emitters) {
@@ -233,7 +233,7 @@ fn a_window_types_stops_recalls_and_quits() {
         });
 
         // The unfinished text, as it grows.
-        let emit = host.fleet().log.emitter(main);
+        let emit = host.fleet().exarchate.emitter(main);
         for (delta, whole) in [("par", "par"), ("tial", "partial")] {
             emit.transient(Transient::Token(delta.into()));
             let _ = until(&mut window, |window, _| {
@@ -399,7 +399,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
         seed: None::<(SeedKind, String)>,
         shells: OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     // The first life's scratch is still in the run's folder.
     let elsewhere = OwnDir::for_test("window-late-again").unwrap();
     let (host, _) = Host::resume(
@@ -427,7 +427,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
 #[test]
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let host = testkit::host(testkit::trunk(false));
-    let (directory, run) = (host.directory(), host.run_dir());
+    let (directory, run) = (host.directory(), host.dir());
     let ([main, shut, kept, later], (reach, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
@@ -444,7 +444,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
     });
     assert_eq!(open, BTreeSet::from([main, kept]));
     // A run that is ending hides nobody.
-    directory.end_run();
+    directory.end();
     let open_at_the_end = directory.standing().unwrap().1;
     assert_eq!(open_at_the_end, BTreeSet::from([main, kept, later]));
 
@@ -522,7 +522,7 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let cut = open_session(&mut window, main, "cut");
-        host.fleet().log.exit_root(cut, Cause::Cancelled);
+        host.fleet().exarchate.exit_root(cut, Cause::Cancelled);
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == cut),
@@ -727,7 +727,7 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
 #[test]
 fn a_last_sync_that_fails_is_told_before_the_end() {
     over_agent(|agent, _, mut window, _| {
-        let run = &agent.fleet.log;
+        let run = &agent.fleet.exarchate;
         run.before_sync(|| Err(std::io::Error::other("the disk is full")));
         let _ = testkit::end_uncertified(agent);
         let events = ended(&mut window);
@@ -747,7 +747,7 @@ fn said_greeting() -> Greeting {
     Greeting {
         shape: SHAPE,
         now: 1,
-        run_info: RunInfo::for_test(BTreeMap::new()),
+        run_info: ExarchateInfo::for_test(BTreeMap::new()),
         session: None,
         written: Cursor::start(),
         certified: 0,
@@ -836,9 +836,9 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
 fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
-    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.exarchate.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
-    let run_info = RunInfo::for_test(BTreeMap::new());
+    let run_info = ExarchateInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
         directory,
         provider_source,
@@ -1026,7 +1026,7 @@ fn a_failed_start_says_why_and_one_given_up_is_ended() {
     let project = OwnDir::for_test("window-given-up").unwrap();
     let own = project.clone();
     drop(super::scripted(|| Ok((host, own)), || {}).unwrap());
-    let ended = || fleet.log.scope().is_cancelled().then_some(());
+    let ended = || fleet.exarchate.scope().is_cancelled().then_some(());
     ral_core::test_helper::eventually(WAIT, ended).expect("it is ended");
 }
 

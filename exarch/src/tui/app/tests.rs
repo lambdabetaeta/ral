@@ -6,9 +6,9 @@ use crate::agent::testkit::{
     TestAgent, settle_next, single_input, take_job, take_task, test_agent,
 };
 use crate::agent_directory::AgentDirectory;
-use crate::bus::PostDetail;
-use crate::bus::UserAction;
-use crate::bus::{FollowUp, Next, OfferedItem};
+use crate::exarchate::PostDetail;
+use crate::exarchate::UserAction;
+use crate::exarchate::{FollowUp, Next, OfferedItem};
 use crate::host::Host;
 use crate::picture::tests::pictured;
 use crate::provider::Usage;
@@ -18,7 +18,7 @@ use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
-use crate::window::messages::RunInfo;
+use crate::window::messages::ExarchateInfo;
 use crate::window::serve::Hub;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub(in crate::tui) fn serve(
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(resumed);
+        let run_info = ExarchateInfo::for_test(resumed);
         let hub = Hub::new(
             directory,
             provider_source,
@@ -112,7 +112,10 @@ pub(in crate::tui) fn app() -> (App, Served, TestAgent) {
 fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let served = serve(AgentDirectory::new(fleet.log.clone()), BTreeMap::new());
+    let served = serve(
+        AgentDirectory::new(fleet.exarchate.clone()),
+        BTreeMap::new(),
+    );
     let mut app = open(&served);
     until(&mut app, |app| app.window.lives(root.id()));
     app.tabs.set_focus(root.id());
@@ -133,7 +136,7 @@ fn a_window_attached_later_counts_who_had_ended() {
 /// An app on the run of one directly driven `agent`.
 pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
     let served = serve(
-        AgentDirectory::new(agent.fleet.log.clone()),
+        AgentDirectory::new(agent.fleet.exarchate.clone()),
         BTreeMap::new(),
     );
     (open(&served), served)
@@ -172,7 +175,7 @@ fn job_of(agent: &TestAgent) -> Option<crate::record::JobId> {
 }
 
 /// `agent` busy with a recorded job, whose lease the caller keeps alive.
-fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
+fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::exarchate::Lease {
     agent.say("busy").unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).unwrap();
     let id = agent.id();
@@ -252,7 +255,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     let host = host(root);
     let (mut app, _served) = app_for_host(&host);
     host.fleet()
-        .log
+        .exarchate
         .address(id)
         .unwrap()
         .act(UserAction::Command(AgentCommand::New {
@@ -337,7 +340,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     };
     let payment = ral_core::test_helper::eventually(Duration::from_secs(5), rested);
     handle
-        .run()
+        .exarchate()
         .certify(payment.expect("the helper replies and rests"))
         .unwrap();
     until(&mut app, |app| app.tabs.in_bar(id));
@@ -361,7 +364,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
 
 #[test]
 fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
-    use crate::bus::AgentAddress;
+    use crate::exarchate::AgentAddress;
     use ral_core::process::CancelCause;
 
     for helper_focused in [false, true] {
@@ -665,7 +668,10 @@ fn only_the_whole_chord_reaches_the_external_editor() {
 fn answered(app: &mut App, root: &mut Agent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
     crate::agent::testkit::close_exchange(root, "say it", "recorded\n");
     until(app, |app| app.latest_reply() == "recorded");
-    let line = crate::bus::commits(root.emitter()).last().unwrap().number();
+    let line = crate::exarchate::commits(root.emitter())
+        .last()
+        .unwrap()
+        .number();
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {

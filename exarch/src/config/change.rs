@@ -3,8 +3,8 @@
 
 use super::{Config, Run, Settings, Stated};
 use crate::app::{App, CONFIG_FILE};
-use crate::bus::IdleLimit;
 use crate::card::{Diff, Tag};
+use crate::exarchate::IdleLimit;
 use crate::policy::without_session;
 use crate::provider::ServiceName;
 use crate::provider::identity::key_var;

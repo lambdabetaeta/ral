@@ -2,7 +2,8 @@
 //! kind, held against what is written today.
 
 use super::{
-    Greeting, NumberedAction, Past, Rejoin, RunInfo, SHAPE, Session, ToRun, ToWindow, send,
+    ExarchateInfo, FromWindow, Greeting, NumberedAction, Past, Rejoin, SHAPE, Session, ToWindow,
+    send,
 };
 use crate::agent_directory::{LiveUpdate, TextUpdate, UserAction, Vitals};
 use crate::card::{Card, Mark};
@@ -55,7 +56,7 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
+    to_run_kind: FromWindow { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: Question { Models, Upstreams, Limits, Board }
     asking: UserAction { Post, Command, Recall, Stop, Answer }
     command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder, Model }
@@ -119,7 +120,7 @@ fn token() -> Token {
     "c".repeat(Token::LEN).parse().unwrap()
 }
 
-fn to_run() -> Vec<ToRun> {
+fn to_run() -> Vec<FromWindow> {
     let named = PickByName {
         account: "openrouter".into(),
         model: "m".into(),
@@ -176,18 +177,18 @@ fn to_run() -> Vec<ToRun> {
             troubles: 1,
         }),
     ];
-    let hello = |past| ToRun::Hello {
+    let hello = |past| FromWindow::Hello {
         shape: SHAPE,
         window: token(),
         past: Some(past),
     };
     let mut to_run: Vec<_> = past.into_iter().map(hello).collect();
     to_run.extend([
-        ToRun::Sync(4),
-        ToRun::Accounts {
+        FromWindow::Sync(4),
+        FromWindow::Accounts {
             gone: Some("openai".into()),
         },
-        ToRun::Quit {},
+        FromWindow::Quit {},
     ]);
     let board = |of, page| Question::Board { of, page };
     let questions = [
@@ -206,12 +207,12 @@ fn to_run() -> Vec<ToRun> {
         board(Posts::Thread(PostingId(1)), Page::Before(None)),
     ];
     all_sampled(&questions, |asked| ("question", question(asked)));
-    to_run.extend(questions.map(|question| ToRun::Ask {
+    to_run.extend(questions.map(|question| FromWindow::Ask {
         number: 1,
         question,
     }));
     to_run.extend(actions.into_iter().map(|action| {
-        ToRun::NumberedAction(NumberedAction {
+        FromWindow::NumberedAction(NumberedAction {
             number: 1,
             agent: AgentId::new(0),
             action,
@@ -289,7 +290,7 @@ fn to_window() -> Vec<ToWindow> {
         ToWindow::Greeting(Greeting {
             shape: SHAPE,
             now: 2,
-            run_info: RunInfo {
+            run_info: ExarchateInfo {
                 folder: "/w".into(),
                 run: "/r".into(),
                 card: Card(vec![Mark::heading("card")]),

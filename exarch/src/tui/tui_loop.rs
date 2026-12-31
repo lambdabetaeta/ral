@@ -24,7 +24,7 @@ use super::{
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
-    runs,
+    resume,
     terminal::{TerminalGuard, next_event},
 };
 
@@ -75,7 +75,7 @@ pub(crate) fn run(
         }
     }
     let (mut app, inbox) = open(window, first, vi);
-    if let Some(why) = &app.window.run_info().alone {
+    if let Some(why) = &app.window.info().alone {
         let alone = format!("no other window can come to this exarchate: {why}");
         app.push_error(first, &alone);
     }
@@ -409,10 +409,10 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
                 Some(Handoff::Take(name)) => {
                     match ctx.launcher.expect("it listed that one").take(&name) {
                         Ok(next) => return Err(Exit::For(next)),
-                        Err(why) => runs::say(&mut tui.app, &why),
+                        Err(why) => resume::say(&mut tui.app, &why),
                     }
                 }
-                Some(Handoff::Dissolve(name)) => runs::dissolve(&mut tui.app, name),
+                Some(Handoff::Dissolve(name)) => resume::dissolve(&mut tui.app, name),
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

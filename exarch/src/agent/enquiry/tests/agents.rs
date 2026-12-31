@@ -14,7 +14,7 @@ use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 
 pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
-    let emitter = fleet.log.emitter(actor.id());
+    let emitter = fleet.exarchate.emitter(actor.id());
     let commits = commits(&emitter);
     let birth = &commits[0];
     let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()
@@ -22,7 +22,7 @@ pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::B
         panic!("fixture has a head");
     };
     crate::agent::Body {
-        log: AgentLog::born(emitter, fleet.launch.run_dir(), started, birth, None),
+        log: AgentLog::born(emitter, fleet.launch.dir(), started, birth, None),
         client: replying(&[]),
         failures: Vec::new(),
         gauges: Gauges::default(),
@@ -86,7 +86,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
     const TASK: &str = "inspect this exactly:\nα <opening>\n[EXARCH AGENT]";
     with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         set_enquiries_provider(enquiries, replying(&["'hi from child'"]));
-        let bar = fleet.log.bar(agent.address().id());
+        let bar = fleet.exarchate.bar(agent.address().id());
         let (_, syncs) = cursor(enquiries);
         let answer = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, TASK, "helper"))
@@ -98,8 +98,8 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
 
         let reply = Status::Replied(text("hi from child"));
         assert_eq!(next_report(agent, &fleet), reply);
-        let helper = fleet.log.named("helper").unwrap();
-        let records = agent_records(&fleet.log.emitter(helper.id()));
+        let helper = fleet.exarchate.named("helper").unwrap();
+        let records = agent_records(&fleet.exarchate.emitter(helper.id()));
         let mut controls = records.iter().filter_map(|record| match record {
             Record::Control(control) => Some(control),
             _ => None,
@@ -126,7 +126,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
 
 #[test]
 fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
-    use crate::bus::OfferedItem;
+    use crate::exarchate::OfferedItem;
     use crate::record::Unavailable;
     use std::sync::mpsc;
 
@@ -141,12 +141,12 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                 let (actor, fleet) = (&actor, &fleet);
                 let overtaker = scope.spawn(move || {
                     at_sync.recv_timeout(WAIT).unwrap();
-                    let helper = fleet.log.named("overtaken").expect("a bound helper");
-                    let child = fleet.log.emitter(helper.id());
+                    let helper = fleet.exarchate.named("overtaken").expect("a bound helper");
+                    let child = fleet.exarchate.emitter(helper.id());
                     assert!(!child.is_synced());
                     assert!(matches!(child.admit(), Err(Unavailable::Ended)));
                     if cut {
-                        fleet.log.exit_root(actor.id(), Cause::Cancelled);
+                        fleet.exarchate.exit_root(actor.id(), Cause::Cancelled);
                         sealed.send(()).unwrap();
                     } else {
                         assert!(
@@ -182,7 +182,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
             });
             let id = helper.id();
             assert!(helper.home().is_cancelled());
-            assert_eq!(fleet.log.closed_at(id).is_some(), !cut);
+            assert_eq!(fleet.exarchate.closed_at(id).is_some(), !cut);
             assert!(
                 !fleet.unjoined(Some(actor.id())).is_empty(),
                 "the parked thread was adopted"
@@ -196,11 +196,11 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                 assert_eq!(offered.join().unwrap(), Some(id));
             }
             assert!(offered.front().is_none(), "no duplicate Join or report");
-            let (writes, vitals) = seen(&fleet.log, id).expect("its death is told");
+            let (writes, vitals) = seen(&fleet.exarchate, id).expect("its death is told");
             assert!(vitals.gone.is_some());
             assert_eq!(writes, 1, "one death, and no birth before it");
             assert!(
-                !agent_records(&fleet.log.emitter(id))
+                !agent_records(&fleet.exarchate.emitter(id))
                     .iter()
                     .any(|row| matches!(row, Record::Control(Control::Taken { .. })))
             );
@@ -240,7 +240,7 @@ fn await_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
         helper.mailbox.deliver_report(reply).unwrap();
         helper.mailbox.close(Cause::Ended, None).unwrap();
         drop(helper);
-        assert!(enquiries.fleet.log.named("helper").is_err());
+        assert!(enquiries.fleet.exarchate.named("helper").is_err());
         assert_answers(enquiries);
     });
 }
@@ -355,7 +355,7 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
                     enquiries.ask(start(parent, spec))
                 })
                 .unwrap();
-                let child = fleet.log.named(name).unwrap();
+                let child = fleet.exarchate.named(name).unwrap();
                 let model = child.inspect(|view| view.selected().model.clone());
                 assert_eq!(model.unwrap(), expected);
                 assert_eq!(next_report(root, &fleet), Status::Replied(text(name)));
@@ -397,7 +397,7 @@ fn fuel_bounds_depth_not_fanout() {
         for (started, name) in [(1, "t1"), (2, "t2")] {
             let answer = start_named(enquiries, name).unwrap();
             assert_eq!(summary_counts(&answer).0, started);
-            assert_eq!(fleet.log.named(name).unwrap().who().fuel, 0);
+            assert_eq!(fleet.exarchate.named(name).unwrap().who().fuel, 0);
         }
         assert_eq!(enquiries.owner.address().who().fuel, 1);
         for (name, says) in [
@@ -488,7 +488,7 @@ fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
     with_enquiries(|enquiries, root| {
         let mut child = helper_of(enquiries.fleet, root, "helper");
         let (_, exchange) = take_job(&mut child.mailbox).unwrap();
-        let dir = enquiries.fleet.launch.run_dir().clone();
+        let dir = enquiries.fleet.launch.dir().clone();
         let before = (
             cursor(enquiries).1,
             dir.read(crate::record::RECORD).unwrap(),
@@ -540,7 +540,7 @@ fn dismiss_ends_an_own_helper_only() {
         let failures = join_one(&fleet, handle.id());
         assert_eq!(failures, ["helper's teardown failure"]);
         assert!(!handle.is_live() && !grandchild.is_live());
-        assert!(enquiries.fleet.log.named("helper").is_err());
+        assert!(enquiries.fleet.exarchate.named("helper").is_err());
         let audit = enquiries.audit();
 
         let (_, syncs) = cursor(enquiries);
@@ -593,16 +593,16 @@ fn a_dismissed_helper_lets_go_of_its_name() {
         set_enquiries_provider(enquiries, replying(&["'one'", "'two'"]));
         start_named(enquiries, "helper").unwrap();
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("one")));
-        let old = fleet.log.named("helper").unwrap();
+        let old = fleet.exarchate.named("helper").unwrap();
         wait_at_rest(&old);
         enquiries.ask(dismiss("helper")).unwrap();
         assert!(!old.is_live());
         assert!(
-            fleet.log.named("helper").is_err(),
+            fleet.exarchate.named("helper").is_err(),
             "dismiss returns only after the name is released"
         );
         start_named(enquiries, "helper").unwrap();
-        let newest = fleet.log.named("helper").unwrap();
+        let newest = fleet.exarchate.named("helper").unwrap();
         assert_ne!(old.id(), newest.id());
         assert_eq!(join_one(&fleet, old.id()), [] as [String; 0]);
         let Next::Command { mut offered, .. } = agent.next() else {
@@ -628,7 +628,7 @@ fn a_worker_of_the_shell_before_a_clear_starts_nothing() {
         with_parent(enquiries, |enquiries, parent| {
             let spec = spec("go", "late");
             let asked = AgentsRequest::Start(Start { spec, parent });
-            let before = fleet.log.written().unwrap();
+            let before = fleet.exarchate.written().unwrap();
             let by = crate::agent::enquiry::Asker {
                 fleet: &fleet,
                 actor: &worker,
@@ -637,7 +637,7 @@ fn a_worker_of_the_shell_before_a_clear_starts_nothing() {
             };
             let (answer, act) = super::super::agents::answer(by, asked);
             assert!(answer.is_err() && act.is_none());
-            assert_eq!(fleet.log.written().unwrap(), before);
+            assert_eq!(fleet.exarchate.written().unwrap(), before);
         });
         assert!(fleet.unjoined(Some(worker.id())).is_empty());
     });

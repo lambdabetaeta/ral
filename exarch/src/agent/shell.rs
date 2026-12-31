@@ -39,7 +39,7 @@ impl Agent {
         if let Err(why) = self.take_grant() {
             return finish_evaluated(why, true, turn);
         }
-        let engine = match self.state.live(self.run_dir()) {
+        let engine = match self.state.live(self.dir()) {
             Ok(engine) => engine,
             Err(ended) => return finish_evaluated(ended, true, turn),
         };

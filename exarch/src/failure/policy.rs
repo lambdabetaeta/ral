@@ -13,7 +13,7 @@ pub(crate) enum PolicyFailure {
     /// Why there is no folder of the runs' sockets, or of the credentials, to exclude.
     #[error(
         "could not keep from the agents the folders of your keys, of your config files and \
-         of the sockets that runs listen on: {0}"
+         of the sockets that exarchates listen on: {0}"
     )]
     HiddenUnmade(String),
     /// What exarch hides from its agents, reached through a link that they may move.

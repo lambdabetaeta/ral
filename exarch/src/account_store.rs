@@ -9,8 +9,8 @@
 //! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
-use crate::bus::IdleLimit;
 use crate::config::{Endpoint, Settings, Stated};
+use crate::exarchate::IdleLimit;
 use crate::mcp::Address;
 use crate::place::Place;
 use crate::provider::accounts::{checked_key, declare_endpoint, find};

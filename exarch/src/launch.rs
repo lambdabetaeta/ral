@@ -6,9 +6,10 @@ mod watch;
 use crate::SessionInfo;
 use crate::account_store::AccountStore;
 use crate::agent_directory::AgentDirectory;
-use crate::bus::IdleLimit;
 use crate::cli::{self, Frontend};
 use crate::config::Stated;
+use crate::exarchate::IdleLimit;
+use crate::exarchates::Resume;
 use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
 use crate::launcher::{resume_flag, resume_options, resumes_on_reset};
@@ -20,11 +21,10 @@ use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
 use crate::provider::{self, Provider, ProviderSource, ProviderStores, Tuning};
 use crate::record::{AgentId, PostId, ShellLocation, recover};
-use crate::runs::Resume;
 use crate::window::{self, attach::Machine, serve::Finally};
 use crate::{
-    agent, app, boot, card, config, headless, net_policy, place, policy, prompt, redirect,
-    run_name, runs, signals, tui,
+    agent, app, boot, card, config, exarchates, headless, name_of, net_policy, place, policy,
+    prompt, redirect, signals, tui,
 };
 #[cfg(feature = "vm")]
 use crate::{folders, vm};
@@ -130,28 +130,32 @@ pub(crate) fn dispatch(
                 }
                 Ok(())
             }
-            cli::Command::Export { run, agent, out } => {
-                export(&run, agent.as_deref(), out.as_deref())
-            }
+            cli::Command::Export {
+                exarchate,
+                agent,
+                out,
+            } => export(&exarchate, agent.as_deref(), out.as_deref()),
             cli::Command::Place { restrict, task } => place::serve(&restrict, task),
-            cli::Command::Attach { run, at, vi } => watch::attach(at, run.as_deref(), vi),
+            cli::Command::Attach { exarchate, at, vi } => {
+                watch::attach(at, exarchate.as_deref(), vi)
+            }
             cli::Command::List { at } => window::attach::list(at),
             cli::Command::Dissolve { name } => {
                 let run = Machine::Here(app::EXARCH).chosen(Some(&name))?;
                 window::dissolve(app::EXARCH, &run)
                     .map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
             }
-            cli::Command::Window { run } => window::attach::window(run.as_deref()),
+            cli::Command::Window { exarchate } => window::attach::window(exarchate.as_deref()),
         };
     }
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file.take())?;
         let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-        let deadline = app::RunLock::deadline();
+        let deadline = app::ExarchateLock::deadline();
         let run = resumed_run(&c.launch, &here, deadline)?;
-        let folder = (!product.shells.is_app()).then(|| runs::works_in(run.as_ref(), &here));
+        let folder = (!product.shells.is_app()).then(|| exarchates::works_in(run.as_ref(), &here));
         if let Some(run) = &run {
-            runs::released(run, deadline)?;
+            exarchates::released(run, deadline)?;
         }
         let store = product
             .accounts(folder.as_ref(), Some(&c.launch))?
@@ -180,7 +184,7 @@ fn resumed_run(
         return Ok(None);
     };
     let (here, location) = (here.as_path(), launch.location());
-    let (_, run) = runs::chosen(here, target.as_deref(), false, &location, deadline)?;
+    let (_, run) = exarchates::chosen(here, target.as_deref(), false, &location, deadline)?;
     Ok(Some(run))
 }
 
@@ -279,12 +283,12 @@ fn launch(
             if location == ShellLocation::Chat {
                 options.shells = recover::OldShellStatus::None;
             }
-            runs::select(
+            exarchates::select(
                 cwd.as_path(),
                 target.as_deref(),
                 options,
                 &location,
-                app::RunLock::deadline(),
+                app::ExarchateLock::deadline(),
             )
         })
         .transpose()?;
@@ -552,7 +556,7 @@ fn run_local(
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, cwd.as_path(), mode)?;
+    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, cwd.as_path(), mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, &process.granted, own)
@@ -634,7 +638,7 @@ fn run_given(
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, &project, resume.is_some(), mode)?;
-    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, &project, mode)?;
+    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, &project, mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
@@ -676,7 +680,7 @@ fn scratch_of(
     app: app::App,
     bound: Option<app::CheckedScratch>,
     run: &OwnDir,
-    lock: app::RunLock,
+    lock: app::ExarchateLock,
 ) -> Result<Arc<app::Scratch>, String> {
     let scratch = match bound {
         Some(bound) => bound.open(lock),
@@ -701,10 +705,10 @@ type ResumeInput = (
 
 /// Bound in this order, so that they fall in the other: stderr is the person's again, and the run is
 /// let go, before its folder is cleared and what the log had is told.
-type RunParts = (
-    Option<runs::NewRunDir>,
+type DirParts = (
+    Option<exarchates::NewDir>,
     OwnDir,
-    app::RunLock,
+    app::ExarchateLock,
     Option<ResumeInput>,
     Option<Log>,
 );
@@ -714,20 +718,20 @@ type Log = (redirect::Stderr, usize);
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`. A served one's stderr
 /// goes to its log, and a detached one that no window could come to is refused here.
-fn run_of(
+fn dir_of(
     app: app::App,
     resume: Option<Resume>,
     cwd: &Path,
     mode: Frontend,
-) -> Result<RunParts, String> {
+) -> Result<DirParts, String> {
     // In this order, so that a refusal drops the lock before the folder is cleared.
     let (unbegun, run, lock, from) = if let Some(resume) = resume {
         let from = (resume.tree, resume.admitted, resume.options);
         (None, resume.run, resume.lock, Some(from))
     } else {
-        runs::sweep_unbegun(app, cwd);
-        let (run, lock) = app.new_run(cwd)?;
-        (runs::NewRunDir::of(app, cwd, &run), run, lock, None)
+        exarchates::sweep_unbegun(app, cwd);
+        let (run, lock) = app.new_dir(cwd)?;
+        (exarchates::NewDir::of(app, cwd, &run), run, lock, None)
     };
     let mut log = None;
     if let Frontend::Served { detached, .. } = mode {
@@ -736,7 +740,7 @@ fn run_of(
             .map_err(|why| format!("could not redirect the output for {run}: {why}"))?;
         log = Some((stderr, had));
         if detached {
-            window::socket::Socket::bind(app, &run_name(&run)).map_err(|why| {
+            window::socket::Socket::bind(app, &name_of(&run)).map_err(|why| {
                 format!("no window could ever come to a detached exarchate: {why}")
             })?;
         }
@@ -846,7 +850,7 @@ impl PendingLaunch<'_> {
                 window::start::console(run)
                     .map_err(|e| format!("could not redirect the output for {run}: {e}"))?;
                 let starter = self.process.starter.take();
-                let socket = window::socket::Socket::bind(self.process.product.app, &run_name(run));
+                let socket = window::socket::Socket::bind(self.process.product.app, &name_of(run));
                 ReadyFrontend::Served {
                     log: self.log.take().expect("a served one's log is redirected"),
                     socket: socket.map_err(|why| why.to_string()),
@@ -923,7 +927,7 @@ impl PendingLaunch<'_> {
                 for why in &told {
                     at.directory().live().trouble(why.clone());
                 }
-                let run_info = window::messages::RunInfo {
+                let run_info = window::messages::ExarchateInfo {
                     folder: shown(info.folder),
                     run: shown(run.path()),
                     card: card::session::session_card(&info),
@@ -953,7 +957,7 @@ impl PendingLaunch<'_> {
                                 Some(begun)
                             };
                             if lone {
-                                hub.end_run();
+                                hub.end();
                             } else if let Some(line) = since {
                                 hub.end_unless_said_since(line);
                             }
@@ -961,7 +965,7 @@ impl PendingLaunch<'_> {
                         drop(handle.hub.serve(input, output, true));
                     });
                     if starter.is_err() {
-                        hub.end_run();
+                        hub.end();
                     }
                     let uncertified = hub.await_roots(idle);
                     let failures = hub.ended(uncertified, end(living));
@@ -1009,7 +1013,7 @@ impl PendingLaunch<'_> {
         let (mcp_servers, mcp_token) = self.reach.clone();
         agent::LaunchConfig {
             stop: stop.clone(),
-            run_dir: self.run.clone(),
+            dir: self.run.clone(),
             returns: headless,
             folder_host: None,
             propose: self.configs.clone().map(|configs| -> agent::Propose {
@@ -1140,7 +1144,7 @@ fn run_at(
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
     let app = process.product.app;
-    let (_unbegun, run, _lock, mut resumed, log) = run_of(app, resume, cwd.as_path(), mode)?;
+    let (_unbegun, run, _lock, mut resumed, log) = dir_of(app, resume, cwd.as_path(), mode)?;
     let stop = &process.stop;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
@@ -1234,7 +1238,7 @@ fn run_vm(
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal).map_err(signals::unheard)?;
-    let (_unbegun, run, lock, resumed, log) = run_of(product.app, resume, &folder, mode)?;
+    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, &folder, mode)?;
     let host_folders: Vec<_> = folders.iter().map(|had| had.folder.root()).collect();
     let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
@@ -1325,13 +1329,13 @@ fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(
 }
 
 fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), String> {
-    let managed = app::ManagedRun::named(target).map_err(|why| {
+    let managed = app::ExarchateDir::named(target).map_err(|why| {
         format!(
             "could not open {} for export: {why}",
             ral_core::path::shown(target)
         )
     })?;
-    tui::export_run(&managed, agent, out)
+    tui::export_exarchate(&managed, agent, out)
 }
 
 #[cfg(test)]
@@ -1340,8 +1344,8 @@ mod tests {
     use super::{LaunchAccounts, PendingLaunch, Process, Reach, reach};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
-    use crate::bus::IdleLimit;
     use crate::cli::Frontend;
+    use crate::exarchate::IdleLimit;
     use crate::host::Host;
     use crate::mcp::Address;
     use crate::provider::ProviderStores;
@@ -1552,8 +1556,8 @@ mod tests {
                 let fits = |_| Ok(());
                 crate::config::change::ask(product.app, &folder, false, fits, &mut yes, &mut out)
                     .unwrap();
-                let (run, _lock) = product.app.new_run(folder.as_path()).unwrap();
-                let project = product.app.project_of_run(&crate::run_name(&run));
+                let (run, _lock) = product.app.new_dir(folder.as_path()).unwrap();
+                let project = product.app.project_of(&crate::name_of(&run));
                 let store = product.account_store_of(project, crate::config::Run::Starting);
                 let providers = store.settings().unwrap().providers;
                 assert_eq!(providers.keys().collect::<Vec<_>>(), ["work"]);

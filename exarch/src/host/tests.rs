@@ -7,9 +7,9 @@ use super::*;
 use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::AgentAddress;
-use crate::bus::SentStates;
-use crate::bus::{Declined, UserAction};
+use crate::exarchate::AgentAddress;
+use crate::exarchate::SentStates;
+use crate::exarchate::{Declined, UserAction};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{ProviderSource, Usage};
 use crate::record::{
@@ -63,7 +63,7 @@ fn the_skills_stages_run<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
     address.set(root.address().clone()).ok().unwrap();
     let host = testkit::host(root);
     root_of(&host).say("review").unwrap();
-    let rows = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+    let rows = testkit::until_lines(&host.fleet().exarchate, begun(&host), |commits, _| {
         let mut rows = commits.iter().flat_map(Commit::values);
         rows.any(|row| testkit::answers(row, "done"))
     });
@@ -104,7 +104,7 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
     assert!(!first.is_live() && !second.is_live());
     assert!(engine.upgrade().is_none());
     assert!(
-        !fleet.log.all_names_free(),
+        !fleet.exarchate.all_names_free(),
         "a cut does not release committed names"
     );
     assert_eq!(Arc::strong_count(&fleet), 1);
@@ -113,15 +113,15 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
 
 /// The agents of `host` that have been born.
 fn born(host: &Host) -> Vec<AgentId> {
-    let born =
-        (host.fleet().log.live()).look(|state| state.agents.changed(&mut SentStates::default()));
+    let born = (host.fleet().exarchate.live())
+        .look(|state| state.agents.changed(&mut SentStates::default()));
     born.into_iter().map(|update| update.agent).collect()
 }
 
 /// The agent born to `host` besides `known`.
 fn await_born(host: &Host, known: &[AgentId]) -> AgentId {
     let deadline = Instant::now() + WAIT;
-    let born = host.fleet().log.live().wait(Some(deadline), |state| {
+    let born = host.fleet().exarchate.live().wait(Some(deadline), |state| {
         let mut all = state.agents.changed(&mut SentStates::default()).into_iter();
         all.find_map(|update| (!known.contains(&update.agent)).then_some(update.agent))
     });
@@ -139,7 +139,7 @@ fn rebind(
 }
 
 fn root_of(host: &Host) -> AgentAddress {
-    host.fleet().log.address(host.children()[0]).unwrap()
+    host.fleet().exarchate.address(host.children()[0]).unwrap()
 }
 
 /// [`trunk`], its folder changed by [`testkit::plain_folder_host`].
@@ -154,13 +154,13 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
     let main = host.children()[0];
     let known = born(host);
     host.fleet()
-        .log
+        .exarchate
         .address(main)
         .unwrap()
         .act(UserAction::Command(AgentCommand::New { name: None }))
         .unwrap();
     let child = await_born(host, &known);
-    let child = host.fleet().log.address(child).unwrap();
+    let child = host.fleet().exarchate.address(child).unwrap();
     assert_eq!(child.name(), expected_name);
     child
 }
@@ -169,7 +169,7 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
 fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     let host = testkit::host(trunk(false));
     let fleet = host.fleet().clone();
-    let main = fleet.log.address(host.children()[0]).unwrap();
+    let main = fleet.exarchate.address(host.children()[0]).unwrap();
     assert_eq!(main.name(), "exarch");
     let first = open_unnamed(&host, "agent-1");
     assert_eq!(host.children(), [main.id(), first.id()]);
@@ -178,12 +178,12 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     assert_eq!(host.children(), children);
 
     host.fleet()
-        .log
+        .exarchate
         .address(first.id())
         .unwrap()
         .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
-    let _ = testkit::until_died(&fleet.log, first.id());
+    let _ = testkit::until_died(&fleet.exarchate, first.id());
     assert!(!first.is_live());
     assert_eq!(host.children(), children, "ended children remain adopted");
 
@@ -195,7 +195,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         assert!(root.say("too late").is_err());
     }
     assert!(
-        !fleet.log.all_names_free(),
+        !fleet.exarchate.all_names_free(),
         "the cut roots are still open on disk"
     );
     assert_eq!(Arc::strong_count(&fleet), 1);
@@ -244,7 +244,7 @@ fn end_preserves_join_failures() {
 
 /// Where the log stood when `host`'s run began.
 fn begun(host: &Host) -> Cursor {
-    host.fleet().log.live().begun()
+    host.fleet().exarchate.live().begun()
 }
 
 /// What the first root recorded past `since`, once a job of its has settled.
@@ -255,7 +255,7 @@ fn until_settled(host: &Host, since: Cursor) -> Vec<Record> {
         let mine = commits.iter().filter(|commit| commit.agent() == root);
         testkit::rows(mine.cloned().collect())
     };
-    let log = &host.fleet().log;
+    let log = &host.fleet().exarchate;
     mine(&testkit::until_lines(log, since, |commits, _| {
         mine(commits).iter().any(settled)
     }))
@@ -294,9 +294,14 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     let host = testkit::host(root);
     let id = host.children()[0];
     let directory = host.directory();
-    host.fleet().log.address(id).unwrap().say("go").unwrap();
+    host.fleet()
+        .exarchate
+        .address(id)
+        .unwrap()
+        .say("go")
+        .unwrap();
     let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
-    let commits = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+    let commits = testkit::until_lines(&host.fleet().exarchate, begun(&host), |commits, _| {
         testkit::rows(commits.to_vec()).iter().any(settled)
     });
     let mut expected = Usage::default();
@@ -383,7 +388,7 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
     let host = testkit::host(root);
     let root = host
         .fleet()
-        .log
+        .exarchate
         .address(host.children()[0])
         .expect("a live root");
     let id = root.id();
@@ -391,7 +396,7 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         let clears = |record: &_| matches!(record, Record::Transcript(Transcript::Cleared));
         commit.agent() == id && commit.values().into_iter().any(clears)
     };
-    let commits = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+    let commits = testkit::until_lines(&host.fleet().exarchate, begun(&host), |commits, _| {
         commits.iter().any(|commit| cleared(&commit))
     });
     let commit = commits.iter().find(cleared).expect("just seen");
@@ -452,13 +457,13 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     )
     .unwrap();
 
-    let run_dir = scratch.test_sibling("run").unwrap();
+    let dir = scratch.test_sibling("run").unwrap();
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
     let (folder_host, told) = testkit::test_folder_host(grants_b.clone(), cwd_b, &updated_system);
     let cfg = LaunchConfig {
         folder_host,
         tools: crate::provider::Toolset::offered(false),
-        ..LaunchConfig::for_test(&run_dir)
+        ..LaunchConfig::for_test(&dir)
     };
     let _keep_test_dirs = Arc::clone(&scratch);
     let engine = LaunchEngine::home(
@@ -493,10 +498,10 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     )
     .unwrap();
     let root = host.children()[0];
-    let log_file = host.run_dir().path().join(crate::record::RECORD);
+    let log_file = host.dir().path().join(crate::record::RECORD);
 
     host.fleet()
-        .log
+        .exarchate
         .address(root)
         .unwrap()
         .say("turn one")
@@ -506,7 +511,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 
     let outcome = rebind(&root_of(&host), &told, Survivors::Spare);
     assert_eq!(outcome, RebindOutcome::Rebound);
-    let since = testkit::here(&host.fleet().log);
+    let since = testkit::here(&host.fleet().exarchate);
     let recipe = host.fleet().launch.recipe();
     assert!(recipe.template.starts_with("rebound-system"));
     assert_eq!(
@@ -515,7 +520,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     );
 
     host.fleet()
-        .log
+        .exarchate
         .address(root)
         .unwrap()
         .say("turn two")
@@ -647,7 +652,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     );
 
     host.fleet()
-        .log
+        .exarchate
         .address(helper.id())
         .unwrap()
         .act(UserAction::Command(AgentCommand::Close))
@@ -692,7 +697,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let host = testkit::host(root);
     let root = root_of(&host);
     // The asking is committed and certified before the log starts refusing.
-    let bar = host.fleet().log.bar(root.id());
+    let bar = host.fleet().exarchate.bar(root.id());
     testkit::withdraw(&root, Survivors::Stop).unwrap();
     recorder.fail_after(0);
     drop(bar);
@@ -747,7 +752,7 @@ fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown(
         assert!(Instant::now() < deadline, "the root did not end");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let records = crate::bus::commits(&recorder);
+    let records = crate::exarchate::commits(&recorder);
     let prompts = records.iter().flat_map(crate::record::Commit::values);
     assert!(
         prompts

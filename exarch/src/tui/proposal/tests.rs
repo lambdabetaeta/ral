@@ -16,7 +16,7 @@ pub(in crate::tui) fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>
     let root = test_agent(&fleet, "main", None).unwrap();
     let (answer, answers) = mpsc::channel();
     let directory =
-        AgentDirectory::new(fleet.log.clone()).answering(Arc::new(move |_, _, _, yes| {
+        AgentDirectory::new(fleet.exarchate.clone()).answering(Arc::new(move |_, _, _, yes| {
             answer.send(yes).map_err(|why| why.to_string())?;
             Ok(None)
         }));

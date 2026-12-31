@@ -60,7 +60,7 @@ pub struct ToolResult {
 
 /// Evaluate `cmd` against `transport`, capturing stdout and
 /// stderr.  Everything crosses the engine protocol: a `Source` `Run` out, a
-/// stream of surface events drained to the bus, one terminal `Report` back.
+/// stream of surface events drained to the exarchate, one terminal `Report` back.
 ///
 /// `source` names the call's text wherever a position is shown — a
 /// diagnostic, a trail site, a worker spawned from it. `host` handles live

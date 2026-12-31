@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::testkit::{here, records_after};
-use crate::bus::{RunUpdate, commits};
+use crate::exarchate::{LineUpdate, commits};
 use crate::provider::EMPTY_ASSISTANT_STUB;
 use crate::record::{AgentState, Author, Cursor, Recorded};
 use genai::chat::ChatRole;
@@ -16,8 +16,8 @@ struct Drive {
 fn drive(session: &mut Agent, since: &mut Cursor, prompt: &str, script: Script) -> Drive {
     run_script(session, script);
     let outcome = deliberate(session, prompt);
-    let facts = records_after(&session.fleet.log, *since);
-    *since = here(&session.fleet.log);
+    let facts = records_after(&session.fleet.exarchate, *since);
+    *since = here(&session.fleet.exarchate);
     assert!(session.is_ready());
     assert_admissible(session);
     Drive { outcome, facts }
@@ -46,7 +46,7 @@ fn a_broken_answer_runs_none_of_its_calls_and_answers_each() {
         (stopping("of no document"), false),
     ] {
         let mut session = Agent::for_test("system").unwrap();
-        let mut since = here(&session.fleet.log);
+        let mut since = here(&session.fleet.exarchate);
         let script = Script::new().then(reply);
         let Drive { outcome, facts, .. } = drive(&mut session, &mut since, "go", script);
         assert!(match outcome {
@@ -117,7 +117,7 @@ fn a_stop_in_mid_answer_keeps_the_prose_that_was_shown() {
 #[test]
 fn empty_reply_commits_a_stub_not_empty_content() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let script = Script::new().then(Reply::empty());
     let Drive { outcome, .. } = drive(&mut session, &mut since, "say nothing", script);
     assert!(matches!(outcome, Ok(Outcome::Empty)), "{outcome:?}");
@@ -131,7 +131,7 @@ fn empty_reply_commits_a_stub_not_empty_content() {
 #[test]
 fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
     let mut session = chat_trunk();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let (first, second) = bulky();
     for prompt in [&first, &second] {
         let script = Script::new().then(Reply::text("ack"));
@@ -165,7 +165,7 @@ fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
 #[test]
 fn a_waiting_gist_that_halves_what_stands_folds_and_nothing_is_copied() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let (first, second) = bulky();
     let script = Script::new().then(Reply::text("ack"));
     let _ = drive(&mut session, &mut since, &first, script);
@@ -241,7 +241,7 @@ fn measured_at(tokens: &[u64]) -> Script {
 #[test]
 fn an_ignored_nudge_is_repeated_with_a_tenth_more_and_not_before() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let script = measured_at(&[70_000, 70_000, 75_000, 81_000, 81_000, 81_000]);
     let Drive { facts, .. } = drive(&mut session, &mut since, "work", script);
     let expected = ["ask", "full", "ask", "ask", "ask", "line", "ask", "ask"];
@@ -251,7 +251,7 @@ fn an_ignored_nudge_is_repeated_with_a_tenth_more_and_not_before() {
 #[test]
 fn past_the_forced_threshold_two_nudges_and_then_copied_lines() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     for _ in 0..3 {
         close_exchange(&mut session, &"x".repeat(1000), &"y".repeat(1000));
     }
@@ -268,7 +268,7 @@ fn past_the_forced_threshold_two_nudges_and_then_copied_lines() {
 #[test]
 fn a_changed_selection_folds_what_waits_and_copies_nothing() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let script = Script::new().then(Reply::text("ack"));
     let _ = drive(&mut session, &mut since, "first", script);
     session.body.log.gist(&[(1, 2, "mine")]).unwrap();
@@ -290,7 +290,7 @@ fn a_changed_selection_folds_what_waits_and_copies_nothing() {
 #[test]
 fn one_gist_over_everything_is_enough_past_the_forced_threshold() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     for _ in 0..50 {
         close_exchange(&mut session, "ask", "answer");
     }
@@ -328,7 +328,7 @@ fn one_gist_over_everything_is_enough_past_the_forced_threshold() {
 #[test]
 fn an_overflow_folds_what_waits_before_it_copies() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     close_exchange(&mut session, &"x".repeat(4000), "read");
     session.body.log.gist(&[(1, 2, "mine")]).unwrap();
     // Too much behind the gist for it to halve what stands.
@@ -346,7 +346,7 @@ fn an_overflow_folds_what_waits_before_it_copies() {
 #[test]
 fn an_overflow_with_nothing_to_copy_is_told() {
     let mut session = chat_trunk();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     close_exchange(&mut session, "old", "answer");
     session.body.log.gist(&[(1, 2, "mine")]).unwrap();
     session.body.log.fold(0, None).unwrap();
@@ -368,7 +368,7 @@ fn an_overflow_with_nothing_to_copy_is_told() {
 #[test]
 fn an_overflow_that_no_copy_relieves_changes_nothing() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let huge = format!("return 1 # {}", "y".repeat(200_000));
     let script = Script::new()
         .then(Reply::tool_calls(vec![ral_call("c", &huge)]))
@@ -390,7 +390,7 @@ fn an_overflow_that_no_copy_relieves_changes_nothing() {
 #[test]
 fn a_retry_is_smaller_and_says_nothing_new() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     for _ in 0..3 {
         close_exchange(&mut session, &"x".repeat(10_000), &"y".repeat(10_000));
     }
@@ -454,7 +454,7 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
     let mut launch = crate::agent::TestLaunch::new("system");
     launch.policy.tools = crate::provider::Toolset::offered(true);
     let mut session = Agent::for_test_with(launch).unwrap();
-    let mut since = here(&session.fleet.log);
+    let mut since = here(&session.fleet.exarchate);
     let calls = [
         ("ral", json!(false)),
         ("thinking", json!({"thought": "relay this"})),
@@ -472,7 +472,7 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         .then(Reply::tool_calls(calls.collect()))
         .then(Reply::text("done"));
     let before = session.emitter().sync_count();
-    session.fleet.log.listen();
+    session.fleet.exarchate.listen();
     let Drive { outcome, facts } = drive(&mut session, &mut since, "answer without shell", script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
@@ -481,8 +481,8 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         "one per request"
     );
     let id = session.id();
-    let evaluating = |line: &RunUpdate| matches!(&line.agents[&id].vitals, Some(vitals) if vitals.state == AgentState::Evaluating);
-    let said = session.fleet.log.said();
+    let evaluating = |line: &LineUpdate| matches!(&line.agents[&id].vitals, Some(vitals) if vitals.state == AgentState::Evaluating);
+    let said = session.fleet.exarchate.said();
     assert!(!said.is_empty() && !said.iter().any(evaluating));
     assert_eq!(dispatched(&facts), [] as [&str; 0]);
     let answers: Vec<_> = facts

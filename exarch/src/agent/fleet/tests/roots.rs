@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{here, only_commit, seen, torn_down, until_died};
-use crate::bus::UserAction;
-use crate::bus::WORKER_PANIC_PREFIX;
+use crate::exarchate::UserAction;
+use crate::failure::WORKER_PANIC_PREFIX;
 use crate::record::{AgentCommand, AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::test_helper::eventually;
@@ -16,19 +16,22 @@ fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let other = agent(&fleet, "other", None);
-    let before = fleet.log.written().unwrap();
-    fleet.log.exit_run(RootCause::Terminated);
+    let before = fleet.exarchate.written().unwrap();
+    fleet.exarchate.end(RootCause::Terminated);
     for owner in [&root, &child, &other] {
         assert!(!owner.is_live());
         assert_eq!(owner.mailbox.home().cause(), Some(CancelCause::Terminated));
     }
-    assert!(matches!(fleet.log.allocate(), Err(Unavailable::Ended)));
-    assert_eq!(fleet.log.living(), []);
-    assert!(fleet.log.roots().is_empty());
+    assert!(matches!(
+        fleet.exarchate.allocate(),
+        Err(Unavailable::Ended)
+    ));
+    assert_eq!(fleet.exarchate.living(), []);
+    assert!(fleet.exarchate.roots().is_empty());
     drop((root, child, other));
-    assert_eq!(fleet.log.written().unwrap(), before);
+    assert_eq!(fleet.exarchate.written().unwrap(), before);
     assert!(
-        !fleet.log.all_names_free(),
+        !fleet.exarchate.all_names_free(),
         "teardown cannot reclaim cut names"
     );
 }
@@ -56,7 +59,7 @@ fn joining_roots_collects_each_failure_and_waits_for_each_thread() {
         resume.recv_timeout(TIMEOUT).unwrap();
         "late"
     });
-    fleet.log.exit_run(RootCause::Cancelled);
+    fleet.exarchate.end(RootCause::Cancelled);
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| fleet.join_children());
         wait_until_drained(&fleet);
@@ -89,7 +92,7 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
         launching.launch.adopt(who, torn_down(&["racing root"]));
         "initial root"
     });
-    fleet.log.exit_run(RootCause::Cancelled);
+    fleet.exarchate.end(RootCause::Cancelled);
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| fleet.join_children());
         wait_until_drained(&fleet);
@@ -105,19 +108,19 @@ fn a_launched_root_announces_birth_input_and_death() {
     let root = Agent::for_test_with(launch).unwrap();
     let handle = root.address().clone();
     let fleet = root.fleet.clone();
-    let cursor = fleet.log.written().unwrap();
+    let cursor = fleet.exarchate.written().unwrap();
     let id = handle.id();
     assert_eq!(id, AgentId::new(0));
-    let born = fleet.log.live().look(|state| state.agents.foremost());
+    let born = fleet.exarchate.live().look(|state| state.agents.foremost());
     assert!(
         matches!(born, Some((root, ..)) if root == id),
         "born a root"
     );
-    let recorder = fleet.log.emitter(id);
+    let recorder = fleet.exarchate.emitter(id);
     recorder.assert_synced_through(cursor.commit);
-    assert_eq!(here(&fleet.log), cursor, "nothing follows the birth");
+    assert_eq!(here(&fleet.exarchate), cursor, "nothing follows the birth");
     let post = handle.say("first input").unwrap();
-    let posted = only_commit(&fleet.log, cursor);
+    let posted = only_commit(&fleet.exarchate, cursor);
     assert_eq!(posted.agent(), id);
     assert_eq!(PostId::of(&posted), post);
     assert!(matches!(posted.values().as_slice(),
@@ -129,11 +132,11 @@ fn a_launched_root_announces_birth_input_and_death() {
     handle
         .act(UserAction::Command(AgentCommand::Close))
         .unwrap();
-    let (_, failures) = until_died(&fleet.log, id);
+    let (_, failures) = until_died(&fleet.exarchate, id);
     let told = || {
         (
-            here(&fleet.log),
-            seen(&fleet.log, id).map(|(writes, _)| writes),
+            here(&fleet.exarchate),
+            seen(&fleet.exarchate, id).map(|(writes, _)| writes),
         )
     };
     let at_death = told();
@@ -141,8 +144,8 @@ fn a_launched_root_announces_birth_input_and_death() {
     recorder.assert_synced_through(closed.expect("the close lands before death is told"));
     assert_eq!(failures, [] as [String; 0]);
     assert_eq!(fleet.join_children(), Vec::<String>::new());
-    assert!(fleet.log.all_names_free());
-    assert!(fleet.log.named(handle.name()).is_err());
-    assert!(fleet.log.name(handle.name()).is_ok());
+    assert!(fleet.exarchate.all_names_free());
+    assert!(fleet.exarchate.named(handle.name()).is_err());
+    assert!(fleet.exarchate.name(handle.name()).is_ok());
     assert_eq!(told(), at_death, "nothing follows the death");
 }

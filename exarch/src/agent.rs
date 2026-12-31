@@ -47,7 +47,7 @@ pub use folder_host::{FolderHost, RebindOutcome};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::fleet::Fleet;
-use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
+use crate::exarchate::{AgentAddress, AgentLog, AgentMailbox};
 use crate::provider::Provider;
 use crate::record::AgentId;
 use ral_core::carrier::Disconnect;
@@ -90,11 +90,11 @@ pub(crate) enum Successor {
 
 impl EngineState {
     /// The live engine, or what a caller hears of its end.
-    pub(crate) fn live(&self, run_dir: &OwnDir) -> Result<&Engine, String> {
+    pub(crate) fn live(&self, dir: &OwnDir) -> Result<&Engine, String> {
         match self {
             Self::Live { engine } => Ok(engine),
             Self::Lost(Loss::Disconnected(cause)) => {
-                Err(EngineLost::running(cause, run_dir).to_string())
+                Err(EngineLost::running(cause, dir).to_string())
             }
             Self::Lost(Loss::Uncertified) | Self::Absent => Err(ENGINE_ENDED.into()),
         }
@@ -128,15 +128,15 @@ impl Agent {
     pub fn id(&self) -> AgentId {
         self.address().id()
     }
-    pub fn run_dir(&self) -> &OwnDir {
-        self.fleet.launch.run_dir()
+    pub fn dir(&self) -> &OwnDir {
+        self.fleet.launch.dir()
     }
     /// Name `engine` in the log, if it is one that could outlive this process: certified before
     /// the agent has it.
     fn note_engine(&self, engine: &Engine) -> Result<(), crate::record::Unavailable> {
         (engine.remote()).map_or(Ok(()), |engine| self.mailbox.engine_made(engine))
     }
-    pub(crate) fn emitter(&self) -> &crate::bus::Emitter {
+    pub(crate) fn emitter(&self) -> &crate::exarchate::Emitter {
         self.body.log.emitter()
     }
     pub(crate) fn live_engine(&self) -> Option<&Engine> {

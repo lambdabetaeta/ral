@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::fleet::ChildThread;
-use crate::bus::{PostDetail, run_commits};
+use crate::exarchate::{PostDetail, all_commits};
 use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
 use ral_core::process::CancelCause;
@@ -17,7 +17,7 @@ fn poll_until(mut ready: impl FnMut() -> bool) {
 }
 
 fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
-    let run = parent.fleet.log.clone();
+    let run = parent.fleet.exarchate.clone();
     let root = parent.id();
     let _deadline = ral_core::process::Deadlines::start()
         .expect("deadlines")
@@ -43,7 +43,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
     else {
         panic!("a child report")
     };
-    (id, ended(&parent.fleet.log, id))
+    (id, ended(&parent.fleet.exarchate, id))
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let mut parent = trunk(false);
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[1]", "$[2]"]));
-    let since = here(&parent.fleet.log);
+    let since = here(&parent.fleet.exarchate);
     let handle = launch_child(&parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
@@ -61,7 +61,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
     handle.as_owner().close(Cause::Ended, None).unwrap();
     assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
-    let commits = run_commits(&parent.fleet.log, Some(since));
+    let commits = all_commits(&parent.fleet.exarchate, Some(since));
     let marks = commits.iter().filter_map(|commit| {
         let mut rows = commit.values().into_iter();
         let prompt = |r| matches!(r, &Record::Transcript(Transcript::UserPrompt { .. }));
@@ -76,7 +76,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
 #[test]
 fn idle_expiry_follows_a_report_without_repeating_it() {
     let mut launch = TestLaunch::new("system");
-    launch.policy.agent_idle = crate::bus::IdleLimit::After(Duration::from_millis(20));
+    launch.policy.agent_idle = crate::exarchate::IdleLimit::After(Duration::from_millis(20));
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[42]"]));
@@ -86,7 +86,7 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
     poll_until(|| !handle.is_live());
     assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
     assert_eq!(parent.address().queued_posts(), []);
-    let closed = parent.fleet.log.closed_at(handle.id());
+    let closed = parent.fleet.exarchate.closed_at(handle.id());
     let closed = closed.expect("idle expiry closed the helper");
     parent.emitter().assert_synced_through(closed);
     assert_eq!(handle.home().cause(), Some(CancelCause::TimedOut));
@@ -139,15 +139,15 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     worker.wait_entered();
     let entries = workers(&child);
     close(&child);
-    let prefix = parent.run_dir().read(RECORD).unwrap();
+    let prefix = parent.dir().read(RECORD).unwrap();
     let handle = launch_child(&parent, child, None);
     let failures = join_one(&parent.fleet, handle.id());
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));
-    assert_eq!(parent.run_dir().read(RECORD).unwrap(), prefix);
-    let died = until_died(&parent.fleet.log, handle.id());
+    assert_eq!(parent.dir().read(RECORD).unwrap(), prefix);
+    let died = until_died(&parent.fleet.exarchate, handle.id());
     assert_eq!(died, (Cause::Ended, failures));
-    let (_, vitals) = seen(&parent.fleet.log, handle.id()).expect("its death is told");
+    let (_, vitals) = seen(&parent.fleet.exarchate, handle.id()).expect("its death is told");
     assert_eq!(vitals.fault, None);
     worker.release();
     poll_until(|| {
@@ -163,7 +163,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     let helper = parent.fresh_child_named("helper").unwrap();
     let handle = helper.address().clone();
     close(&helper);
-    let line = parent.fleet.log.closed_at(handle.id()).unwrap();
+    let line = parent.fleet.exarchate.closed_at(handle.id()).unwrap();
     parent.fleet.launch.adopt(
         Arc::clone(handle.who()),
         ChildThread::new(std::thread::spawn(move || {
@@ -172,7 +172,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
         })),
     );
     assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
-    let projected = crate::bus::commits(parent.emitter())
+    let projected = crate::exarchate::commits(parent.emitter())
         .into_iter()
         .rfind(|commit| commit.number() <= line)
         .unwrap();
@@ -183,7 +183,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     );
     let post = PostId::of(&projected);
     assert_eq!(parent.address().queued_posts(), [post]);
-    let since = here(&parent.fleet.log);
+    let since = here(&parent.fleet.exarchate);
     assert!(
         parent.take_exchange().is_some(),
         "joined helper's report remains admissible"
@@ -202,9 +202,9 @@ fn a_second_end_keeps_the_first_cut_and_writes_nothing() {
     let mut agent = trunk(false);
     let emitter = agent.emitter().clone();
     assert_eq!(agent.end(Cause::Cancelled), [] as [String; 0]);
-    let written = agent.run_dir().read(RECORD).unwrap();
+    let written = agent.dir().read(RECORD).unwrap();
     assert_eq!(agent.end(Cause::Ended), [] as [String; 0]);
     let fault = emitter.fault().expect("the root was cut");
     assert_eq!(*fault.cause(), Cause::Cancelled);
-    assert_eq!(agent.run_dir().read(RECORD).unwrap(), written);
+    assert_eq!(agent.dir().read(RECORD).unwrap(), written);
 }

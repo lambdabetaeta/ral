@@ -211,7 +211,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
         ),
     };
     // Whether `/detach` would leave an exarchate that goes on.
-    let leaves = app.window.started() && app.window.run_info().alone.is_none();
+    let leaves = app.window.started() && app.window.info().alone.is_none();
     // Field-wise from here: the editor draws through `&mut prompt_state` while
     // the rest of the frame reads its siblings.
     let App {
@@ -310,7 +310,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
             Some(Overlay::Login(l)) => l.render(f, area),
             Some(Overlay::Rewind(r)) => r.render(f, area),
             Some(Overlay::Providers(p)) => p.render(f, area),
-            Some(Overlay::Runs(r)) => r.render(f, area),
+            Some(Overlay::Resume(r)) => r.render(f, area),
             Some(Overlay::Proposal(p)) => p.render(window, f, area),
             Some(Overlay::Board(b)) => b.render(window.now(), f, area),
             None => {}

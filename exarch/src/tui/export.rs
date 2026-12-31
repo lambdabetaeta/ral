@@ -4,7 +4,7 @@ use super::block::{BlockState, Drawn, RowAbove};
 use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
-use crate::app::ManagedRun;
+use crate::app::ExarchateDir;
 use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, recover};
 use crate::site::{Silent, site};
 use crate::window::{Dial, transcript};
@@ -96,29 +96,29 @@ fn write_new(dest: &Path, text: &str) -> io::Result<()> {
 
 /// Export a run, living or not, up to its last whole line. It needs no lock: a
 /// published record only grows, but for a torn tail that a resume cuts off.
-pub(crate) fn export_run(
-    managed: &ManagedRun,
+pub(crate) fn export_exarchate(
+    managed: &ExarchateDir,
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> Result<(), String> {
     export_standing(managed, agent, dest)
-        .map_err(|error| format!("could not export {}: {error}", managed.run))
+        .map_err(|error| format!("could not export {}: {error}", managed.dir))
 }
 
 fn export_standing(
-    managed: &ManagedRun,
+    managed: &ExarchateDir,
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> io::Result<()> {
-    if managed.run.try_stat(RECORD)?.is_none() {
+    if managed.dir.try_stat(RECORD)?.is_none() {
         return Err(io::Error::other("it has not published a record yet"));
     }
     // Opened for writing: Windows syncs no other handle.
-    let file = managed.run.open_update(RECORD)?;
-    let tree = recover::scan(file, &managed.run).map_err(|error| {
+    let file = managed.dir.open_update(RECORD)?;
+    let tree = recover::scan(file, &managed.dir).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("could not validate {}/{RECORD}: {error}", managed.run),
+            format!("could not validate {}/{RECORD}: {error}", managed.dir),
         )
     })?;
     let heads = tree.replay.forest().iter().map(|(id, node)| {
@@ -132,10 +132,10 @@ fn export_standing(
     sync_file(&tree.file).map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("could not sync {}/{RECORD}: {error}", managed.run),
+            format!("could not sync {}/{RECORD}: {error}", managed.dir),
         )
     })?;
-    managed.run.sync()?;
+    managed.dir.sync()?;
     managed.project.sync()?;
     managed.state.sync()?;
     drop(tree);

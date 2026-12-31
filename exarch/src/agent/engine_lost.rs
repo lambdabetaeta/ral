@@ -28,27 +28,27 @@ enum EnginePhase {
 pub struct EngineLost {
     phase: EnginePhase,
     cause: Disconnect,
-    run_dir: OwnDir,
+    dir: OwnDir,
 }
 
 impl EngineLost {
-    pub fn starting(cause: &Disconnect, run_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Starting, cause, run_dir)
+    pub fn starting(cause: &Disconnect, dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Starting, cause, dir)
     }
 
-    pub fn replacing(cause: &Disconnect, run_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Replacing, cause, run_dir)
+    pub fn replacing(cause: &Disconnect, dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Replacing, cause, dir)
     }
 
-    pub fn running(cause: &Disconnect, run_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Running, cause, run_dir)
+    pub fn running(cause: &Disconnect, dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Running, cause, dir)
     }
 
-    fn new(phase: EnginePhase, cause: &Disconnect, run_dir: &OwnDir) -> Self {
+    fn new(phase: EnginePhase, cause: &Disconnect, dir: &OwnDir) -> Self {
         Self {
             phase,
             cause: cause.clone(),
-            run_dir: run_dir.clone(),
+            dir: dir.clone(),
         }
     }
 
@@ -60,7 +60,7 @@ impl EngineLost {
 
     /// Appends `entry` to the run's `engine.log`. Best-effort: no failure here may hide the loss.
     pub(crate) fn log(&self, entry: &str) {
-        if let Ok(mut log) = self.run_dir.append(crate::app::ENGINE_LOG) {
+        if let Ok(mut log) = self.dir.append(crate::app::ENGINE_LOG) {
             let _ = writeln!(log, "{entry}");
         }
     }
@@ -179,7 +179,7 @@ impl std::fmt::Display for EngineLost {
             }
         };
         f.write_str(sentence)?;
-        write!(f, " (details in {})", self.run_dir)
+        write!(f, " (details in {})", self.dir)
     }
 }
 

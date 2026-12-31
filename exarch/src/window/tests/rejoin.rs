@@ -4,7 +4,7 @@ use super::*;
 use crate::agent_directory::UserAction;
 use crate::record::{AgentCommand, JobId, Recorded, Token};
 use crate::window::away::Redial;
-use crate::window::messages::{NumberedAction, ToRun};
+use crate::window::messages::{FromWindow, NumberedAction};
 use crate::window::socket::{Reading, SocketStream, UnixStream};
 use crate::window::{Ends, Opening};
 use ral_core::test_helper::eventually;
@@ -88,14 +88,14 @@ fn cut_once(hub: &Arc<Hub>, first: [usize; 2]) -> (Window, mpsc::Sender<()>) {
     (window, release)
 }
 
-fn length(word: &ToRun) -> usize {
+fn length(word: &FromWindow) -> usize {
     let mut line = Vec::new();
     send(&mut line, word).unwrap();
     line.len()
 }
 
 fn hello() -> usize {
-    length(&ToRun::Hello {
+    length(&FromWindow::Hello {
         shape: SHAPE,
         window: Token::mint().unwrap(),
         past: None,
@@ -127,9 +127,9 @@ fn returned(event: &WindowEvent) -> Vec<String> {
 #[test]
 fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
     let host = testkit::host(testkit::trunk(false));
-    let (hub, run) = (hub(&host), host.run_dir().clone());
+    let (hub, run) = (hub(&host), host.dir().clone());
     let text = |cut: usize| format!("cut after {cut:03}");
-    let whole = length(&ToRun::NumberedAction(NumberedAction {
+    let whole = length(&FromWindow::NumberedAction(NumberedAction {
         number: 1,
         agent: AgentId::new(0),
         action: UserAction::Post(text(0).into()),
@@ -535,11 +535,11 @@ fn who_ends_while_the_link_is_lost_is_heard_to_the_last_line() {
 #[test]
 fn a_certification_asked_over_a_lost_link_is_asked_again() {
     let mut agent = testkit::trunk(false);
-    let run = Arc::clone(&agent.fleet.log);
+    let run = Arc::clone(&agent.fleet.exarchate);
     let hub = Hub::new(
         crate::agent_directory::AgentDirectory::new(Arc::clone(&run)),
         Arc::new(ProviderSource::scripted([])),
-        RunInfo::for_test(BTreeMap::new()),
+        ExarchateInfo::for_test(BTreeMap::new()),
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     let (mut window, _late) = cut_once(&hub, [hello(), usize::MAX]);

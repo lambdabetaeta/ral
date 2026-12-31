@@ -164,7 +164,7 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             } else {
                 add_req("2h", label, "wake")
             };
-            let dir = enquiries.fleet.launch.run_dir().clone();
+            let dir = enquiries.fleet.launch.dir().clone();
             let before = dir.read(crate::record::RECORD).unwrap();
             let recorder = enquiries.body.log.emitter();
             let syncs = recorder.sync_count();

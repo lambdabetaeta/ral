@@ -6,8 +6,8 @@ mod unoffered;
 use super::*;
 use crate::agent::Prompt;
 use crate::agent::testkit::*;
-use crate::bus::UserAction;
-use crate::bus::{AgentLog, Lease, commits};
+use crate::exarchate::UserAction;
+use crate::exarchate::{AgentLog, Lease, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use crate::record::{
@@ -174,7 +174,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
         "the first call was not completed"
     );
     assert!(!session.address().is_live());
-    let dir = session.run_dir();
+    let dir = session.dir();
     let saved =
         crate::record::recover::scan(dir.open(crate::record::RECORD).unwrap(), dir).unwrap();
     assert!(saved.tear().is_some(), "the failed completion left a tear");
@@ -239,7 +239,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> crate::card:
     };
     let mut log = AgentLog::born(
         session.emitter().clone(),
-        session.run_dir(),
+        session.dir(),
         started,
         birth,
         None,
@@ -275,11 +275,14 @@ fn steering_context_and_open_take_in_order_between_requests() {
         handle.say("third").unwrap();
     });
     let before = session.emitter().sync_count();
-    session.fleet.log.listen();
+    session.fleet.exarchate.listen();
     let outcome = session.deliberate(&exchange);
-    let hatched = session.fleet.log.named("walk-child");
+    let hatched = session.fleet.exarchate.named("walk-child");
     let hatched = hatched.expect("the hatch starts a root");
-    session.fleet.log.exit_root(hatched.id(), Cause::Ended);
+    session
+        .fleet
+        .exarchate
+        .exit_root(hatched.id(), Cause::Ended);
     assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
@@ -345,7 +348,7 @@ fn steering_context_and_open_take_in_order_between_requests() {
     );
     assert!(line.iter().any(|record| matches!(record,
         Record::Display(ViewEvent::HarnessCall { verb, .. }) if *verb == EnquiryAction::New)));
-    let said = session.fleet.log.said();
+    let said = session.fleet.exarchate.said();
     let born = |line: &Commit| {
         let number = line.number();
         let told = said.iter().find(|told| told.line == number);
@@ -675,7 +678,8 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         on_call(move || match source {
             Source::Parent => {
                 let parent = recipient.parent().unwrap().clone();
-                let parent = crate::bus::AgentAddress::new(parent, recipient.run().clone());
+                let parent =
+                    crate::exarchate::AgentAddress::new(parent, recipient.exarchate().clone());
                 post(&parent.as_owner(), &recipient, "boundary delivery");
             }
             Source::Human => {
@@ -779,13 +783,13 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
     let mut session = trunk(false);
     let selected = crate::provider::ModelSelection::for_test("new-model");
     session.address().set_model_for_test(selected).unwrap();
-    let before = session.run_dir().read(crate::record::RECORD).unwrap();
+    let before = session.dir().read(crate::record::RECORD).unwrap();
     let relieved = session.relieve(&SessionScope::default().child(), overflow(100), false);
     assert!(matches!(
         relieved,
         Err(Fault::Provider(ProviderError::Overflow { .. }))
     ));
-    let after = session.run_dir().read(crate::record::RECORD).unwrap();
+    let after = session.dir().read(crate::record::RECORD).unwrap();
     assert_eq!(after, before);
 }
 
@@ -866,7 +870,7 @@ fn a_file_given_over_a_socket_is_kept_whole_though_the_script_deletes_its_own() 
     let outcome = deliberate(&mut session, "make a poster");
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert!(!file.exists());
-    let files = session.run_dir().dir(crate::app::FILES).unwrap();
+    let files = session.dir().dir(crate::app::FILES).unwrap();
     assert!(files.read("poster.pdf").unwrap() == bytes);
 }
 
@@ -904,7 +908,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
                 panic!("expected terminal engine loss, got {outcome:?}");
             };
             assert!(session.live_engine().is_none());
-            EngineLost::running(&cause, session.run_dir()).to_string()
+            EngineLost::running(&cause, session.dir()).to_string()
         };
         assert_eq!(factory.dialled(), if replace { 2 } else { 1 });
         assert!(session.is_ready());

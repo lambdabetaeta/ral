@@ -123,7 +123,7 @@ mod tests {
     use crate::provider::fixture::Peer;
     use crate::provider::identity::{Service, ServiceName, adapter_for_protocol};
     use crate::provider::{EXECUTOR, ProviderSource};
-    use crate::window::messages::RunInfo;
+    use crate::window::messages::ExarchateInfo;
     use crate::window::serve::Hub;
     use crate::window::window_log::tests::WAIT;
     use crate::window::{Window, WindowEvent};
@@ -157,7 +157,7 @@ mod tests {
             Arc::new(ProviderSource::Live(ProviderStores::offline_for_test(
                 store,
             ))),
-            RunInfo::for_test(BTreeMap::new()),
+            ExarchateInfo::for_test(BTreeMap::new()),
             Arc::new(|_| StoreErrors::new()),
         );
         let states = |window: &mut Window| {

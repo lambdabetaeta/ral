@@ -124,7 +124,7 @@ fn spelled(secret: &str) -> Regex {
 #[derive(Debug)]
 pub struct Credential {
     pub(super) kind: Kind,
-    /// Names it in the run log, as the signer of the thoughts written under it.
+    /// Names it in the log, as the signer of the thoughts written under it.
     /// A sign-in is its account in every process; nothing made from a key may be
     /// written down, so a key is a new signer each time it is held.
     pub(super) signer: String,

@@ -2,8 +2,8 @@
 
 use crate::agent::roster::{listing, summary};
 use crate::agent::spawn::{self, BirthError};
-use crate::bus::{DismissError, StopAttempt};
 use crate::enquiry::{AgentsRequest, Deposit, Watch};
+use crate::exarchate::{DismissError, StopAttempt};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::mcp::Server;
 use crate::record::{AgentId, BirthKind, Cause, Listening, Status};
@@ -95,7 +95,7 @@ fn born(
 fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> {
     let act = EnquiryAction::Stop;
     let row = |outcome| Dispatch::row(act, Some(name), outcome);
-    let Ok(found) = by.fleet.log.named(name) else {
+    let Ok(found) = by.fleet.exarchate.named(name) else {
         let declined = row(Err("no live agent by that name".into()));
         return by.actor.side_row(declined).map_err(|why| recording(&why));
     };
@@ -165,7 +165,7 @@ fn await_reply(by: Asker<'_>, name: String) -> Result<FOValue, Error> {
         .map_err(|over| agent_failure(AgentFailure::OverFirst(over.cause)))?
         // One that listens owes nothing and never replied.
         .ok_or_else(|| agent_failure(AgentFailure::ReplyAbsent(name.clone())))?;
-    (by.actor.run().certify(line)).map_err(|why| recording(&why))?;
+    (by.actor.exarchate().certify(line)).map_err(|why| recording(&why))?;
     match status {
         Status::Replied(reply) => Ok(Deposit { name, reply }.encode()),
         Status::Stopped => Err(agent_failure(AgentFailure::ReplyStopped(name))),

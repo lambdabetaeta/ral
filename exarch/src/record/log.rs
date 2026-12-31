@@ -1,4 +1,4 @@
-//! Physical lines, and the run log as a value.
+//! Physical lines, and the log as a value.
 
 use super::context::Context;
 use super::decision::{Decision, LineEffect, PreState};
@@ -212,7 +212,7 @@ pub(super) fn read_lines<R: Read + Seek>(
             let number = cursor
                 .commit
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("run line number overflow"))?;
+                .ok_or_else(|| io::Error::other("log line number overflow"))?;
             bytes.clear();
             let count = reader.read_until(b'\n', &mut bytes)?;
             cursor.end += count as u64;
@@ -366,14 +366,14 @@ fn seal_next(written: Cursor, line: Line, at: u64) -> io::Result<(Vec<u8>, Physi
     let number = written
         .commit
         .checked_add(1)
-        .ok_or_else(|| io::Error::other("run line number overflow"))?;
+        .ok_or_else(|| io::Error::other("log line number overflow"))?;
     let body = encode(at, &line);
     let (sum, mut bytes) = enclose(&body);
     bytes.push(b'\n');
     let start = written.end;
     let end = start
         .checked_add(bytes.len() as u64)
-        .ok_or_else(|| io::Error::other("run log byte offset overflow"))?;
+        .ok_or_else(|| io::Error::other("log byte offset overflow"))?;
     let line = PhysicalLine {
         number,
         bytes: start..end,
@@ -413,13 +413,13 @@ impl Ledger {
         let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
         let text = line.strip_suffix(b"\n").ok_or_else(|| {
             invalid(format!(
-                "line {number} of the run log has no terminating newline"
+                "line {number} of the log has no terminating newline"
             ))
         })?;
         let bytes = self.written.end..self.written.end + line.len() as u64;
         let line = PhysicalLine::parse(number, bytes, text).map_err(|fault| {
             let cause = RecordLineFailure::from(fault);
-            invalid(format!("line {number} of the run log {cause}"))
+            invalid(format!("line {number} of the log {cause}"))
         })?;
         self.accept(&line, before)
             .map_err(|refusal| invalid(refusal.to_string()))
@@ -552,7 +552,7 @@ pub(crate) struct Replay {
     location: ShellLocation,
     sandbox: Option<Sandbox>,
     engines: Vec<RemoteEngine>,
-    run_dir: OwnDir,
+    dir: OwnDir,
 }
 
 impl Replay {
@@ -566,8 +566,8 @@ impl Replay {
         self.ledger.postings()
     }
 
-    /// The replay of no line, of the run in `run_dir`.
-    pub(crate) fn new(run_dir: OwnDir) -> Self {
+    /// The replay of no line, of the run in `dir`.
+    pub(crate) fn new(dir: OwnDir) -> Self {
         Self {
             ledger: Ledger::new(),
             contexts: BTreeMap::new(),
@@ -575,7 +575,7 @@ impl Replay {
             location: ShellLocation::Here,
             sandbox: None,
             engines: Vec::new(),
-            run_dir,
+            dir,
         }
     }
 
@@ -592,7 +592,7 @@ impl Replay {
             // actor's context as it stood before the line.
             let actor = inherits.map(|actor| &self.contexts[&actor]);
             let began = started.began.as_deref();
-            let context = Context::born(id, self.run_dir.clone(), rows, actor, began)?;
+            let context = Context::born(id, self.dir.clone(), rows, actor, began)?;
             let _ = self.contexts.insert(id, context);
             let head = AgentActivity {
                 started: started.clone(),
@@ -651,8 +651,8 @@ impl Replay {
         self.ledger.written()
     }
 
-    pub(crate) fn run_dir(&self) -> &OwnDir {
-        &self.run_dir
+    pub(crate) fn dir(&self) -> &OwnDir {
+        &self.dir
     }
 
     pub(crate) fn location(&self) -> &ShellLocation {
@@ -772,22 +772,22 @@ impl Draft {
         let Replay {
             ledger,
             contexts,
-            run_dir,
+            dir,
             heads: _,
             location: _,
             sandbox: _,
             engines: _,
         } = self.replay;
-        crate::crash::certified(&run_dir, written.commit, written.end);
+        crate::crash::certified(&dir, written.commit, written.end);
         Recovered {
-            log: Log::new(run_dir, file, ledger),
+            log: Log::new(dir, file, ledger),
             contexts,
         }
     }
 
     /// Publish the draft as a new run's record, atomically.
     pub(crate) fn publish(self) -> Result<Recovered, Unwritten> {
-        let dir = self.replay.run_dir();
+        let dir = self.replay.dir();
         let write = || dir.write_new(RECORD, &self.bytes, Visibility::Private);
         #[cfg(not(any(test, feature = "test-util")))]
         let publication = write();
@@ -907,7 +907,7 @@ impl Log {
         self.ledger
             .forest
             .allocate()
-            .ok_or_else(|| Refusal::at(Seq::new(number, 0), "run agent ID space exhausted"))
+            .ok_or_else(|| Refusal::at(Seq::new(number, 0), "agent ID space exhausted"))
     }
 
     pub(crate) fn written(&self) -> Cursor {

@@ -48,7 +48,7 @@ fn only_the_secret_or_another_life_of_the_same_machine_proves_an_end() {
 /// A life of many helpers leaves many engines, all of them asked for at once.
 #[test]
 fn the_engines_of_a_long_life_are_judged_together() {
-    let run_dir = OwnDir::for_test("place-retire").unwrap();
+    let dir = OwnDir::for_test("place-retire").unwrap();
     let run = Token::mint().unwrap();
     let secrets: Vec<_> = (0..300).map(|_| Token::mint().unwrap()).collect();
     let engine = |secret: &Token| RemoteEngine {
@@ -68,14 +68,11 @@ fn the_engines_of_a_long_life_are_judged_together() {
         let mut line = format!("exarch {PROTOCOL_VERSION} ").into_bytes();
         line.extend(verdict);
         line.push(b'\n');
-        std::fs::write(run_dir.path().join(asked.to_string()), line).unwrap();
+        std::fs::write(dir.path().join(asked.to_string()), line).unwrap();
     };
     let answer = |first: Vec<LockState>| {
         verdict(first);
-        let script = format!(
-            "[ $2 = end ] && cat {}/$(($# - 3))",
-            run_dir.path().display()
-        );
+        let script = format!("[ $2 = end ] && cat {}/$(($# - 3))", dir.path().display());
         let place = Place {
             run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
             cwd: "/".into(),
@@ -84,7 +81,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
         retire(
             "box",
             place,
-            run_dir.clone(),
+            dir.clone(),
             &engines,
             &ral_core::process::SessionScope::default(),
         )
@@ -108,7 +105,7 @@ fn the_engines_of_a_long_life_are_judged_together() {
 
 /// What dialling a place whose `run` is the shell script `script` fails with.
 fn refused(script: &str) -> PlaceFailure {
-    let run_dir = OwnDir::for_test("place-link").unwrap();
+    let dir = OwnDir::for_test("place-link").unwrap();
     let place = Place {
         run: ["/bin/sh", "-c", script, "sh"].map(String::from).into(),
         cwd: "/".into(),
@@ -117,7 +114,7 @@ fn refused(script: &str) -> PlaceFailure {
     match dialler(
         "box",
         place,
-        run_dir.clone(),
+        dir.clone(),
         &ral_core::process::SessionScope::default(),
     )
     .map(drop)
@@ -171,7 +168,7 @@ fn a_link_has_no_terminal_and_its_group_ends_with_it() {
 /// run's end to nobody who answers.
 #[test]
 fn a_runs_engines_are_all_on_one_machine() {
-    let run_dir = OwnDir::for_test("place-elsewhere").unwrap();
+    let dir = OwnDir::for_test("place-elsewhere").unwrap();
     let greeting = |machine: &str| {
         let said = ral_core::data::json::to_datum_vec(Greeting {
             here: here(machine, "a", None),
@@ -180,7 +177,7 @@ fn a_runs_engines_are_all_on_one_machine() {
         let said = String::from_utf8(said).unwrap();
         format!("echo 'exarch {PROTOCOL_VERSION} {said}'")
     };
-    let been = run_dir.path().join("been");
+    let been = dir.path().join("been");
     let script = format!(
         "[ $2 = clear ] && exec sleep 60; if [ -e {0} ]; then {1}; else : > {0}; {2}; fi; cat > /dev/null",
         been.display(),
@@ -195,7 +192,7 @@ fn a_runs_engines_are_all_on_one_machine() {
     let factory = dialler(
         "box",
         place,
-        run_dir.clone(),
+        dir.clone(),
         &ral_core::process::SessionScope::default(),
     )
     .unwrap();
@@ -228,7 +225,7 @@ fn a_runs_engines_are_all_on_one_machine() {
 /// A run that ends before its first engine is asked for: the link ends, and then the scratch goes.
 #[test]
 fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
-    let run_dir = OwnDir::for_test("place-unasked").unwrap();
+    let dir = OwnDir::for_test("place-unasked").unwrap();
     let said = ral_core::data::json::to_datum_vec(Greeting {
         here: here("box", "a", None),
         scratch: "/scratch".into(),
@@ -236,7 +233,7 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
     let script = format!(
         "cd {}; if [ $2 = clear ]; then kill -0 $(cat link) || : > alone; exit; fi; \
          echo $$ > link; echo 'exarch {PROTOCOL_VERSION} {}'; cat > /dev/null",
-        run_dir.path().display(),
+        dir.path().display(),
         String::from_utf8(said).unwrap(),
     );
     let place = Place {
@@ -248,18 +245,18 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
         dialler(
             "box",
             place,
-            run_dir.clone(),
+            dir.clone(),
             &ral_core::process::SessionScope::default(),
         )
         .unwrap(),
     );
-    assert!(run_dir.path().join("alone").exists());
+    assert!(dir.path().join("alone").exists());
 }
 
 /// An answered `clear` goes on after the run has ended, and a refused engine's link is heard.
 #[test]
 fn a_link_is_heard_when_unreaped_and_left_to_clear_when_answered() {
-    let run_dir = OwnDir::for_test("place-leave").unwrap();
+    let dir = OwnDir::for_test("place-leave").unwrap();
     let said = ral_core::data::json::to_datum_vec(Greeting {
         here: here("box", "a", None),
         scratch: "/scratch".into(),
@@ -268,7 +265,7 @@ fn a_link_is_heard_when_unreaped_and_left_to_clear_when_answered() {
     let script = format!(
         "if [ $2 = clear ]; then echo 'exarch {PROTOCOL_VERSION} {answer}'; sleep 1; : > {}; exit; fi; \
          echo refused >&2; echo 'exarch {PROTOCOL_VERSION} {}'; cat > /dev/null",
-        run_dir.path().join("cleared").display(),
+        dir.path().join("cleared").display(),
         String::from_utf8(said).unwrap(),
     );
     let place = Place {
@@ -277,9 +274,9 @@ fn a_link_is_heard_when_unreaped_and_left_to_clear_when_answered() {
         replica: None,
     };
     let scope = ral_core::process::SessionScope::default();
-    drop(dialler("box", place, run_dir.clone(), &scope).unwrap());
-    let log = std::fs::read_to_string(run_dir.path().join(crate::app::ENGINE_LOG)).unwrap();
+    drop(dialler("box", place, dir.clone(), &scope).unwrap());
+    let log = std::fs::read_to_string(dir.path().join(crate::app::ENGINE_LOG)).unwrap();
     assert_eq!(log, "box: refused\n");
-    let cleared = || run_dir.path().join("cleared").exists().then_some(());
+    let cleared = || dir.path().join("cleared").exists().then_some(());
     assert!(ral_core::test_helper::eventually(Duration::from_secs(5), cleared).is_some());
 }

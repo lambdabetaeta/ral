@@ -4,7 +4,7 @@ use crate::agent::testkit::{
     only_commit, take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
-use crate::bus::{PostDetail, run_commits};
+use crate::exarchate::{PostDetail, all_commits};
 use crate::record::{Cause, Commit, Control, PostId, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
@@ -28,7 +28,7 @@ fn vetted(session: &Agent, done: DoneEvent) -> Option<Prompt> {
 }
 
 fn take_line(session: &mut Agent, accepted: bool) -> Commit {
-    let since = here(&session.fleet.log);
+    let since = here(&session.fleet.exarchate);
     let before = session.emitter().sync_count();
     assert_eq!(session.take_exchange().is_some(), accepted);
     assert_eq!(
@@ -36,7 +36,7 @@ fn take_line(session: &mut Agent, accepted: bool) -> Commit {
         before,
         "take-up does not sync"
     );
-    only_commit(&session.fleet.log, since)
+    only_commit(&session.fleet.exarchate, since)
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_running_worker_has_its_edit_in_the_log() {
     let _release = held.release_on_drop();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("made");
-    let since = here(&session.fleet.log);
+    let since = here(&session.fleet.exarchate);
     let source = format!(
         "let h = spawn \"edits\" {{ echo hi > '{}'\ntest-arrival-hold }}",
         ral_core::path::shown(&file)
@@ -83,7 +83,7 @@ fn a_running_worker_has_its_edit_in_the_log() {
     session.ral(&SessionScope::default().child(), &source, 10);
     held.wait_entered();
 
-    let edited = run_commits(&session.fleet.log, Some(since))
+    let edited = all_commits(&session.fleet.exarchate, Some(since))
         .iter()
         .flat_map(Commit::values)
         .any(|record| {

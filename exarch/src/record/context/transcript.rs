@@ -160,7 +160,7 @@ pub enum TranscriptPart {
     },
 }
 
-/// The turns a fold has let go, read back from the run log, which is opened at
+/// The turns a fold has let go, read back from the log, which is opened at
 /// the first of them.
 struct Log<'a> {
     context: &'a Context,
@@ -187,7 +187,7 @@ impl Log<'_> {
             Some(reader) => reader,
             none => {
                 let file =
-                    self.context.run_dir.open(RECORD).map_err(|error| {
+                    self.context.dir.open(RECORD).map_err(|error| {
                         RecordReadFailure::Io(ral_core::io::failure(&error.into()))
                     })?;
                 none.insert(LocusReader::new(file))
@@ -197,7 +197,7 @@ impl Log<'_> {
     }
 
     fn refusal(&self, turn: &Turn, cause: RecordReadFailure) -> ContextFailure {
-        let path = self.context.run_dir.path().join(RECORD);
+        let path = self.context.dir.path().join(RECORD);
         ContextFailure::ReadBack {
             turn: turn.id.into(),
             source: turn.agent.get().into(),

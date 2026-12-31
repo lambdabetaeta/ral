@@ -1,8 +1,8 @@
 //! Fresh projections of fleet identity and mailbox status.
 
 use crate::agent::fleet::Fleet;
-use crate::bus::{AgentAddress, View};
 use crate::enquiry::{AgentInfo, RosterState, Spawner, Summary};
+use crate::exarchate::{AgentAddress, View};
 use crate::record::Status;
 use ral_core::data::datum::UnsignedInt;
 use std::time::Duration;
@@ -40,12 +40,12 @@ impl AgentInfo {
 }
 /// Every living agent of the exarchate, so that one finds whom to tag.
 pub(crate) fn listing(fleet: &Fleet) -> Vec<AgentInfo> {
-    fleet.log.survey(|view| Some(AgentInfo::of(view)))
+    fleet.exarchate.survey(|view| Some(AgentInfo::of(view)))
 }
 pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
     let root = reader.who().root().id;
     let reader = reader.id();
-    let replied = fleet.log.survey(|view| {
+    let replied = fleet.exarchate.survey(|view| {
         let who = view.who();
         (who.id != reader && who.root().id == root).then(|| {
             who.parent_id() == Some(reader) && matches!(RosterState::of(view), RosterState::Replied)

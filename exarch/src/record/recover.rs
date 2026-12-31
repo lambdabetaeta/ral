@@ -31,10 +31,10 @@ pub(crate) struct ValidatedTree {
     pub(crate) replay: Replay,
 }
 
-pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree> {
-    let path = run_dir.path().join(RECORD);
+pub(crate) fn scan(mut file: File, dir: &OwnDir) -> io::Result<ValidatedTree> {
+    let path = dir.path().join(RECORD);
     let measured_len = file.metadata()?.len();
-    let mut replay = Replay::new(run_dir.clone());
+    let mut replay = Replay::new(dir.clone());
     for line in read_lines(&mut file, &path, replay.written(), measured_len)? {
         let line = match line {
             Ok(line) => line,
@@ -83,16 +83,16 @@ impl LaunchHeader {
     }
 }
 
-/// [`LaunchHeader::unsaid`] of the log in `run_dir`.
-pub(crate) fn unsaid(run_dir: &OwnDir) -> bool {
-    launch_header(run_dir).is_ok_and(|head| head.unsaid())
+/// [`LaunchHeader::unsaid`] of the log in `dir`.
+pub(crate) fn unsaid(dir: &OwnDir) -> bool {
+    launch_header(dir).is_ok_and(|head| head.unsaid())
 }
 
-/// Read the log in `run_dir` from its first line to the first words, writing nothing. A fault
+/// Read the log in `dir` from its first line to the first words, writing nothing. A fault
 /// after the first line only ends the reading.
-pub(crate) fn launch_header(run_dir: &OwnDir) -> io::Result<LaunchHeader> {
-    let path = run_dir.path().join(RECORD);
-    let mut file = run_dir.open(RECORD)?;
+pub(crate) fn launch_header(dir: &OwnDir) -> io::Result<LaunchHeader> {
+    let path = dir.path().join(RECORD);
+    let mut file = dir.open(RECORD)?;
     let len = file.metadata()?.len();
     let mut lines = read_lines(&mut file, &path, Cursor::start(), len)?;
     let first = lines.next().transpose()?;
@@ -161,11 +161,11 @@ pub(crate) fn launch_header(run_dir: &OwnDir) -> io::Result<LaunchHeader> {
     Ok(head)
 }
 
-/// Where the shells work of the sandbox that the log in `run_dir` names last, if it is read so far.
-pub(crate) fn worked_in(run_dir: &OwnDir) -> Option<CwdPath> {
-    let mut file = run_dir.open(RECORD).ok()?;
+/// Where the shells work of the sandbox that the log in `dir` names last, if it is read so far.
+pub(crate) fn worked_in(dir: &OwnDir) -> Option<CwdPath> {
+    let mut file = dir.open(RECORD).ok()?;
     let len = file.metadata().ok()?.len();
-    let path = run_dir.path().join(RECORD);
+    let path = dir.path().join(RECORD);
     let lines = read_lines(&mut file, &path, Cursor::start(), len).ok()?;
     let cwd = |line: PhysicalLine| match line.line() {
         Line::Local { rows, .. } => rows.iter().rev().find_map(|row| match row {
@@ -189,7 +189,7 @@ impl ValidatedTree {
     }
 
     fn path(&self) -> PathBuf {
-        self.replay.run_dir().path().join(RECORD)
+        self.replay.dir().path().join(RECORD)
     }
 
     /// `agent`'s records in the lines that were validated, read again.
@@ -245,7 +245,7 @@ impl OldShellStatus {
                  the path reaches the new directory."
             ),
             Self::Ended { place } => format!(
-                "{fresh} {scratch}. The run's old shells at '{place}' have ended, with every \
+                "{fresh} {scratch}. The exarchate's old shells at '{place}' have ended, with every \
                  process that they started."
             ),
             Self::Unsaid { .. } => format!(
@@ -261,7 +261,7 @@ impl OldShellStatus {
     pub(crate) fn warning(&self) -> Option<String> {
         match self {
             Self::Unsaid { place, why } => Some(format!(
-                "Nobody can say whether the run's old shells at '{place}' have ended, so what \
+                "Nobody can say whether the exarchate's old shells at '{place}' have ended, so what \
                  they started may still run there: {why}."
             )),
             Self::NewMachine { left } => {
@@ -546,7 +546,7 @@ impl Recovery {
             #[cfg(test)]
             fail_after,
         } = self;
-        let dir = draft.replay.run_dir();
+        let dir = draft.replay.dir();
         let path = ral_core::path::shown(dir.path().join(RECORD));
         let found = file.metadata().map_err(Unwritten::Untouched)?.len();
         if found != measured_len {

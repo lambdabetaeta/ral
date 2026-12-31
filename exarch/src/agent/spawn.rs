@@ -6,11 +6,9 @@ use super::enquiry::{Asker, agents::agent_failure, recording};
 use super::fleet::{ChildThread, Fleet, PreparedFleet};
 use super::listen::listen;
 use super::{Agent, Body, EngineState};
-use crate::bus::{
-    AgentAddress, AgentLog, FollowUp, NameReservation, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
-};
 use crate::enquiry::{Selection, Start};
-use crate::failure::{AgentFailure, EngineStep};
+use crate::exarchate::{AgentAddress, AgentLog, FollowUp, NameReservation, OfferedItems};
+use crate::failure::{AgentFailure, EngineStep, panicked};
 use crate::mcp::Address;
 use crate::provider::Provider;
 use crate::record::context::Context;
@@ -139,24 +137,24 @@ impl PreparedFleet {
         self,
         first: Engine,
         provider: Arc<Provider>,
-    ) -> io::Result<super::recover::PreparedRun> {
+    ) -> io::Result<super::recover::PreparedExarchate> {
         let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
         let grants = first
             .read(&self.launch.policy.stop, |t| t.recorded_grants())
             .map_err(|why| {
                 let why = why.into_disconnect();
-                unstarted(&*self.launch.factory, &why, self.launch.run_dir())
+                unstarted(&*self.launch.factory, &why, self.launch.dir())
             })?;
         let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
             .map_err(io::Error::other)?;
-        Ok(super::recover::PreparedRun::start(self, root))
+        Ok(super::recover::PreparedExarchate::start(self, root))
     }
 }
 
 fn live(mut agent: Agent) -> Vec<String> {
     let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| agent.run()))
         .unwrap_or_else(|payload| {
-            let failure = format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload));
+            let failure = panicked(&payload);
             let reason = Cause::Panicked(failure.clone());
             agent
                 .emitter()
@@ -170,7 +168,7 @@ fn live(mut agent: Agent) -> Vec<String> {
 fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
     let writer = agent.emitter().clone();
-    let run = Arc::clone(address.run());
+    let run = Arc::clone(address.exarchate());
     let mut failures = agent.end(reason.clone());
     let mut fault = None;
     if let Some(failure) = writer.fault() {
@@ -193,7 +191,8 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
         },
     );
     if let Some(parent) = address.parent() {
-        AgentAddress::new(Arc::clone(parent), Arc::clone(address.run())).queue_join(address.id());
+        AgentAddress::new(Arc::clone(parent), Arc::clone(address.exarchate()))
+            .queue_join(address.id());
     }
     failures
 }
@@ -234,7 +233,7 @@ fn prepare(
         .map_err(|why| failure(EngineStep::Starting, why.into_disconnect()))?;
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, fleet.log.scope()),
+        None => fleet.launch.root(id, called, fleet.exarchate.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called, listens),
     };
     PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
@@ -265,7 +264,7 @@ pub(crate) fn admitted(
         return Err(agent_failure(AgentFailure::NoFuel));
     }
     let provider = chosen(by, model)?;
-    let name = (by.fleet.log.reserve(Some(name)))
+    let name = (by.fleet.exarchate.reserve(Some(name)))
         .map_err(|why| recording(&why))?
         .map_err(agent_failure)?;
     Ok((name, provider))
@@ -315,7 +314,7 @@ pub(super) fn human_child(
     within: &Scope,
 ) -> Result<(), Unavailable> {
     let prepared = fleet
-        .log
+        .exarchate
         .reserve(requested)?
         .map_err(agent_failure)
         .and_then(|name| {
@@ -388,7 +387,7 @@ fn birth(
     };
     let log = AgentLog::born(
         mailbox.emitter(),
-        fleet.launch.run_dir(),
+        fleet.launch.dir(),
         &child.started,
         &commit,
         context,
@@ -396,7 +395,7 @@ fn birth(
     let owner = child.into_owner(fleet.clone(), mailbox, log);
     crate::crash::hit(crate::crash::Point::BirthBound);
     let ready = fleet
-        .log
+        .exarchate
         .certify(commit.number())
         .and_then(|()| owner.attach())
         .and_then(|()| owner.admit());

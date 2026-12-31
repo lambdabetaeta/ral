@@ -3,8 +3,8 @@
 use super::surface::SurfaceApplier;
 use super::*;
 use crate::agent::testkit::{here, records_after};
-use crate::bus::{Emitter, Run};
 use crate::card::{Change, Row, Tag};
+use crate::exarchate::{Emitter, Exarchate};
 use crate::record::{AgentId, Decision, Record, Started, ViewEvent};
 use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::carrier::{Host as _, IdentityTransport, Transport as _};
@@ -712,7 +712,7 @@ fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
         machine: false,
         system: String::new(),
     };
-    let (run, _) = Run::start(&dir, &root, starting).unwrap();
+    let (run, _) = Exarchate::start(&dir, &root, starting).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach_for_test("surface", None, &root.child())
@@ -724,10 +724,10 @@ fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
 /// surface to the row.
 fn surfaced(engine: &IdentityTransport, cmd: &str) -> Vec<Record> {
     with_recorder(|recorder| {
-        let since = here(recorder.run());
+        let since = here(recorder.exarchate());
         let result = run_shell_direct(engine, cmd, 30, &recorder);
         assert_eq!(result.exit, 0, "{cmd}: {}", stderr(&result));
-        records_after(recorder.run(), since)
+        records_after(recorder.exarchate(), since)
     })
 }
 
@@ -919,7 +919,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     let path = shown(root.join("lib.ral"));
     let engine = under(reading_all_but(&root));
     with_recorder(|recorder| {
-        let since = here(recorder.run());
+        let since = here(recorder.exarchate());
         let mut applier = SurfaceApplier::new(recorder.clone());
         let source = format!("let never_bound = 1\nuse '{path}'");
         let within = SessionScope::default().child();
@@ -939,7 +939,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
         assert_eq!(check.fields.get("path"), Some(&path));
         report::record_trail(&trail, &applier, &SessionScope::default());
-        let recorded = observations(&records_after(recorder.run(), since));
+        let recorded = observations(&records_after(recorder.exarchate(), since));
         assert_eq!(recorded, [event.what]);
         assert!(report::rejection(&rendered).contains("no command ran"));
         assert!(!bound(&engine, "never_bound"));
@@ -1349,7 +1349,7 @@ fn a_reply_is_whole_where_no_context_bounds_it() {
 #[test]
 fn a_call_that_is_accounted_for_hears_no_more() {
     with_recorder(|recorder| {
-        let since = here(recorder.run());
+        let since = here(recorder.exarchate());
         let applier = SurfaceApplier::new(recorder.clone());
         let late = applier.listener();
         let _births = applier.finish();
@@ -1357,6 +1357,6 @@ fn a_call_that_is_accounted_for_hears_no_more() {
             Surfaced::Script(ral_core::data::FOValue::Unit),
             &SessionScope::default(),
         );
-        assert_eq!(records_after(recorder.run(), since).len(), 0);
+        assert_eq!(records_after(recorder.exarchate(), since).len(), 0);
     });
 }

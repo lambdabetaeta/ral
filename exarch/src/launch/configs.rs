@@ -114,9 +114,9 @@ impl Configs {
         yes: bool,
     ) -> Result<Option<u64>, String> {
         // Read before `judge` takes it, and asked for only if `judge` writes.
-        let asked = (fleet.log.proposal(agent)).filter(|(at, _)| *at == line);
+        let asked = (fleet.exarchate.proposal(agent)).filter(|(at, _)| *at == line);
         let answer = UserAction::Answer { line, yes };
-        let judged = fleet.log.judge(id, agent, answer);
+        let judged = fleet.exarchate.judge(id, agent, answer);
         let Some(said) = judged.map_err(|why| why.to_string())? else {
             return Ok(None);
         };
@@ -131,12 +131,12 @@ impl Configs {
                 proposal.does.join(" ")
             ),
             Err(why) => {
-                (fleet.log.live()).trouble(format!("your yes to a change of {of}: {why}"));
+                (fleet.exarchate.live()).trouble(format!("your yes to a change of {of}: {why}"));
                 format!("yes to your change of {of}, but it does not hold: {why}")
             }
         };
         // A run that has failed says so itself.
-        Ok(fleet.log.answered(agent, said, &told).or(Some(said)))
+        Ok(fleet.exarchate.answered(agent, said, &told).or(Some(said)))
     }
 
     /// Do what the person was shown, to the file that was shown: the grant first, so that nothing

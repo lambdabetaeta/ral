@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::agent::testkit::{here, human_child, marshalled_child};
-use crate::bus::UserAction;
-use crate::bus::run_commits;
+use crate::exarchate::UserAction;
+use crate::exarchate::all_commits;
 use crate::record::{AgentCommand, FolderChange, Memory, RecordedFolder};
 
 fn told(session: &Agent) -> Vec<String> {
@@ -137,11 +137,11 @@ fn it_is_said_again_after_a_clear() {
         .unwrap();
     // The agent's end must not take the log with it.
     let fleet = session.fleet.clone();
-    let run = fleet.log.clone();
+    let run = fleet.exarchate.clone();
     let since = here(&run);
     let joined = crate::agent::spawn::attend_test(session).unwrap().join();
     assert_eq!(joined, [] as [String; 0]);
-    let records = run_commits(&run, Some(since))
+    let records = all_commits(&run, Some(since))
         .into_iter()
         .flat_map(Commit::into_records);
     let again = records.filter(|record| {

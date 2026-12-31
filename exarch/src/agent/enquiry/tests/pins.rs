@@ -71,7 +71,7 @@ fn a_failed_append_stages_nothing() {
                 take_seed(mailbox, enquiries.fleet);
             }
             let recorder = enquiries.body.log.emitter();
-            let dir = enquiries.fleet.launch.run_dir().clone();
+            let dir = enquiries.fleet.launch.dir().clone();
             let before = dir.read(crate::record::RECORD).unwrap();
             let syncs = recorder.sync_count();
             recorder.fail_after(0);
@@ -103,7 +103,7 @@ fn live_surfaces_record_their_log_twins() {
     };
 
     with_enquiries(|d, _agent| {
-        let since = here(&d.fleet.log);
+        let since = here(&d.fleet.exarchate);
         let read = Observed::Read(ral_core::fact::Read {
             path: "a.rs".into(),
         });
@@ -142,7 +142,7 @@ fn live_surfaces_record_their_log_twins() {
         d.ask(pin_set_req("tasks", "hi")).unwrap();
         d.ask(pin_clear_req("tasks")).unwrap();
 
-        let facts = records_after(&d.fleet.log, since);
+        let facts = records_after(&d.fleet.exarchate, since);
         assert!(
             matches!(facts.as_slice(), [
                 Record::Display(ViewEvent::Observation { deferred: false, .. }),

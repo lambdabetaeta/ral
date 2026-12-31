@@ -1,6 +1,6 @@
 //! The per-run host scratch, its binding, and its two locks.
 
-use super::{App, RunLock};
+use super::{App, ExarchateLock};
 use crate::file_lock::FileLock;
 use ral_core::data::datum::Datum;
 use ral_core::data::json::{from_datum_slice, to_datum_vec};
@@ -39,7 +39,7 @@ enum Hold {
         root: OwnDir,
         item: String,
         lock: Option<FileLock>,
-        _run: RunLock,
+        _run: ExarchateLock,
     },
     #[cfg(any(test, feature = "test-util"))]
     Test(TestDir),
@@ -85,7 +85,7 @@ impl CheckedScratch {
     /// # Errors
     /// If the scratch is in use, or the old directory cannot be retired
     /// (including sharing refusals on Windows).
-    pub(crate) fn open(self, lock: RunLock) -> io::Result<Scratch> {
+    pub(crate) fn open(self, lock: ExarchateLock) -> io::Result<Scratch> {
         let root = cache(self.app)?.make_dir(BINDING)?;
         let _namespace = lock_namespace(&root)?;
         Scratch::bind(&root, lock, &self.stem, true)
@@ -103,7 +103,7 @@ impl Scratch {
     ///
     /// # Errors
     /// If the cache, scratch, binding or their locks cannot be prepared.
-    pub(crate) fn start(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
+    pub(crate) fn start(app: App, run: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
         let root = cache(app)?.make_dir(BINDING)?;
         let (scratch, stem) = {
             let _namespace = lock_namespace(&root)?;
@@ -126,7 +126,7 @@ impl Scratch {
     /// # Errors
     /// If the binding is invalid, the scratch is in use, or the old directory
     /// cannot be retired.
-    pub(crate) fn resumed(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
+    pub(crate) fn resumed(app: App, run: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
         Self::check_resume(app, run)?.open(lock)
     }
 
@@ -136,7 +136,7 @@ impl Scratch {
         Ok(CheckedScratch { app, stem })
     }
 
-    fn bind(root: &OwnDir, run: RunLock, stem: &str, replace: bool) -> io::Result<Self> {
+    fn bind(root: &OwnDir, run: ExarchateLock, stem: &str, replace: bool) -> io::Result<Self> {
         let item = format!("{RUN_PREFIX}{stem}");
         let path = root.path().join(&item);
         let spelling = ral_core::path::utf8(&path).map_err(non_unicode)?.to_owned();
@@ -614,10 +614,11 @@ mod tests {
         crate::tests::with_xdg_home(
             "app::scratch::tests::resume_refuses_a_held_item_then_replaces_only_its_stale_scratch",
             |home| {
-                let run = EXARCH.new_run(home).unwrap().0;
-                let other = EXARCH.new_run(home).unwrap().0;
-                let start =
-                    |run| Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+                let run = EXARCH.new_dir(home).unwrap().0;
+                let other = EXARCH.new_dir(home).unwrap().0;
+                let start = |run| {
+                    Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap()
+                };
                 let scratch = start(&run);
                 let neighbor = start(&other);
                 let binding = run.read(BINDING).unwrap();
@@ -631,7 +632,7 @@ mod tests {
                     .write_new("marker", b"crashed owner", Visibility::Private)
                     .unwrap();
                 let resume =
-                    || Scratch::resumed(EXARCH, &run, RunLock::try_existing(&run).unwrap());
+                    || Scratch::resumed(EXARCH, &run, ExarchateLock::try_existing(&run).unwrap());
                 let held = lock_item(&root, item).unwrap();
                 let error = resume().err().expect("resume cannot steal an item lock");
                 assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -675,7 +676,7 @@ mod tests {
                     "sweep must not disturb a held neighbor"
                 );
                 assert_eq!(
-                    RunLock::try_existing(&run).err().unwrap().kind(),
+                    ExarchateLock::try_existing(&run).err().unwrap().kind(),
                     io::ErrorKind::WouldBlock
                 );
             },
@@ -686,7 +687,7 @@ mod tests {
     fn drop_retires_under_both_locks_and_sweep_preserves_a_held_item() {
         let run = OwnDir::for_test("scratch-run").unwrap();
         let root = OwnDir::for_test("scratch-root").unwrap();
-        let lock = RunLock::try_acquire(&run).unwrap();
+        let lock = ExarchateLock::try_acquire(&run).unwrap();
         let ns = lock_namespace(&root).unwrap();
         let stem = vacant_stem(&root).unwrap();
         let item = format!("{RUN_PREFIX}{stem}");
@@ -701,7 +702,7 @@ mod tests {
         drop(scratch);
         assert!(root.try_stat(&item).unwrap().is_none());
         assert!(root.try_stat(&lock_name(&item)).unwrap().is_none());
-        RunLock::try_existing(&run).unwrap();
+        ExarchateLock::try_existing(&run).unwrap();
         let _ns = lock_namespace(&root).unwrap();
         sweep(&root, "").unwrap();
         assert_eq!(root.list().unwrap().len(), 1);

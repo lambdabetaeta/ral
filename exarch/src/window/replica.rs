@@ -3,7 +3,7 @@
 
 use super::messages::{Past, measured};
 use super::next_line;
-use crate::app::parse_run_name;
+use crate::app::parse_dir_name;
 use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir};
 use std::fs::File;
@@ -72,7 +72,7 @@ impl Replica {
 /// Remove each replica in `folder` that no window holds and that is [`UNUSED`].
 fn sweep(folder: &OwnDir) {
     for Entry { name, stat, .. } in folder.list().into_iter().flatten() {
-        let run = name.strip_suffix(SUFFIX).and_then(parse_run_name);
+        let run = name.strip_suffix(SUFFIX).and_then(parse_dir_name);
         let age = stat.mtime.and_then(|at| at.elapsed().ok());
         if run.is_some()
             && age.is_some_and(|age| age > UNUSED)

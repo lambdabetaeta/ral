@@ -1,8 +1,8 @@
 //! A run listens on a socket named for the run, in a private folder outside file grants.
 
 use super::Ends;
-use super::messages::{ToRun, send};
-use crate::app::{App, WINDOWS, parse_run_name};
+use super::messages::{FromWindow, send};
+use crate::app::{App, WINDOWS, parse_dir_name};
 use crate::failure::one_line;
 use crate::place::Link;
 use crate::record::Token;
@@ -38,7 +38,7 @@ pub(crate) struct Socket {
 
 /// `run`'s place in `folder`.
 fn path_in(folder: &OwnDir, run: &str) -> io::Result<PathBuf> {
-    if parse_run_name(run).is_none() {
+    if parse_dir_name(run).is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             format!("{run:?} is not a name that exarch gives an exarchate"),
@@ -190,7 +190,7 @@ pub(super) fn survey(app: App) -> io::Result<impl Iterator<Item = (String, Optio
     let entries = app.windows()?.list()?;
     Ok(entries.into_iter().filter_map(move |entry| {
         let run = entry.name.strip_suffix(SUFFIX);
-        let run = run.filter(|run| parse_run_name(run).is_some())?;
+        let run = run.filter(|run| parse_dir_name(run).is_some())?;
         match reach(app, run) {
             Err(dead) if dead.kind() == ErrorKind::NotFound => None,
             reached => Some((run.to_owned(), reached.and_then(greeting).ok())),
@@ -318,7 +318,7 @@ pub(super) fn greeting(stream: UnixStream) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
     let mut stream = SocketStream::new(stream, None);
     // Of no shape, so that one who only looks is not counted as a window.
-    let hello = ToRun::Hello {
+    let hello = FromWindow::Hello {
         shape: 0,
         window: Token::mint()?,
         past: None,

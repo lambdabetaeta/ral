@@ -4,7 +4,7 @@
 
 use super::{input_error, reject, required_str};
 use crate::agent::Agent;
-use crate::bus::Uncommitted;
+use crate::exarchate::Uncommitted;
 use crate::record::{ToolResult, ViewEvent};
 use serde_json::Value;
 

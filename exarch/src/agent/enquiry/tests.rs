@@ -3,11 +3,11 @@ use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, post, ral_call, said, single_input};
 use crate::agent::{Agent, TestLaunch};
 use crate::board::Of;
-use crate::bus::AgentAddress;
-use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{Add, BoardRequest, Browse, Name, Page, Pin, Selection, Spec, Start};
+use crate::exarchate::AgentAddress;
+use crate::exarchate::{AgentLog, AgentMailbox, FollowUp, Next, commits};
 use crate::provider::{
     Provider,
     scripted::{Reply, Script},
@@ -37,7 +37,7 @@ fn with_fleet_enquiries<R>(
     let owner = address.as_owner();
     let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet, false);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
-    fleet.log.exit_root(address.id(), Cause::Ended);
+    fleet.exarchate.exit_root(address.id(), Cause::Ended);
     let failures = fleet.join(|who| who.parent().is_some());
     assert!(failures.is_empty(), "helper teardown failed: {failures:?}");
     answer
@@ -62,7 +62,7 @@ fn one_appended_line(dir: &ral_core::own::OwnDir, before: &[u8]) -> Vec<Record> 
     rows.into_iter().map(Record::from).collect()
 }
 
-fn agent_records(emitter: &crate::bus::Emitter) -> Vec<Record> {
+fn agent_records(emitter: &crate::exarchate::Emitter) -> Vec<Record> {
     commits(emitter)
         .into_iter()
         .flat_map(|commit| {
@@ -138,9 +138,12 @@ fn with_spawnable_enquiries<R>(
     with_fleet_enquiries(fuel, |_| {}, f)
 }
 
-fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::PostDetail>) {
+fn next_input(
+    mailbox: &mut AgentMailbox,
+    fleet: &Fleet,
+) -> (Post, Option<crate::exarchate::PostDetail>) {
     let root = mailbox.address().who().root().id;
-    let run = fleet.log.clone();
+    let run = fleet.exarchate.clone();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {
         if wait.recv_timeout(Duration::from_secs(10)).is_err() {
@@ -173,8 +176,8 @@ fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
                 sender: Sender::Report { child },
                 ..
             },
-            Some(crate::bus::PostDetail::Ended(_)),
-        ) => crate::agent::testkit::ended(&fleet.log, child),
+            Some(crate::exarchate::PostDetail::Ended(_)),
+        ) => crate::agent::testkit::ended(&fleet.exarchate, child),
         _ => panic!("expected a helper's report"),
     }
 }

@@ -1,7 +1,7 @@
 //! Admitting an offered input before committing what it becomes.
 
 use crate::agent::EngineState;
-use crate::bus::PostDetail;
+use crate::exarchate::PostDetail;
 use crate::record::{
     Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage, ViewEvent,
     Voice, joined,

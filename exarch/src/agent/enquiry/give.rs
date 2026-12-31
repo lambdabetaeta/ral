@@ -36,7 +36,7 @@ impl Dispatch<'_> {
         }
         // Only the kind: the error names paths of the host.
         let unkept = |why: OwnError| GiveFailure::Unkept(why.kind());
-        let run = self.fleet.launch.run_dir();
+        let run = self.fleet.launch.dir();
         let files = run.make_dir(FILES).map_err(unkept)?;
         let held: u64 = (files.list().map_err(unkept)?.iter())
             .map(|entry| entry.stat.len)

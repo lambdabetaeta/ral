@@ -4,7 +4,7 @@
 //!
 //! One structure, one fold, everything else a projection. [`Context`] holds a
 //! [`Tree`] of turns and of the gists over them: a turn is either *here*, its
-//! records in memory, or *gone*, with the byte ranges of the run log that hold
+//! records in memory, or *gone*, with the byte ranges of the log that hold
 //! them. The context sent to the provider, its weight and the copied lines are
 //! all pure functions of it.
 //!
@@ -12,7 +12,7 @@
 //! through untouched: this fold projects the protocol subsequence alone.
 //!
 //! A gist replaces covered turns in requests; the original turns can still be read.
-//! Rewound turns leave the tree; only the run log keeps them, for people.
+//! Rewound turns leave the tree; only the log keeps them, for people.
 //! A `mnemon` helper's ids go on from its actor's.
 
 mod copied;
@@ -69,7 +69,7 @@ pub struct Context {
     agent: AgentId,
     /// Reading a range of the `record.jsonl` still being appended to is safe: a
     /// reader gets a [`Locus`] only once its whole record is written.
-    run_dir: OwnDir,
+    dir: OwnDir,
     tree: Tree,
     /// The highest turn id given out, one left behind at a birth included.
     last: u64,
@@ -175,10 +175,10 @@ fn is_picture(record: &Recorded<Transcript>) -> bool {
 }
 
 impl Context {
-    fn new(agent: AgentId, run_dir: OwnDir) -> Self {
+    fn new(agent: AgentId, dir: OwnDir) -> Self {
         Self {
             agent,
-            run_dir,
+            dir,
             tree: Tree::default(),
             last: 0,
             state: State::default(),
@@ -199,12 +199,12 @@ impl Context {
     /// Names the first row no live session could have written there.
     pub(crate) fn born<'a>(
         agent: AgentId,
-        run_dir: OwnDir,
+        dir: OwnDir,
         rows: impl IntoIterator<Item = &'a Recorded<Record>>,
         actor: Option<&Self>,
         began: Option<&str>,
     ) -> Result<Self, Refusal> {
-        let mut context = Self::new(agent, run_dir);
+        let mut context = Self::new(agent, dir);
         context.began = began.map(|at| {
             ChatMessage::system(format!(
                 "This agent began at {at}. That was then: ask `date` for the present time."
@@ -220,8 +220,8 @@ impl Context {
         Ok(context)
     }
 
-    pub(crate) fn run_dir(&self) -> &OwnDir {
-        &self.run_dir
+    pub(crate) fn dir(&self) -> &OwnDir {
+        &self.dir
     }
 
     pub(super) fn agent(&self) -> AgentId {

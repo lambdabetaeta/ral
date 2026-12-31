@@ -3,7 +3,7 @@
 //!
 //! [`Agent::deliberate`]: super::Agent::deliberate
 
-use crate::bus::Uncommitted;
+use crate::exarchate::Uncommitted;
 use crate::failure::ContextFailure;
 use crate::provider::ProviderError;
 use crate::record::Unavailable;

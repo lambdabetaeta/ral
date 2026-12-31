@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
+use exarch::exarchates;
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, ModelSelection, UpstreamList};
-use exarch::runs;
-use exarch::window::LiveRun;
+use exarch::window::LiveExarchate;
 use ral_core::path::{shown, shown_at_home};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
@@ -668,8 +668,8 @@ pub(crate) struct ConversationRow {
     pub(crate) options: StartOptions,
 }
 
-impl From<runs::RunSummary> for ConversationRow {
-    fn from(entry: runs::RunSummary) -> Self {
+impl From<exarchates::Summary> for ConversationRow {
+    fn from(entry: exarchates::Summary) -> Self {
         let folders = entry.folders.into_iter().flatten();
         let runtime = if entry.machine {
             RuntimeMode::Vm
@@ -705,8 +705,8 @@ pub(crate) struct ElsewhereRow {
     pub(crate) unfit: Option<String>,
 }
 
-impl From<LiveRun> for ElsewhereRow {
-    fn from(run: LiveRun) -> Self {
+impl From<LiveExarchate> for ElsewhereRow {
+    fn from(run: LiveExarchate) -> Self {
         let (folder, model, works, unfit) = match run.told() {
             Ok((folder, model, works)) => (folder, model, works, None),
             Err(why) => ("", None, false, Some(why.to_owned())),
@@ -716,7 +716,7 @@ impl From<LiveRun> for ElsewhereRow {
             model: model.map(str::to_owned),
             works,
             unfit,
-            run: run.run,
+            run: run.name,
         }
     }
 }
@@ -1044,7 +1044,7 @@ mod tests {
             read_only: true,
             withdrawn: None,
         };
-        let entry = runs::RunSummary {
+        let entry = exarchates::Summary {
             name: "a-run".into(),
             run: "/state/a-run".into(),
             machine: true,

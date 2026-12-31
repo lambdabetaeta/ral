@@ -5,7 +5,7 @@
 mod driver;
 
 use self::driver::{Action, Child, Fixture};
-use crate::app::{BOARD, RunLock};
+use crate::app::{BOARD, ExarchateLock};
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
     AgentCommand, AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded,
@@ -22,7 +22,7 @@ const SEED: &str = "resume this run";
 const LATER: &str = "appended after capture";
 
 fn scan(run: &OwnDir) -> recover::ValidatedTree {
-    let _lock = RunLock::try_existing(run).unwrap();
+    let _lock = ExarchateLock::try_existing(run).unwrap();
     recover::scan(run.open_update(RECORD).unwrap(), run)
         .unwrap_or_else(|error| panic!("cannot scan {run}: {error}"))
 }
@@ -137,7 +137,7 @@ fn kill_during_scratch_binding_leaves_an_unpublished_run() {
     assert!(run.try_stat("scratch").unwrap().is_some());
     assert!(run.try_stat(RECORD).unwrap().is_none());
     assert!(run.try_stat(SIDECAR).unwrap().is_none());
-    drop(RunLock::try_existing(&run).unwrap()); // SIGKILL releases the run lock
+    drop(ExarchateLock::try_existing(&run).unwrap()); // SIGKILL releases the run lock
 }
 
 #[test]
@@ -721,7 +721,7 @@ fn certified(run: &OwnDir) -> Cursor {
 
 fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> OwnDir {
     let run = fixture.make_run(name);
-    let _lock = RunLock::try_acquire(&run).unwrap();
+    let _lock = ExarchateLock::try_acquire(&run).unwrap();
     run.write_new(
         "scratch",
         &source.read("scratch").unwrap(),

@@ -7,7 +7,7 @@ use super::replica::Replica;
 use super::socket::{Reading, SocketStream};
 use super::start::named;
 use super::{Ends, Opening, Window, WindowEvent, WindowLog, begin, greeted, socket};
-use crate::app::{App, EXARCH, ManagedRun, RunLock, parse_run_name};
+use crate::app::{App, EXARCH, ExarchateDir, ExarchateLock, parse_dir_name};
 use crate::clock;
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
@@ -81,9 +81,9 @@ pub(crate) enum Machine {
 }
 
 /// A run that lives, and what it says of itself, or why that is not known.
-pub struct LiveRun {
+pub struct LiveExarchate {
     /// Its name where it lives.
-    pub run: String,
+    pub name: String,
     greeting: Result<Greeting, String>,
 }
 
@@ -156,15 +156,15 @@ impl Machine {
     }
 
     /// Those that live there; `asks` if ssh may ask for a password first.
-    fn runs(&self, asks: bool) -> Result<Vec<LiveRun>, String> {
+    fn living(&self, asks: bool) -> Result<Vec<LiveExarchate>, String> {
         let runs = match self {
             Self::Here(app) => (socket::survey(*app).map_err(|why| why.to_string())?).collect(),
             Self::At { name, place } => {
                 listed(place, asks).map_err(|why| format!("the place '{name}': {why}"))?
             }
         };
-        let living = |(run, greeting): (String, Option<String>)| LiveRun {
-            run,
+        let living = |(run, greeting): (String, Option<String>)| LiveExarchate {
+            name: run,
             greeting: greeting
                 .ok_or_else(|| "it does not answer".into())
                 .and_then(|line| greeted(line.into_bytes()).map_err(|why| why.to_string())),
@@ -175,17 +175,17 @@ impl Machine {
     /// The one run that `wanted` means, or the only one there is.
     pub(crate) fn chosen(&self, wanted: Option<&str>) -> Result<String, String> {
         if let Some(run) = wanted
-            && parse_run_name(run).is_some()
+            && parse_dir_name(run).is_some()
         {
             return Ok(run.to_owned());
         }
-        let mut runs = self.runs(true)?;
+        let mut runs = self.living(true)?;
         let there = self.there();
         if runs.is_empty() {
             return Err(format!("no exarchate lives {there}"));
         }
-        let list = |runs: &[LiveRun]| {
-            let lines: Vec<String> = runs.iter().map(LiveRun::line).collect();
+        let list = |runs: &[LiveExarchate]| {
+            let lines: Vec<String> = runs.iter().map(LiveExarchate::line).collect();
             lines.join("\n")
         };
         if let Some(wanted) = wanted {
@@ -198,7 +198,7 @@ impl Machine {
             }
         }
         if let [one] = &runs[..] {
-            return Ok(one.run.clone());
+            return Ok(one.name.clone());
         }
         Err(format!(
             "which of these? Give a folder's name, or the beginning of an exarchate's own:\n{}",
@@ -258,7 +258,7 @@ pub fn reopen(
     store: &Mutex<CredentialStore>,
     notify: impl Fn() + Send + 'static,
 ) -> Result<Opening, String> {
-    let found = ManagedRun::named(run.as_ref())?;
+    let found = ExarchateDir::named(run.as_ref())?;
     let opening = if let Ok(ends) = Machine::Here(found.app).dial(&named(run)) {
         Opening::on(ends, None, notify)
     } else {
@@ -298,7 +298,7 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
         match left.and_then(|left| window.within(left)) {
             Some(WindowEvent::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
             Some(WindowEvent::Ended) => {
-                return Ok((wrong, dissolved(window.run(), window.log())));
+                return Ok((wrong, dissolved(window.dir(), window.log())));
             }
             None | Some(WindowEvent::Lost(_)) => {
                 return Err(wrong + UNSAID);
@@ -324,8 +324,8 @@ pub fn places() -> Result<Vec<String>, String> {
 ///
 /// # Errors
 /// There is no such place, or it does not list them.
-pub fn elsewhere(place: &str) -> Result<Vec<LiveRun>, String> {
-    Machine::at(place)?.runs(false)
+pub fn elsewhere(place: &str) -> Result<Vec<LiveExarchate>, String> {
+    Machine::at(place)?.living(false)
 }
 
 /// A stream to the exarchate `run` at `place`, for an app, whose window heals from the start.
@@ -338,7 +338,7 @@ pub fn reach(
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Result<Opening, String> {
     // It becomes a word of a command line there.
-    if parse_run_name(run).is_none() {
+    if parse_dir_name(run).is_none() {
         return Err(format!("{run:?} is no exarchate's name"));
     }
     let machine = Machine::at(place)?;
@@ -364,7 +364,7 @@ fn listed(place: &Place, asks: bool) -> io::Result<Vec<(String, Option<String>)>
         if line == END {
             return Ok(runs);
         }
-        let run = (line.split_once(' ')).filter(|(run, _)| parse_run_name(run).is_some());
+        let run = (line.split_once(' ')).filter(|(run, _)| parse_dir_name(run).is_some());
         let Some((run, greeting)) = run else {
             let said = one_line(line);
             return Err(io::Error::other(format!("it answers with {said:?}")));
@@ -377,7 +377,7 @@ fn listed(place: &Place, asks: bool) -> io::Result<Vec<(String, Option<String>)>
     ))
 }
 
-impl LiveRun {
+impl LiveExarchate {
     /// Its folder, its model if it has an agent, and whether that works.
     ///
     /// # Errors
@@ -393,7 +393,7 @@ impl LiveRun {
 
     /// Whether `wanted` is its folder, that one's name, or the beginning of its own.
     fn answers_to(&self, wanted: &str) -> bool {
-        self.run.starts_with(wanted)
+        self.name.starts_with(wanted)
             || self.greeting.as_ref().is_ok_and(|greeting| {
                 let folder = greeting.run_info.folder.as_str();
                 folder == wanted || ral_core::path::basename(folder) == wanted
@@ -418,14 +418,14 @@ impl LiveRun {
                 format!("{}  {doing}", run_info.folder)
             }
         };
-        one_line(&format!("{}  {said}", self.run))
+        one_line(&format!("{}  {said}", self.name))
     }
 }
 
 /// `exarch list`.
 pub(crate) fn list(at: Option<String>) -> Result<(), String> {
     let machine = Machine::named(at)?;
-    let runs = machine.runs(true)?;
+    let runs = machine.living(true)?;
     if runs.is_empty() {
         ral_core::errln!("no exarchate lives {}", machine.there());
     }
@@ -448,7 +448,8 @@ pub(crate) fn restored(log: &WindowLog) -> &'static str {
 pub(crate) fn dissolved(run: &str, log: &WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if log.said() {
-        let _ = ManagedRun::named(run.as_ref()).map(|it| RunLock::by(&it.run, RunLock::deadline()));
+        let _ = ExarchateDir::named(run.as_ref())
+            .map(|it| ExarchateLock::by(&it.dir, ExarchateLock::deadline()));
     }
     format!("The exarchate is dissolved{}.", restored(log))
 }

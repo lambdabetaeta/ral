@@ -4,7 +4,7 @@ use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
-use crate::bus::{AgentLog, FollowUp, OfferedItem, OfferedItems};
+use crate::exarchate::{AgentLog, FollowUp, OfferedItem, OfferedItems};
 use crate::failure::{AgentFailure, ContextFailure, EngineStep};
 use crate::provider::PickByName;
 use crate::provider::state::{self, State};
@@ -171,7 +171,7 @@ fn switch_model(
         Ok(client) => {
             let follow_up = FollowUp::Model(client.selected().clone());
             if let Some(line) = take(offered, &mut body.log, follow_up, Vec::new())? {
-                let certified = fleet.log.certify(line);
+                let certified = fleet.exarchate.certify(line);
                 save_switch(fleet, line, client.selected(), &certified);
                 certified?;
                 body.client = client;
@@ -205,7 +205,7 @@ fn save_switch(
         Ok(())
     });
     if let Err(why) = saved {
-        fleet.log.live().trouble(format!(
+        fleet.exarchate.live().trouble(format!(
             "the choice of {} is not saved, so the next launch opens on the one before: {why}",
             selected.model
         ));

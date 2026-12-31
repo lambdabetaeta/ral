@@ -16,7 +16,7 @@ use super::{Asker, failure, refuse};
 /// As [`super::agents::answer`]: only a post is an act.
 pub(super) fn answer(by: Asker<'_>, asked: BoardRequest) -> (Result<FOValue, Error>, Option<Act>) {
     let find = |topic, before| {
-        let found = (by.actor.run().board()).find(by.actor.id(), &topic, before);
+        let found = (by.actor.exarchate().board()).find(by.actor.id(), &topic, before);
         found.map_err(|why| failure(&why.into()))
     };
     let answer = match asked {

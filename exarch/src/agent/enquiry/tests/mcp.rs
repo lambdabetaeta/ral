@@ -37,7 +37,7 @@ fn run(agent: &mut Agent, source: &str, timeout_secs: u64) -> String {
 }
 
 fn record(agent: &Agent) -> String {
-    let bytes = agent.fleet.launch.run_dir().read(crate::record::RECORD);
+    let bytes = agent.fleet.launch.dir().read(crate::record::RECORD);
     String::from_utf8(bytes.unwrap()).unwrap()
 }
 
@@ -70,7 +70,7 @@ fn the_helps_examples_run_and_a_call_is_in_the_log_before_it_is_sent() {
         "{}\necho \"got $r[text] $v[n]\"",
         example("mcp-call", &address)
     );
-    let log = agent.fleet.launch.run_dir().clone();
+    let log = agent.fleet.launch.dir().clone();
     let text = std::thread::scope(|threads| {
         let ran = threads.spawn(|| run(&mut agent, &source, 60));
         for _ in 0..4 {
@@ -248,7 +248,7 @@ fn a_listener_is_born_at_the_cursor_its_server_gives_and_not_for_an_event_it_has
         let told = run(&mut agent, &listen("ear", &address, &grant, "`inherit"), 60);
         assert_eq!(listeners(&agent), usize::from(born), "{told}");
     }
-    let ear = agent.fleet.log.named("ear").unwrap();
+    let ear = agent.fleet.exarchate.named("ear").unwrap();
     let on = ear.inspect(|view| view.listening().cloned()).unwrap();
     assert_eq!(on.unwrap().cursor, "c0");
     assert!(ear.who().listens() && ear.who().fuel == 0);

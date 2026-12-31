@@ -11,7 +11,7 @@ use crate::window::{
     self,
     attach::{Machine, dissolved, restored},
 };
-use crate::{app, boot, cli, product, runs, tui};
+use crate::{app, boot, cli, exarchates, product, tui};
 use clap::ArgMatches;
 use ral_core::io::terminal::TerminalState;
 use ral_core::process::until_a_signal;
@@ -28,9 +28,9 @@ pub(super) fn windowed(
 ) -> Result<(), String> {
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let deadline = app::RunLock::deadline();
+    let deadline = app::ExarchateLock::deadline();
     let run = super::resumed_run(&launch, &cwd, deadline)?;
-    let folder = runs::works_in(run.as_ref(), &cwd);
+    let folder = exarchates::works_in(run.as_ref(), &cwd);
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {
         let project = app::EXARCH.existing_project(folder.as_path());
@@ -129,7 +129,7 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     let (account_store, provider_source) = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
         Machine::Here(app) => {
-            let project = app.project_of_run(&run);
+            let project = app.project_of(&run);
             let account_store = product.account_store_of(project, Run::Starting);
             let live = |store| ProviderSource::Live(ProviderStores::new(store, app));
             let provider_source = account_store.swept().map(live);
@@ -155,7 +155,7 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     };
     let reread = || {
         if let Machine::Here(app) = &machine {
-            let now = product.account_store_of(app.project_of_run(&run), Run::Living);
+            let now = product.account_store_of(app.project_of(&run), Run::Living);
             account_store.restate(now.stated());
         }
     };
@@ -185,7 +185,7 @@ fn watch(
     let ours = launcher.is_some_and(|(_, ours)| ours);
     let launcher = launcher.map(|(launcher, _)| launcher);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let window::messages::RunInfo { run, alone, .. } = window.run_info().clone();
+    let window::messages::ExarchateInfo { run, alone, .. } = window.info().clone();
     let name = window::start::named(&run);
     let started = window.started();
     let dial = || match &alone {

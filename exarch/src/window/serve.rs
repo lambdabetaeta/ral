@@ -1,18 +1,18 @@
-//! The hub sends each window the log's lines, and what [`crate::bus::Live`] holds beside them.
+//! The hub sends each window the log's lines, and what [`crate::exarchate::Live`] holds beside them.
 //! It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
 use super::accounts::{Answer, Question, answer};
 use super::messages::{
-    Greeting, NumberedAction, Past, RunInfo, SHAPE, Session, ToRun, ToWindow, measured, send,
-    shape_of,
+    ExarchateInfo, FromWindow, Greeting, NumberedAction, Past, SHAPE, Session, ToWindow, measured,
+    send, shape_of,
 };
 use super::socket::{Socket, SocketStream, UnixListener};
 use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{ActionId, AgentDirectory, SentStates, UserAction};
 use crate::app::now_unix_ms;
-use crate::bus::IdleLimit;
+use crate::exarchate::IdleLimit;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
 use crate::record::{Token, Unavailable};
@@ -40,8 +40,8 @@ pub(crate) struct Hub {
     directory: AgentDirectory,
     reread: Reread,
     provider_source: Arc<ProviderSource>,
-    run_info: RunInfo,
-    /// Taken under [`crate::bus::Live`]'s lock, and never held while that one is taken.
+    run_info: ExarchateInfo,
+    /// Taken under [`crate::exarchate::Live`]'s lock, and never held while that one is taken.
     state: Mutex<State>,
 }
 
@@ -109,7 +109,7 @@ impl Hub {
     pub(crate) fn new(
         directory: AgentDirectory,
         provider_source: Arc<ProviderSource>,
-        run_info: RunInfo,
+        run_info: ExarchateInfo,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
@@ -145,7 +145,7 @@ impl Hub {
             (thread::Builder::new().spawn(move || listen(&handle, &listener))).map(drop)
         });
         if listening.is_err() {
-            self.end_run();
+            self.end();
         }
         let done = body(&handle);
         drop(handle);
@@ -156,8 +156,8 @@ impl Hub {
             .and(done)
     }
 
-    pub(crate) fn end_run(&self) {
-        self.directory.end_run();
+    pub(crate) fn end(&self) {
+        self.directory.end();
     }
 
     /// As [`AgentDirectory::end_unless_said_since`].
@@ -240,7 +240,7 @@ impl Hub {
         let mut output = BufWriter::new(output);
         let hello = next_line(&mut input)?.unwrap_or_default();
         let (window, past) = match serde_json::from_slice(&hello) {
-            Ok(ToRun::Hello {
+            Ok(FromWindow::Hello {
                 shape: SHAPE,
                 window,
                 past,
@@ -268,7 +268,9 @@ impl Hub {
         };
         let log = match self.directory.record() {
             Ok(log) => log,
-            Err(why) => return refuse(output, format!("the run's log cannot be read: {why}")),
+            Err(why) => {
+                return refuse(output, format!("the exarchate's log cannot be read: {why}"));
+            }
         };
         let mut told = WindowProgress::default();
         if let Some(Past::Rejoin(rejoin)) = &past {
@@ -349,10 +351,10 @@ impl Hub {
         mut input: impl BufRead,
         certify: &Sender<u64>,
     ) -> io::Result<()> {
-        while let Some(word) = read_to_run(&mut input)? {
+        while let Some(word) = read_word(&mut input)? {
             let line = match word {
-                ToRun::Hello { .. } => return Err(broken("the window said hello twice")),
-                ToRun::NumberedAction(action) => {
+                FromWindow::Hello { .. } => return Err(broken("the window said hello twice")),
+                FromWindow::NumberedAction(action) => {
                     let asked = action.number;
                     let agrees = matches!(action.action, UserAction::Answer { yes: true, .. });
                     let line = self.act(window.clone(), action).unwrap_or_else(|why| {
@@ -365,23 +367,23 @@ impl Hub {
                     }
                     line
                 }
-                ToRun::Sync(line) => Some(line),
-                ToRun::Accounts { gone } => {
+                FromWindow::Sync(line) => Some(line),
+                FromWindow::Accounts { gone } => {
                     if let (Some(gone), Some(stores)) = (gone, self.provider_source.stores()) {
                         stores.store.lock_ignore_poison().suspend(&gone);
                     }
                     self.answer_aside(None);
                     None
                 }
-                ToRun::Ask {
+                FromWindow::Ask {
                     number: asked,
                     question,
                 } => {
                     self.answer_aside(Some((number, asked, question)));
                     None
                 }
-                ToRun::Quit {} => {
-                    self.directory.end_run();
+                FromWindow::Quit {} => {
+                    self.directory.end();
                     None
                 }
             };
@@ -472,7 +474,7 @@ impl Hub {
             if io::copy(&mut (&mut log).take(due), &mut out)? != due {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "the run log is shorter than the run says",
+                    "the exarchate's log is shorter than it says",
                 ));
             }
             for word in &words {
@@ -542,7 +544,7 @@ fn refuse(mut out: impl Write, why: String) -> io::Result<()> {
 }
 
 /// The window's next word, or `None` once it has no more.
-fn read_to_run(input: &mut impl BufRead) -> io::Result<Option<ToRun>> {
+fn read_word(input: &mut impl BufRead) -> io::Result<Option<FromWindow>> {
     let line = next_line(input)?;
     line.map(|line| serde_json::from_slice(&line))
         .transpose()
@@ -607,7 +609,7 @@ mod tests {
                 unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
                 let host = testkit::host(testkit::trunk(false));
                 let provider_source = Arc::new(ProviderSource::scripted([]));
-                let run_info = RunInfo::for_test(BTreeMap::new());
+                let run_info = ExarchateInfo::for_test(BTreeMap::new());
                 let hub = Hub::new(host.directory(), provider_source, run_info, unread());
                 host.directory()
                     .live()
@@ -617,7 +619,7 @@ mod tests {
                 let come = |_: &Arc<HubHandle>| {
                     let mut window = thread::scope(|scope| {
                         let _following = scope.spawn(|| hub.await_roots(IdleLimit::Never));
-                        let _end = Finally(|| hub.end_run());
+                        let _end = Finally(|| hub.end());
                         let mut window = attach::living(EXARCH, RUN)?.expect("it lives");
                         assert!(matches!(window.within(WAIT), Some(WindowEvent::Born(_))));
                         Ok::<_, String>(window)
@@ -669,7 +671,7 @@ mod tests {
         });
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::Live(stores));
-        let run_info = RunInfo::for_test(BTreeMap::new());
+        let run_info = ExarchateInfo::for_test(BTreeMap::new());
         let hub = Hub::new(host.directory(), provider_source, run_info, reread);
         let began = Instant::now();
         hub.host(|_| {
@@ -678,15 +680,15 @@ mod tests {
             let served = Arc::clone(&hub);
             let serving = thread::spawn(move || served.serve(from_window, to_window, true));
             let words = [
-                ToRun::Hello {
+                FromWindow::Hello {
                     shape: SHAPE,
                     window: Token::mint().unwrap(),
                     past: None,
                 },
-                ToRun::Accounts {
+                FromWindow::Accounts {
                     gone: Some("openrouter".into()),
                 },
-                ToRun::Quit {},
+                FromWindow::Quit {},
             ];
             for word in &words {
                 send(&mut to_run, word).unwrap();
@@ -712,8 +714,8 @@ mod tests {
     fn a_delta_and_its_line_in_one_round_leave_nothing_but_a_beat_to_tell() {
         let mut agent = testkit::trunk(false);
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(BTreeMap::new());
-        let directory = AgentDirectory::new(Arc::clone(&agent.fleet.log));
+        let run_info = ExarchateInfo::for_test(BTreeMap::new());
+        let directory = AgentDirectory::new(Arc::clone(&agent.fleet.exarchate));
         let hub = Hub::new(directory.clone(), provider_source, run_info, unread());
         let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let log = &mut agent.body.log;
@@ -738,9 +740,9 @@ mod tests {
     #[test]
     fn the_last_certification_is_told_before_the_end() {
         let agent = testkit::trunk(false);
-        let run = &agent.fleet.log;
+        let run = &agent.fleet.exarchate;
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(BTreeMap::new());
+        let run_info = ExarchateInfo::for_test(BTreeMap::new());
         let directory = AgentDirectory::new(Arc::clone(run));
         let hub = Hub::new(directory, provider_source, run_info, unread());
         let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
@@ -768,7 +770,7 @@ mod tests {
     fn an_idle_exarchate_is_ended_by_whoever_waits_for_it() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = RunInfo::for_test(BTreeMap::new());
+        let run_info = ExarchateInfo::for_test(BTreeMap::new());
         let hub = Hub::new(host.directory(), provider_source, run_info, unread());
         let idle = IdleLimit::After(Duration::from_millis(30));
         assert_eq!(hub.await_roots(idle), None);
@@ -782,7 +784,7 @@ mod tests {
         let hub = Hub::new(
             host.directory(),
             provider_source,
-            RunInfo::for_test(BTreeMap::new()),
+            ExarchateInfo::for_test(BTreeMap::new()),
             unread(),
         );
         let _ = hub.change(|state| state.replies.insert(1, Vec::new()));

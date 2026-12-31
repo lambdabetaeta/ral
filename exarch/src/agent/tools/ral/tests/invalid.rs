@@ -24,9 +24,9 @@ fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
     let mut session = Agent::for_test("system").unwrap();
     let input = json!({ "description": "no command" });
     owe_call(&mut session, &input);
-    let since = here(&session.fleet.log);
+    let since = here(&session.fleet.exarchate);
     call(&mut session, &input).unwrap();
-    let records = records_after(&session.fleet.log, since);
+    let records = records_after(&session.fleet.exarchate, since);
     assert!(
         matches!(
             records.as_slice(),

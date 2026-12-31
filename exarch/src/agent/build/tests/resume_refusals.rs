@@ -38,7 +38,7 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
     assert!(
         refused
             .to_string()
-            .contains("where the run's agents worked"),
+            .contains("where the exarchate's agents worked"),
         "{refused}"
     );
     assert_eq!(dir.read(RECORD).unwrap(), before);
@@ -67,7 +67,7 @@ fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     assert!(
         refused
             .to_string()
-            .contains("where the run's agents worked"),
+            .contains("where the exarchate's agents worked"),
         "{refused}"
     );
     assert_eq!(factory.dialled(), 0);

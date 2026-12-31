@@ -1,7 +1,7 @@
 //! The table of who may ask for what, and the only maker of [`Allowed`].
 
-use crate::bus::AgentIdentity;
 use crate::enquiry::{Ask, Request};
+use crate::exarchate::AgentIdentity;
 use crate::failure::{AgentFailure, ExarchFailure};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;

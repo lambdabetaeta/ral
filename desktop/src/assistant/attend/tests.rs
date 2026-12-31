@@ -1237,7 +1237,7 @@ fn one_elsewhere_with_another_session_is_left_before_any_words_are_sent() {
     scenario.spare.push(Script::new());
     scenario.before = Box::new(|host| {
         host.another_window()(AgentCommand::New { name: None });
-        let log = host.run_dir().path().join("record.jsonl");
+        let log = host.dir().path().join("record.jsonl");
         let born = || {
             let log = std::fs::read_to_string(&log).unwrap();
             (log.matches("\"started\":{").count() == 2).then_some(())

@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
-use crate::bus::Uncommitted;
+use crate::exarchate::Uncommitted;
 use crate::provider::ProviderSource;
 use crate::provider::scripted::Script;
 use crate::record::{Control, Record, Transcript, ViewEvent};
@@ -47,7 +47,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     let [certified, uncertified] =
         ["certified", "uncertified"].map(|id| writing(id, &dir.path().join(id)));
     open_tool_batch(&mut session, vec![certified.clone(), uncertified.clone()]);
-    let (run, id) = (session.fleet.log.clone(), session.id());
+    let (run, id) = (session.fleet.exarchate.clone(), session.id());
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let sync_then = |name: &'static str, result: std::io::Result<()>| {
@@ -60,7 +60,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     sync_then("certified", Ok(()));
     dispatch(&mut session, certified).unwrap();
     assert_eq!(recorder.sync_count() - before, 1, "not its completion");
-    let commits = crate::bus::commits(&recorder);
+    let commits = crate::exarchate::commits(&recorder);
     let line = commits.iter().find(|commit| {
         let dispatched = |r: &&Record| matches!(r, Record::Transcript(Transcript::ToolDispatched { id }) if id == "certified");
         commit.values().iter().any(dispatched)
@@ -97,7 +97,7 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
     let call = writing("cut-dispatch", &dir.path().join("effect"));
     open_tool_batch(&mut session, vec![call.clone()]);
     let emitter = session.emitter().clone();
-    let run = session.fleet.log.clone();
+    let run = session.fleet.exarchate.clone();
     let root = session.id();
     emitter.before_sync(move || {
         run.exit_root(root, Cause::Cancelled);
@@ -107,7 +107,7 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
         dispatch(&mut session, call),
         Err(Uncommitted::Unavailable(Unavailable::Ended))
     ));
-    let last = crate::bus::commits(&emitter).pop().unwrap();
+    let last = crate::exarchate::commits(&emitter).pop().unwrap();
     assert!(last.values().iter().any(|row| matches!(row,
         Record::Transcript(Transcript::ToolDispatched { id }) if id == "cut-dispatch")));
     emitter.assert_synced_through(last.number());
@@ -317,7 +317,7 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
     let scripts = std::iter::repeat_with(Script::new).take(8);
     launch.policy.provider_source = ProviderSource::scripted(scripts).into();
     let (mut session, _kept) = made(launch);
-    let (log, address) = (session.fleet.log.clone(), session.address().clone());
+    let (log, address) = (session.fleet.exarchate.clone(), session.address().clone());
     let source = r"
         let begin = { |name| attempt { exarch-agents `start [
             prompt: 'x', name: $name, grant: `inherit, model: `inherit, type: `amnemon] } }
@@ -381,11 +381,11 @@ fn a_workers_write_stands_before_its_question<K>(made: impl FnOnce(TestLaunch) -
     let dir = ral_core::own::OwnDir::for_test("gather").unwrap();
     let file = ral_core::path::shown(dir.path().join("wrote"));
     let file = ral_core::syntax::quote_word(&file);
-    let since = here(&session.fleet.log);
+    let since = here(&session.fleet.exarchate);
     let worker = format!("to-string x > {file}; exarch-agents `stop 'ghost'");
     let source = format!("gather {{ await !{{spawn \"asks\" {{ {worker} }}}} }}");
     let told = run(&mut session, &source).text;
-    let rows = records_after(&session.fleet.log, since);
+    let rows = records_after(&session.fleet.exarchate, since);
     let at = |wanted: fn(&ViewEvent) -> bool| {
         (rows.iter()).position(|row| matches!(row, Record::Display(event) if wanted(event)))
     };

@@ -626,7 +626,7 @@ mod tests {
         let label = identity::label(&admitted, &[]);
         let host = testkit::host(testkit::trunk(false));
         let (mut app, _served) = app_for_host(&host);
-        let run = host.run_dir();
+        let run = host.dir();
         let before = run.read(RECORD).unwrap();
         app.prompt_state.set_prompt("/login");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx());

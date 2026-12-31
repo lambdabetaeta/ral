@@ -4,8 +4,9 @@
 //! summary go to stderr.
 
 use crate::SessionInfo;
-use crate::agent_directory::{AgentDirectory, LiveUpdate, SentStates, WORKER_PANIC_PREFIX};
+use crate::agent_directory::{AgentDirectory, LiveUpdate, SentStates};
 use crate::card::{self, FileDiff, Mark, Tag, observation_card};
+use crate::failure::WORKER_PANIC_PREFIX;
 use crate::provider::{ModelSelection, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
@@ -98,7 +99,7 @@ impl<'a> Headless<'a> {
         directory: &AgentDirectory,
         info: &SessionInfo<'_>,
         selected: Option<&ModelSelection>,
-        run_dir: &OwnDir,
+        dir: &OwnDir,
         format: OutputFormat,
     ) -> Result<(), String> {
         // The account id, not a label: a label is relative to a set this banner
@@ -124,7 +125,7 @@ impl<'a> Headless<'a> {
             (OutputFormat::Text, Ok(reply)) => self.write_reply(reply),
             (OutputFormat::Text, Err(_)) => Ok(()),
         };
-        self.note(format_args!("Record: {run_dir}/{}", record::RECORD));
+        self.note(format_args!("Record: {dir}/{}", record::RECORD));
         self.note(format!(
             "[done] {} turns · {:.1}s · {}",
             self.turns,
@@ -140,7 +141,7 @@ impl<'a> Headless<'a> {
     fn attend(&mut self, directory: &AgentDirectory) -> Result<FOValue, String> {
         let live = directory.live();
         let begun = live.begun().commit;
-        let unread = |why: io::Error| format!("the run's log cannot be read: {why}");
+        let unread = |why: io::Error| format!("the exarchate's log cannot be read: {why}");
         let mut log = BufReader::new(directory.record().map_err(unread)?);
         let (mut ledger, mut sent) = (Ledger::new(), SentStates::default());
         while !self.finished() {

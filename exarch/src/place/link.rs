@@ -42,7 +42,7 @@ struct Route {
     name: String,
     place: Place,
     run: Token,
-    run_dir: OwnDir,
+    dir: OwnDir,
 }
 
 /// Makes a run's engines, all where the first one is: they share its scratch, and may be born
@@ -63,28 +63,23 @@ type Stop<'a> = (&'a Scope, Duration);
 pub(crate) fn launch(
     name: &str,
     place: Place,
-    run_dir: OwnDir,
+    dir: OwnDir,
     ceiling: Ceiling,
     stop: &Scope,
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = RemotePath::new(place.cwd.clone());
-    let factory = dialler(name, place, run_dir, stop)?;
+    let factory = dialler(name, place, dir, stop)?;
     let env = Scratch::remote_env(&RemotePath::new(factory.scratch.clone()));
     Ok(LaunchEngine::remote(Arc::new(factory), cwd, env, ceiling))
 }
 
 /// Reach `place`, and learn what every engine there must share.
-fn dialler(
-    name: &str,
-    place: Place,
-    run_dir: OwnDir,
-    stop: &Scope,
-) -> Result<Dialler, LocationError> {
+fn dialler(name: &str, place: Place, dir: OwnDir, stop: &Scope) -> Result<Dialler, LocationError> {
     let route = Route {
         name: name.to_owned(),
         place,
         run: mint(name)?,
-        run_dir,
+        dir,
     };
     // Nobody has the engine yet, so nothing is lost with the link.
     let (first, machine, scratch) = route.dial((stop, Duration::ZERO))?;
@@ -104,7 +99,7 @@ fn dialler(
 pub(crate) fn retire(
     name: &str,
     place: Place,
-    run_dir: OwnDir,
+    dir: OwnDir,
     engines: &[RemoteEngine],
     stop: &Scope,
 ) -> Result<Option<LocationError>, LocationError> {
@@ -115,7 +110,7 @@ pub(crate) fn retire(
         name: name.to_owned(),
         place,
         run: run.clone(),
-        run_dir,
+        dir,
     };
     let unsaid = match route.end(engines, Some((stop, PARTING)))? {
         Ok(()) => None,
@@ -269,7 +264,7 @@ impl Route {
     fn log(&self, link: &Link) {
         let words = link.last_words();
         if !words.is_empty()
-            && let Ok(mut log) = self.run_dir.append(crate::app::ENGINE_LOG)
+            && let Ok(mut log) = self.dir.append(crate::app::ENGINE_LOG)
         {
             let _ = writeln!(log, "{}: {}", self.name, one_line(&words));
         }

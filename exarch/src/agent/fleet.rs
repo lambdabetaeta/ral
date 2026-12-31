@@ -4,7 +4,8 @@ use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 use crate::agent::index::BuiltinIndex;
-use crate::bus::{AgentIdentity, ReportsTo, Run, WORKER_PANIC_PREFIX, panic_msg};
+use crate::exarchate::{AgentIdentity, Exarchate, ReportsTo};
+use crate::failure::panicked;
 use crate::mcp::Address;
 use crate::record::AgentId;
 use ral_core::authority::grant::value::Server;
@@ -56,8 +57,8 @@ impl Recipe {
 }
 
 impl Launch {
-    pub(crate) fn run_dir(&self) -> &OwnDir {
-        &self.policy.run_dir
+    pub(crate) fn dir(&self) -> &OwnDir {
+        &self.policy.dir
     }
 
     pub(crate) fn adopt(&self, who: Arc<AgentIdentity>, thread: ChildThread) {
@@ -138,10 +139,10 @@ impl PreparedFleet {
         }
     }
 
-    pub(super) fn install(self, log: Arc<Run>) -> Arc<Fleet> {
+    pub(super) fn install(self, log: Arc<Exarchate>) -> Arc<Fleet> {
         Arc::new(Fleet {
             launch: self.launch,
-            log,
+            exarchate: log,
             #[cfg(test)]
             panic_on_run: Mutex::default(),
             #[cfg(test)]
@@ -152,18 +153,18 @@ impl PreparedFleet {
 
 pub(crate) struct Fleet {
     pub(crate) launch: Launch,
-    pub(crate) log: Arc<Run>,
+    pub(crate) exarchate: Arc<Exarchate>,
     #[cfg(test)]
     pub(super) panic_on_run: Mutex<Vec<AgentId>>,
     #[cfg(test)]
-    pub(super) fixture: OnceLock<Mutex<crate::bus::AgentMailbox>>,
+    pub(super) fixture: OnceLock<Mutex<crate::exarchate::AgentMailbox>>,
 }
 
 impl Fleet {
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         use super::LaunchEngine;
-        use crate::bus::AgentMailbox;
+        use crate::exarchate::AgentMailbox;
         use crate::record::{Decision, ModelSelection, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
@@ -184,8 +185,8 @@ impl Fleet {
         });
         let root_id = super::build::FIRST_ID;
         let name = "fixture".to_owned();
-        let (log, _) = Run::start(
-            prepared.launch.run_dir(),
+        let (log, _) = Exarchate::start(
+            prepared.launch.dir(),
             &prepared.scope,
             Decision::Start {
                 started: Started {
@@ -205,8 +206,8 @@ impl Fleet {
         let fleet = prepared.install(log);
         let who = fleet
             .launch
-            .root(root_id, name.as_str().into(), fleet.log.scope());
-        let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
+            .root(root_id, name.as_str().into(), fleet.exarchate.scope());
+        let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.exarchate));
         mailbox.emitter().attach().expect("fixture root attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
         fleet
@@ -251,7 +252,7 @@ impl ChildThread {
         let thread = self.0.take().expect("a thread is joined once");
         thread
             .join()
-            .unwrap_or_else(|payload| vec![format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload))])
+            .unwrap_or_else(|payload| vec![panicked(&payload)])
     }
 }
 impl Drop for ChildThread {

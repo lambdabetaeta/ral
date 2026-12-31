@@ -11,10 +11,10 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::{Body, EngineState};
-use crate::bus::AgentAddress;
-use crate::bus::IdleLimit;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
+use crate::exarchate::AgentAddress;
+use crate::exarchate::IdleLimit;
 use crate::shell_eval;
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
@@ -182,13 +182,13 @@ fn resource_rows(
         Some("shallow estimate; a closure's captures are never chased".to_string()),
     ));
 
-    let run_dir = fleet.launch.run_dir().path();
+    let dir = fleet.launch.dir().path();
     rows.push(ProbeRow::new(
         "disk.run_dir",
-        ral_core::path::tree::bytes(run_dir),
+        ral_core::path::tree::bytes(dir),
         None,
         Policy::Warn,
-        Some(ral_core::path::shown(run_dir)),
+        Some(ral_core::path::shown(dir)),
     ));
     let scratch = &*fleet.launch.scratch;
     rows.push(ProbeRow::new(
@@ -201,7 +201,7 @@ fn resource_rows(
 
     if let IdleLimit::After(idle) = fleet.launch.policy.agent_idle {
         let nearest = fleet
-            .log
+            .exarchate
             .survey(|view| {
                 let who = view.who();
                 let ends = who.parent().is_some() && !who.listens();
@@ -233,7 +233,7 @@ pub(super) fn probe(
     address: &AgentAddress,
     within: &Scope,
 ) -> Result<Card, String> {
-    let engine = state.live(fleet.launch.run_dir())?;
+    let engine = state.live(fleet.launch.dir())?;
     let rows = resource_rows(body, engine, fleet, address, within).map_err(|why| match why {
         WaitError::Disconnected(cause) => format!(
             "the ral engine was lost ({}): {cause}; it will be replaced on the next turn",

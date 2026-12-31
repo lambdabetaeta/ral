@@ -16,8 +16,8 @@ use super::prompt::{PromptDrag, PromptState};
 use super::proposal::{self, ProposalOverlay};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::frontend_rows;
+use super::resume::{self, ResumeOverlay};
 use super::rewind::{self, RewindOverlay};
-use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
@@ -210,7 +210,7 @@ pub(super) enum Overlay {
     Login(LoginOverlay),
     Rewind(RewindOverlay),
     Providers(ProvidersOverlay),
-    Runs(RunsOverlay),
+    Resume(ResumeOverlay),
     Proposal(ProposalOverlay),
     Board(BoardOverlay),
 }
@@ -280,12 +280,12 @@ impl App {
         prompt: PromptState,
         jobs: mpsc::Sender<Job>,
     ) -> Self {
-        let folder = &window.run_info().folder;
+        let folder = &window.info().folder;
         let cwd_basename = ral_core::path::basename(folder).to_owned();
         let name = window.log().name(first).unwrap_or_default().to_owned();
         let parent = window.log().parent(first);
         Self {
-            tabs: Tabs::new(first, name, parent, Some(window.run_info().card.clone())),
+            tabs: Tabs::new(first, name, parent, Some(window.info().card.clone())),
             window,
             prompt_state: prompt,
             waiting: Vec::new(),
@@ -452,7 +452,7 @@ impl App {
             Overlay::Login(l) => login::input(l, input, self, ctx),
             Overlay::Rewind(r) => rewind::input(r, input, self),
             Overlay::Providers(p) => providers::input(p, input, self, ctx),
-            Overlay::Runs(r) => match runs::input(r, input) {
+            Overlay::Resume(r) => match resume::input(r, input) {
                 ControlFlow::Break(()) => false,
                 ControlFlow::Continue(asked) => {
                     handoff = asked;
@@ -474,7 +474,7 @@ impl App {
         let minutes = |row: &TabRow<'_>| row.demoted.map(|idle| idle.as_secs() / 60);
         let ages = self.rows().iter().map(minutes).collect();
         let listed = match &self.overlay {
-            Some(Overlay::Runs(menu)) => menu.ages(),
+            Some(Overlay::Resume(menu)) => menu.ages(),
             Some(Overlay::Board(board)) => board.ages(self.window.now()),
             _ => Vec::new(),
         };
@@ -514,7 +514,7 @@ impl App {
                 if self.pending_copy.take_if(|held| held.agent == id).is_some() {
                     self.push_error(
                         id,
-                        "nothing was copied: the run could not record the transcript",
+                        "nothing was copied: the exarchate could not record the transcript",
                     );
                 }
             }
@@ -627,9 +627,7 @@ impl App {
     fn born(&mut self, id: AgentId) {
         let log = self.window.log();
         let (name, parent) = (log.name(id).unwrap_or_default().to_owned(), log.parent(id));
-        let opening = parent
-            .is_none()
-            .then(|| self.window.run_info().card.clone());
+        let opening = parent.is_none().then(|| self.window.info().card.clone());
         self.tabs.born(id, name, parent, opening);
     }
 
@@ -840,7 +838,7 @@ impl App {
 
     fn paste_picture(&mut self) {
         if self.clipboard.is_remote() {
-            let name = crate::window::start::named(&self.window.run_info().run);
+            let name = crate::window::start::named(&self.window.info().run);
             let why = format!(
                 "This window runs over ssh, so your clipboard is out of its reach. Open the window \
                  on your own computer: `exarch attach {name} --at PLACE`."

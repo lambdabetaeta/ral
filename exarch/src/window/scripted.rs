@@ -1,7 +1,7 @@
 //! Starts an exarchate on a test thread instead of in a child process.
 
 use super::away::Redial;
-use super::messages::RunInfo;
+use super::messages::ExarchateInfo;
 use super::serve::Hub;
 use super::{Ends, Opening, next_line};
 use crate::account_store::StoreErrors;
@@ -106,9 +106,9 @@ fn served(
             Ok(begun) => begun,
             Err(why) => return *said.lock_ignore_poison() = why,
         };
-        let run_info = RunInfo {
+        let run_info = ExarchateInfo {
             folder: String::new(),
-            run: ral_core::path::shown(host.run_dir().path()),
+            run: ral_core::path::shown(host.dir().path()),
             card: Card(Vec::new()),
             resumed: host.resumed().clone(),
             alone: None,
@@ -121,9 +121,9 @@ fn served(
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
                 drop(hub.serve(from_window, to_window, true));
-                hub.end_run();
+                hub.end();
             });
-            let uncertified = hub.await_roots(crate::bus::IdleLimit::Never);
+            let uncertified = hub.await_roots(crate::exarchate::IdleLimit::Never);
             let _ = hub.ended(uncertified, host.end());
         });
     })?;

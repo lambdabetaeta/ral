@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
-use crate::bus::UserAction;
+use crate::exarchate::UserAction;
 use crate::record::AgentCommand;
 use crate::record::tests::listening;
 use ral_core::process::SessionScope;
@@ -41,7 +41,7 @@ fn context_card_records_a_display_commit() {
         .unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
-    let commits = crate::bus::commits(session.emitter());
+    let commits = crate::exarchate::commits(session.emitter());
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {
         [
             Record::Control(Control::Taken { posts }),
@@ -118,7 +118,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
     post(&peer.mailbox, session.address(), "go on");
     let depths = session.address().source_depths();
-    let run_bytes = ral_core::path::tree::bytes(session.run_dir().path());
+    let run_bytes = ral_core::path::tree::bytes(session.dir().path());
     let rows = probe_rows(&session);
     for (name, current) in [
         ("bindings.count", before + 1),

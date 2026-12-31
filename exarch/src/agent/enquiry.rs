@@ -2,8 +2,8 @@
 
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
-use crate::bus::{Actor, AgentLog, AgentMailbox};
 use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
+use crate::exarchate::{Actor, AgentLog, AgentMailbox};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     AgentId, Authored, EnquiryAction, NonEmpty, SideRow, Unavailable, ViewEvent, act_line,

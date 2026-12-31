@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::testkit::{self, scripted};
-use crate::bus::UserAction;
+use crate::exarchate::UserAction;
 use crate::host::{Host, LaunchConfig, LaunchEngine};
 use crate::picture::tests::pictured;
 use crate::provider::{Toolset, Tuning, scripted::Script};
@@ -9,7 +9,7 @@ use crate::tui::App;
 use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
 use crate::tui::app::{Handoff, Overlay};
 use crate::tui::matrix::Matrix;
-use crate::window::messages::RunInfo;
+use crate::window::messages::ExarchateInfo;
 use crate::window::{Answer, WindowEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
@@ -188,7 +188,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         ..LaunchConfig::for_test(&run)
     };
     let provider = scripted("test-model", Script::new());
-    let lock = crate::app::RunLock::try_acquire(&run).unwrap();
+    let lock = crate::app::ExarchateLock::try_acquire(&run).unwrap();
     let scratch = Arc::new(crate::app::Scratch::start(crate::app::EXARCH, &run, lock).unwrap());
     let (host, _) = Host::start(
         config(),
@@ -200,7 +200,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     )
     .unwrap();
     host.fleet()
-        .log
+        .exarchate
         .address(host.children()[0])
         .unwrap()
         .act(UserAction::Command(AgentCommand::New {
@@ -217,7 +217,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     drop((app, served));
 
     drop(scratch);
-    let (lock, mut tree) = crate::runs::locked_scan(&run, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&run, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let options = crate::record::recover::ResumeOptions {
@@ -227,7 +227,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         resume_on_reset: false,
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
     let (host, staged) = Host::resume(
         config(),
@@ -255,7 +255,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         host.directory()
             .certify(line)
             .expect("resumed history is copyable without a prompt");
-        let commits = crate::bus::commits(&host.fleet().log.emitter(root));
+        let commits = crate::exarchate::commits(&host.fleet().exarchate.emitter(root));
         assert!(
             commits
                 .iter()
@@ -413,7 +413,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
 
 #[test]
 fn the_choice_of_a_first_model_takes_the_pictures_along() {
-    let window = Window::before(RunInfo::for_test(BTreeMap::new())).unwrap();
+    let window = Window::before(ExarchateInfo::for_test(BTreeMap::new())).unwrap();
     let (jobs, _inbox) = mpsc::channel();
     let prompt = PromptState::new(false, History::default());
     let mut app = App::new(window, AgentId::new(0), prompt, jobs);

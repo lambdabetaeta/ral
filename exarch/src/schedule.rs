@@ -418,7 +418,7 @@ mod tests {
         drain_one, here, host, ral_call, rows, scripted, set_provider, take_job, take_task, trunk,
         until_lines,
     };
-    use crate::bus::{AgentIdentity, AgentLog, AgentMailbox, Next, PostDetail, ReportsTo};
+    use crate::exarchate::{AgentIdentity, AgentLog, AgentMailbox, Next, PostDetail, ReportsTo};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::ViewEvent;
     use crate::record::{
@@ -434,7 +434,7 @@ mod tests {
         let journal = log.emitter().clone();
         let reports_to = ReportsTo::Human { returns: false };
         let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), reports_to);
-        let mailbox = AgentMailbox::new(who, journal.run().clone());
+        let mailbox = AgentMailbox::new(who, journal.exarchate().clone());
         // The mailbox replaces the fixture's live agent state.
         journal.attach().unwrap();
         (mailbox, log)
@@ -738,7 +738,7 @@ mod tests {
     fn job_records(host: &crate::host::Host, since: Cursor) -> Vec<Record> {
         let settled = |r: &Record| matches!(r, Record::Control(Control::JobSettled { .. }));
         let root = AgentId::new(0);
-        let log = &host.fleet().log;
+        let log = &host.fleet().exarchate;
         rows(until_lines(log, since, |commits, agents| {
             let stands = agents.death(root).is_none()
                 && agents.seen(root).is_none_or(|(_, v)| v.fault.is_none());
@@ -775,7 +775,7 @@ mod tests {
         set_provider(&mut agent, scripted("test-model", script));
         let address = agent.address().clone();
         let host = host(agent);
-        let since = host.fleet().log.live().begun();
+        let since = host.fleet().exarchate.live().begun();
         let records = job_records(&host, since);
         assert!(records.iter().any(|record| matches!(record,
             Record::Transcript(Transcript::UserPrompt { voice: Voice::Wakeup, text, .. })
@@ -791,7 +791,7 @@ mod tests {
 
     fn wait_for_scheduled_rest(host: &crate::host::Host) -> JobId {
         let root = AgentId::new(0);
-        let log = &host.fleet().log;
+        let log = &host.fleet().exarchate;
         let since = log.live().begun();
         let answered =
             |r: &Record| matches!(r, Record::Transcript(Transcript::AssistantMessage { .. }));
@@ -846,7 +846,7 @@ mod tests {
         let host = host(agent);
         let address = host
             .fleet()
-            .log
+            .exarchate
             .address(host.children()[0])
             .expect("a live root");
         let first_job = wait_for_scheduled_rest(&host);
@@ -857,9 +857,9 @@ mod tests {
             })
             .unwrap();
         // A due booking would race the rest; the human's post is the next input.
-        let since = here(&host.fleet().log);
+        let since = here(&host.fleet().exarchate);
         host.fleet()
-            .log
+            .exarchate
             .address(host.children()[0])
             .unwrap()
             .say("reply now")
@@ -883,7 +883,7 @@ mod tests {
                 .unwrap(),
             2
         );
-        let since = here(&host.fleet().log);
+        let since = here(&host.fleet().exarchate);
         address
             .stage_for_test(SeedKind::Prompt, "fresh prompt".into())
             .unwrap();
@@ -898,7 +898,7 @@ mod tests {
 
     /// Physical lines: a line may show its agent no rows.
     fn commit_count(log: &AgentLog) -> u64 {
-        log.emitter().run().written().unwrap().commit
+        log.emitter().exarchate().written().unwrap().commit
     }
 
     #[test]

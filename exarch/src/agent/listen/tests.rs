@@ -1,7 +1,7 @@
 use crate::agent::testkit::{ral_call, rows, scripted, set_provider};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{AgentAddress, IdleLimit, UserAction, run_commits};
 use crate::card::{Mark, Span};
+use crate::exarchate::{AgentAddress, IdleLimit, UserAction, all_commits};
 use crate::failure::McpFailure;
 use crate::mcp::{Address, McpToken};
 use crate::picture::tests::pictured;
@@ -85,12 +85,12 @@ fn chat_with(script: Script, token: McpToken) -> (Agent, Peer, AgentAddress) {
         ),
     );
     requests(&mut peer, 3);
-    let ear = root.fleet.log.named("chat").expect(&told);
+    let ear = root.fleet.exarchate.named("chat").expect(&told);
     (root, peer, ear)
 }
 
 fn commits(of: &AgentAddress, id: AgentId) -> Vec<Commit> {
-    let mut commits = run_commits(of.run(), None);
+    let mut commits = all_commits(of.exarchate(), None);
     commits.retain(|commit| commit.agent() == id);
     commits
 }
@@ -262,7 +262,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
     command(AgentCommand::New {
         name: Some("fresh".into()),
     });
-    until(|| root.fleet.log.named("fresh").ok());
+    until(|| root.fleet.exarchate.named("fresh").ok());
     let errors = (records(&ear).iter())
         .filter(|row| matches!(row, Record::Forensic(Forensic::Error { .. })))
         .map(|row| format!("{row:?}"))

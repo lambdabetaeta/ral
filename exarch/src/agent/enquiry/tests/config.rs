@@ -18,7 +18,7 @@ fn a_root_alone_asks_and_its_second_proposal_takes_the_firsts_place() {
     for text in ["one", "two"] {
         let (failed, said) = ask(&mut root, text);
         assert!(!failed, "{said}");
-        let (_, asked) = root.fleet.log.proposal(root.id()).unwrap();
+        let (_, asked) = root.fleet.exarchate.proposal(root.id()).unwrap();
         assert_eq!((&*asked.text, &*asked.rationale), (text, "why"));
     }
     let mut helper = marshalled_child(&root, "helper", "`inherit");

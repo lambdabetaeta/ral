@@ -1,4 +1,4 @@
-//! The lines of a run log: a [`Decision`], which may cross agents, and one
+//! The lines of a log: a [`Decision`], which may cross agents, and one
 //! agent's own rows. [`Line::apply`] checks a line against the state before it
 //! for what the folds and readers rely on, and steps the folds; [`Line::project`]
 //! is what a reader sees. What a decision chooses is its builder's, in
@@ -315,7 +315,7 @@ impl Line {
     /// Names the line and what about it the pre-state does not allow.
     pub(crate) fn apply(&self, pre: &PreState<'_>) -> Result<LineEffect, Refusal> {
         if matches!(self, Self::Decision(Decision::Start { .. })) != (pre.number == 1) {
-            return Err(pre.refuse("line 1, and only line 1, founds the run"));
+            return Err(pre.refuse("line 1, and only line 1, founds the exarchate"));
         }
         let mut stepped = LineEffect::default();
         match self {
@@ -633,7 +633,7 @@ impl PreState<'_> {
     fn state(&self, id: AgentId) -> Result<&ControlState, Refusal> {
         self.states.get(&id).ok_or_else(|| {
             self.refuse(format!(
-                "agent {id} has no control state: no line of this run started or born it"
+                "agent {id} has no control state: no line of this log started or bore it"
             ))
         })
     }

@@ -1,7 +1,7 @@
 //! Record rows for surfaced values, of a call or of a loose worker.
 
-use crate::bus::Emitter;
 use crate::card::{Card, Change, DrawnObservation, FileDiff, HostSurface, printed_card};
+use crate::exarchate::Emitter;
 use crate::record::{Forensic, SideRow, ViewEvent};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;

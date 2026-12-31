@@ -49,7 +49,7 @@ impl Agent {
             .expect("taken up where there is a folder host")
             .lock_ignore_poison();
         // Certify the withdrawal request before changing any shares.
-        fleet.log.certify(post.get())?;
+        fleet.exarchate.certify(post.get())?;
         crate::crash::hit(crate::crash::Point::FoldersAsked);
         let outcome = folder_host.change(change, &mut |grants, cwd, system, survivors| {
             self.rebind(grants, cwd, system, survivors, within)

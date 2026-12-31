@@ -1,7 +1,7 @@
 //! `exarch-look`, from a call's source to what each service is sent.
 
 use super::*;
-use crate::bus::UserAction;
+use crate::exarchate::UserAction;
 use crate::picture::tests::{SEEN, pictured};
 use crate::provider::{Provider, Toolset};
 use base64::Engine as _;
@@ -112,7 +112,7 @@ fn a_resume_sends_the_bytes_the_live_session_did() {
     batch(&mut session, &[&drawn.look]);
     session.emitter().certify().unwrap();
     let context = session.body.log.context();
-    let dir = context.run_dir();
+    let dir = context.dir();
     let file = dir.open_update(crate::record::RECORD).unwrap();
     let tree = crate::record::recover::scan(file, dir).unwrap();
     let replayed = tree.replay.context(session.address().who().id).unwrap();

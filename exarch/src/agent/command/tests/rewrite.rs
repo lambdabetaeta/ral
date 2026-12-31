@@ -4,7 +4,7 @@
 use super::take;
 use crate::agent::Agent;
 use crate::agent::testkit::close_exchange;
-use crate::bus::UserAction;
+use crate::exarchate::UserAction;
 use crate::record::{AgentCommand, Control, Forensic, RECORD, Record, Transcript, recover};
 
 /// A rewind forgets what the model was told of the turns it withdraws; a
@@ -72,7 +72,7 @@ fn a_failed_open_command_reports_and_opens_nothing() {
     assert!(matches!(refusal.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::Error { text }),
     ] if posts.iter().copied().eq([post]) && text.contains("could not open a session")));
-    let dir = session.run_dir();
+    let dir = session.dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
     assert!(
         saved
@@ -82,5 +82,5 @@ fn a_failed_open_command_reports_and_opens_nothing() {
             .map(|(id, _)| id)
             .eq([session.id()])
     );
-    assert_eq!(session.fleet.log.living().len(), 1);
+    assert_eq!(session.fleet.exarchate.living().len(), 1);
 }

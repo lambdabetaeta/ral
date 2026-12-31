@@ -2,7 +2,7 @@ use super::*;
 #[cfg(unix)]
 use crate::agent::Successor;
 use crate::agent::testkit::*;
-use crate::bus::UserAction;
+use crate::exarchate::UserAction;
 use crate::provider::scripted::Script;
 use crate::record::{AgentCommand, AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 #[cfg(unix)]
@@ -24,12 +24,12 @@ mod resume;
 mod resume_refusals;
 mod startup;
 
-fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
+fn launch_config(dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
         tools: Toolset::offered(false),
         fuel,
         search: true,
-        ..LaunchConfig::for_test(run_dir)
+        ..LaunchConfig::for_test(dir)
     }
 }
 
@@ -53,7 +53,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
     assert!(view.contains("the invariant matters"));
     assert!(view.rfind("the invariant matters") > view.rfind("what did we learn?"));
     assert!(branch.address().parent().is_none());
-    let written = branch.fleet.log.written().unwrap();
+    let written = branch.fleet.exarchate.written().unwrap();
     branch
         .mailbox
         .deliver_report(crate::record::Status::Replied(
@@ -61,7 +61,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
         ))
         .unwrap();
     assert_eq!(
-        branch.fleet.log.written().unwrap(),
+        branch.fleet.exarchate.written().unwrap(),
         written,
         "an unstaged root cannot publish a reply"
     );
@@ -383,7 +383,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
             name: Some("branch".into()),
         }))
         .unwrap();
-    let run = parent.run_dir().clone();
+    let run = parent.dir().clone();
     let before = run.read(RECORD).unwrap();
     let source = run.path().join(RECORD);
     let moved = run.path().join("ancestor-unavailable");
@@ -404,11 +404,11 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     assert!(parent.address().is_live());
     let child = parent
         .fleet
-        .log
+        .exarchate
         .named("branch")
         .expect("the hatch starts a root")
         .id();
-    parent.fleet.log.exit_root(child, Cause::Ended);
+    parent.fleet.exarchate.exit_root(child, Cause::Ended);
     assert_eq!(parent.fleet.join_children(), [] as [String; 0]);
     let after = run.read(RECORD).unwrap();
     assert!(after.len() > before.len() && after.starts_with(&before));
@@ -457,8 +457,8 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     marshalled_child(parent, "helper", &grant)
 }
 
-fn forensics(emitter: &crate::bus::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
-    crate::bus::commits(emitter)
+fn forensics(emitter: &crate::exarchate::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
+    crate::exarchate::commits(emitter)
         .iter()
         .flat_map(|commit| commit.records().iter())
         .filter(|row| matches!(row.value(), Record::Forensic(forensic) if test(forensic)))
@@ -526,7 +526,7 @@ fn a_remote_engine_is_certified_in_the_log_before_the_agent_has_it() {
     let (mut root, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory);
     let emitter = root.emitter().clone();
     let made = || {
-        let commits = crate::bus::commits(&emitter);
+        let commits = crate::exarchate::commits(&emitter);
         let made = |commit: &&crate::record::Commit| {
             let mut rows = commit.records().iter();
             rows.any(|row| {

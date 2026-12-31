@@ -1,6 +1,6 @@
 use super::*;
-use crate::bus::surface_notice;
 use crate::card::Diff;
+use crate::exarchate::surface_notice;
 use crate::failure::notice;
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{

@@ -90,7 +90,7 @@ fn recover(
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
     let recovered = recovery.commit().unwrap();
-    let run = crate::bus::Run::new(recovered.log, prepared.root_scope());
+    let run = crate::exarchate::Exarchate::new(recovered.log, prepared.root_scope());
     (outcomes, prepared.assemble(run, recovered.contexts))
 }
 
@@ -140,7 +140,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     }
     assert!(!outcomes.contains_key(&under), "no outcome: never booted");
     let lost = [ids.as_slice(), &[under]].concat();
-    let run = &assembled.fleet().log;
+    let run = &assembled.fleet().exarchate;
     assert!(lost.iter().all(|&id| run.address(id).is_err()));
     assert!(run.named("exarch").is_ok() && run.named("kept").is_ok());
     drop(assembled);
@@ -239,7 +239,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     let bytes = dir.read(RECORD).unwrap().len() as u64;
     drop(root);
     let host = resume(&dir, "resume-agent");
-    let pins = (host.fleet().log.address(AgentId::new(0)).unwrap())
+    let pins = (host.fleet().exarchate.address(AgentId::new(0)).unwrap())
         .inspect(|view| view.pins().values().cloned().collect::<Vec<_>>())
         .unwrap();
     assert_eq!(pins, [Arc::new(card)]);
@@ -292,7 +292,7 @@ fn resume_allocates_above_closed_and_open_heads() {
         "cutting the root writes no line"
     );
     let host = resume(&dir, "resume-ids");
-    assert!(host.fleet().log.allocate().unwrap() > id);
+    assert!(host.fleet().exarchate.allocate().unwrap() > id);
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -329,7 +329,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
 
     let host = resume(&dir, "resume-poisoned-rebind");
     for id in ids {
-        let address = host.fleet().log.address(id).unwrap();
+        let address = host.fleet().exarchate.address(id).unwrap();
         assert!(address.is_live());
         assert_eq!(address.who().root().id, ids[0]);
     }
@@ -351,7 +351,7 @@ fn resumed_root_keeps_the_seed_reply_without_reporting_again() {
         .unwrap();
     drop(root);
     let host = resume(&dir, "resume-published-status");
-    let addr = host.fleet().log.address(AgentId::new(0)).unwrap();
+    let addr = host.fleet().exarchate.address(AgentId::new(0)).unwrap();
     assert!(
         addr.inspect(|view| view.status_at() == Some((before, &status)))
             .unwrap()
@@ -472,7 +472,7 @@ fn a_board_that_cannot_be_read_refuses_the_resume_and_a_lost_one_does_not() {
     assert_eq!(dir.read(RECORD).unwrap(), written);
     board.set_len(0).unwrap();
     let host = resume(&dir, "resume-board");
-    let root = host.fleet().log.address(AgentId::new(0)).unwrap();
+    let root = host.fleet().exarchate.address(AgentId::new(0)).unwrap();
     assert_eq!(root.as_owner().post(note(), true).unwrap().id, PostingId(3));
     let paid = scan_run(&dir).replay.control(id).mail().status().cloned();
     assert!(matches!(paid, Some((_, Status::Failed(Cause::Restarted)))));
@@ -484,7 +484,11 @@ fn a_public_post_cut_before_its_line_is_told_to_nobody_however_often_resumed() {
     let dir = tmp("resume-untold");
     let root = started(&dir, "resume-untold");
     let new = draft(Audience::Public, "#note");
-    root.address().run().board().post(new, |_| ()).unwrap();
+    root.address()
+        .exarchate()
+        .board()
+        .post(new, |_| ())
+        .unwrap();
     drop(root);
     for _ in 0..2 {
         assert_eq!(resume(&dir, "resume-untold").end(), [] as [String; 0]);

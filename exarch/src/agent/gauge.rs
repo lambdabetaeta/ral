@@ -255,7 +255,7 @@ impl Agent {
         if !self.body.gauges.disk_due() {
             return Ok(None);
         }
-        let mut total = ral_core::path::tree::bytes(self.run_dir().path());
+        let mut total = ral_core::path::tree::bytes(self.dir().path());
         if let Some(engine) = self.live_engine() {
             // The launch's, not the environment's, which may since name another folder.
             let scratch = &self.fleet.launch.scratch;

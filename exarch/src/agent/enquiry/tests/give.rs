@@ -32,7 +32,7 @@ fn rows(enquiries: &Dispatch<'_>) -> Vec<(Option<String>, Result<String, String>
 
 /// `request` is refused with a row about `subject`, and tells no path of the host.
 fn refused(enquiries: &mut Dispatch<'_>, request: Request, subject: Option<&str>) {
-    let run = enquiries.fleet.launch.run_dir().path();
+    let run = enquiries.fleet.launch.dir().path();
     let host = shown(run.file_name().unwrap());
     let before = rows(enquiries).len();
     let told = enquiries.ask(request).unwrap_err().plain();
@@ -64,7 +64,7 @@ fn a_given_file_is_kept_whole_and_a_second_of_its_name_beside_it() {
         let second = enquiries.ask(give("poster.pdf", vec![2])).unwrap();
         assert_eq!(second, text("poster 2.pdf"));
 
-        let files = enquiries.fleet.launch.run_dir().path().join(FILES);
+        let files = enquiries.fleet.launch.dir().path().join(FILES);
         let kept = [("poster.pdf", vec![0, 159, 255]), ("poster 2.pdf", vec![2])];
         let told = kept.map(|(name, bytes)| {
             assert_eq!(std::fs::read(files.join(name)).unwrap(), bytes);
@@ -77,7 +77,7 @@ fn a_given_file_is_kept_whole_and_a_second_of_its_name_beside_it() {
 #[test]
 fn a_refused_file_has_a_row_and_is_not_kept() {
     with_enquiries(|enquiries, _| {
-        let files = enquiries.fleet.launch.run_dir().path().join(FILES);
+        let files = enquiries.fleet.launch.dir().path().join(FILES);
         for name in ["", ".profile", "a/b.txt", "..", "CON.txt", "a:b", "a\nb"] {
             refused(enquiries, give(name, vec![1]), None);
         }
@@ -108,6 +108,6 @@ fn a_helper_may_not_give_a_file() {
         let persons = ExarchFailure::Agent(AgentFailure::PersonsAgent);
         assert_eq!(why.reason, Reason::host(&persons));
         assert_eq!(rows(&enquiries), []);
-        assert!(!fleet.launch.run_dir().path().join(FILES).exists());
+        assert!(!fleet.launch.dir().path().join(FILES).exists());
     });
 }

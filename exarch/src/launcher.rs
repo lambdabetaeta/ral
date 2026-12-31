@@ -7,8 +7,8 @@ use crate::provider::{
     self, ModelSelection, PickByName, Provider, ProviderSource, ProviderStores, Tuning,
 };
 use crate::record::recover;
-use crate::window::{Window, attach, messages::RunInfo, start};
-use crate::{app, card, cli, runs};
+use crate::window::{Window, attach, messages::ExarchateInfo, start};
+use crate::{app, card, cli, exarchates};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
 use ral_core::path::CwdPath;
@@ -61,7 +61,7 @@ impl Launcher {
             label: "model".into(),
             value: card::FieldVal::inline(vec![why]),
         };
-        let window = Window::before(RunInfo {
+        let window = Window::before(ExarchateInfo {
             folder: ral_core::path::shown(&self.folder),
             run: String::new(),
             card: card::Card(vec![card::Mark::Fields { rows: vec![model] }]),
@@ -100,9 +100,9 @@ impl Launcher {
 
     /// The exarchate of `run`, which `--resume` means; attached to if it lives.
     pub(crate) fn resumed(&self, run: &OwnDir, deadline: Instant) -> Result<NextWindow, String> {
-        let name = crate::run_name(run);
+        let name = crate::name_of(run);
         let Some(window) = attach::living(app::EXARCH, &name)? else {
-            runs::released(run, deadline)?;
+            exarchates::released(run, deadline)?;
             return Ok(self.restored(run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "ask", "file", "vi"];
@@ -128,12 +128,12 @@ impl Launcher {
     }
 
     /// Those of this folder that a terminal began, but for `but`.
-    pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::RunSummary>, String> {
+    pub(crate) fn others(&self, but: &str) -> Result<Vec<exarchates::Summary>, String> {
         let Some(project) = app::EXARCH.existing_project(self.folder.as_path())? else {
             return Ok(Vec::new());
         };
         let location = self.launch.location();
-        let mut others = runs::list(app::EXARCH, &project, false, Some(&location))?;
+        let mut others = exarchates::list(app::EXARCH, &project, false, Some(&location))?;
         others.retain(|entry| entry.folders.is_none() && entry.name != but);
         Ok(others)
     }
@@ -154,8 +154,8 @@ impl Launcher {
         };
         let options = resume_options(&EXARCH_PRODUCT, served, None);
         let (run, location) = (self.folder(name)?, self.launch.location());
-        let deadline = app::RunLock::deadline();
-        let claimed = runs::claim(app::EXARCH, run, options, &location, deadline)?;
+        let deadline = app::ExarchateLock::deadline();
+        let claimed = exarchates::claim(app::EXARCH, run, options, &location, deadline)?;
         claimed.runnable(&self.provider_source)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();

@@ -54,12 +54,12 @@ const FILE: &str = "2026-12-24-101502-4711.jsonl";
 /// A hub, and what makes its log longer and gives all of it.
 fn hub() -> (Arc<Hub>, impl FnMut(&str) -> Vec<u8>) {
     let mut agent = testkit::trunk(false);
-    let run = Arc::clone(&agent.fleet.log);
+    let run = Arc::clone(&agent.fleet.exarchate);
     let directory = AgentDirectory::new(Arc::clone(&run));
     let hub = Hub::new(
         directory.clone(),
         Arc::new(ProviderSource::scripted([])),
-        RunInfo::for_test(BTreeMap::new()),
+        ExarchateInfo::for_test(BTreeMap::new()),
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     let say = move |words: &str| {

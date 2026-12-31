@@ -1,7 +1,7 @@
 //! What one agent's prompt names: its builtins and its sections.
 
 use super::*;
-use crate::bus::{IdleLimit, ReportsTo};
+use crate::exarchate::{IdleLimit, ReportsTo};
 use crate::provider::Provider;
 use crate::provider::scripted::Script;
 use crate::record::AgentId;

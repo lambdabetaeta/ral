@@ -58,7 +58,7 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
             .expect("the turn being written");
         let list = Request::Context(ContextRequest::List);
         let before = entries(enquiries.ask(list));
-        let dir = enquiries.fleet.launch.run_dir().clone();
+        let dir = enquiries.fleet.launch.dir().clone();
         let log = dir.read(crate::record::RECORD).unwrap();
 
         let error = enquiries

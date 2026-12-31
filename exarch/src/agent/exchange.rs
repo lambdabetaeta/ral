@@ -17,7 +17,7 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
-use crate::bus::OfferedItem;
+use crate::exarchate::OfferedItem;
 use crate::failure::RecordingFailure;
 use crate::provider::{
     Admission, Delta, ProviderError, Reader, StepOut, StopReason, Submission, ToolCall,
@@ -445,7 +445,7 @@ impl Agent {
 
     /// The cache key uses the run name and agent ID, which survive resume.
     pub(super) fn cache_key(&self) -> String {
-        format!("exarch-{}-{}", crate::run_name(self.run_dir()), self.id())
+        format!("exarch-{}-{}", crate::name_of(self.dir()), self.id())
     }
 
     pub(super) fn window(&self) -> Result<Option<u64>, Unavailable> {
@@ -540,7 +540,7 @@ impl Agent {
         let generation = self.address().inspect(|view| view.generation())?;
         let (mut first, mut ran) = (true, false);
         for call in tool_calls {
-            let lost = match self.state.live(self.run_dir()) {
+            let lost = match self.state.live(self.dir()) {
                 Err(ended) => Some(ended),
                 Ok(_) if exchange.is_cancelled() => break,
                 Ok(_) => self

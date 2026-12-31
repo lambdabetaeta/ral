@@ -2,7 +2,7 @@
 //! by the run's refusal; and the words that come back.
 
 use super::WindowEvent;
-use super::messages::{NumberedAction, Rejoin, ToRun, send};
+use super::messages::{FromWindow, NumberedAction, Rejoin, send};
 use crate::agent_directory::UserAction;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Ledger, PostId, Record, Sender, Token, UserMessage,
@@ -64,7 +64,7 @@ impl ActionSender {
     }
 
     /// Send `word`; a stream that fails is hung up, and its reader says so.
-    pub(super) fn send(&mut self, word: &ToRun) -> bool {
+    pub(super) fn send(&mut self, word: &FromWindow) -> bool {
         let sent = |out: &mut Box<dyn Write + Send>| send(out, word).and_then(|()| out.flush());
         drop(self.out.take_if(|out| sent(out).is_err()));
         self.out.is_some()
@@ -90,7 +90,7 @@ impl ActionSender {
             line: None,
         };
         let _ = self.unsettled.insert(number, sent);
-        let action = ToRun::NumberedAction(NumberedAction {
+        let action = FromWindow::NumberedAction(NumberedAction {
             number,
             agent,
             action,
@@ -262,7 +262,7 @@ impl ActionSender {
         let told: Vec<_> = words.into_iter().chain(unrun).collect();
         if !told.is_empty() {
             (self.held).extend(told.into_iter().map(|event| (line, event)));
-            let _ = self.send(&ToRun::Sync(line));
+            let _ = self.send(&FromWindow::Sync(line));
         }
     }
 

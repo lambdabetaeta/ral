@@ -2,7 +2,7 @@
 //! out of `--prompt`/`--file`.  The system prompt is built by
 //! `prompt::assemble`.
 
-use crate::bus::IdleLimit;
+use crate::exarchate::IdleLimit;
 use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
@@ -483,7 +483,7 @@ pub enum Command {
     Export {
         /// An exarchate's `record.jsonl`, or the folder that holds it.
         #[arg(value_name = "EXARCHATE")]
-        run: std::path::PathBuf,
+        exarchate: std::path::PathBuf,
         /// An agent, by ID or name, closed ones too; by default, the one that answers to you.
         ///
         /// Give `id:N` where a name is a number.
@@ -502,7 +502,7 @@ pub enum Command {
         /// The folder it works in, by path or name, or the beginning of its own name; not needed
         /// where only one lives.
         #[arg(value_name = "NAME")]
-        run: Option<String>,
+        exarchate: Option<String>,
         /// The machine it lives on: a place that your `config.ral`, or this project's approved
         /// one, declares.
         ///
@@ -530,9 +530,9 @@ pub enum Command {
         #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
         name: String,
     },
-    /// Carry a window's bytes to a run here, for `attach --at` elsewhere.
+    /// Carry a window's bytes to an exarchate here, for `attach --at` elsewhere.
     #[command(hide = true)]
-    Window { run: Option<String> },
+    Window { exarchate: Option<String> },
     /// Keep an engine for an exarch elsewhere, which `--at` runs.
     ///
     /// With `--restrict`, no engine kept here exceeds what the file allows,
@@ -634,7 +634,7 @@ mod tests {
     }
 
     use super::{Cli, Command};
-    use crate::bus::IdleLimit;
+    use crate::exarchate::IdleLimit;
     use clap::CommandFactory;
     use std::ffi::OsString;
     use std::time::Duration;
@@ -717,8 +717,8 @@ mod tests {
         let cli = parse(&["attach", "ral", "--at", "box"]).unwrap();
         assert!(cli.launch.at.is_none());
         assert!(matches!(cli.command, Some(Command::Attach {
-            run: Some(run), at: Some(at), vi: false,
-        }) if run == "ral" && at == "box"));
+            exarchate: Some(exarchate), at: Some(at), vi: false,
+        }) if exarchate == "ral" && at == "box"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[test]
 fn an_engine_lost_during_provider_streaming_cancels_nothing() {
     let mut session = trunk(false);
-    let since = here(&session.fleet.log);
+    let since = here(&session.fleet.exarchate);
     let transport = Arc::clone(session.engine().identity());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

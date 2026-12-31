@@ -1,9 +1,9 @@
 use super::{LATER, POST, ROOT, SEED};
 use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, TestLaunch};
-use crate::app::{EXARCH, RunLock, Scratch};
-use crate::bus::UserAction;
+use crate::app::{EXARCH, ExarchateLock, Scratch};
 use crate::crash::{self, AT, POWER_LOSS, Point, RELEASE, WAIT};
+use crate::exarchate::UserAction;
 use crate::host::{Host, Launch, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ProviderSource, Toolset};
@@ -272,12 +272,17 @@ pub(super) fn scripted_child() {
             } else {
                 POST
             };
-            host.fleet().log.address(ROOT).unwrap().say(text).unwrap();
+            host.fleet()
+                .exarchate
+                .address(ROOT)
+                .unwrap()
+                .say(text)
+                .unwrap();
         }
         Action::Batch | Action::DressedBatch | Action::Effects | Action::Term | Action::Spawn => {
             if matches!(action, Action::Term) {
                 let deadline = Instant::now() + WAIT;
-                while host.fleet().log.scope().cause() != Some(CancelCause::Terminated) {
+                while host.fleet().exarchate.scope().cause() != Some(CancelCause::Terminated) {
                     assert!(Instant::now() < deadline, "Host did not forward SIGTERM");
                     std::thread::sleep(POLL);
                 }
@@ -289,9 +294,9 @@ pub(super) fn scripted_child() {
         Action::Clear => {
             // The root takes the command only after its post is certified, so no
             // sync of the post can also certify the epoch.
-            let bar = host.fleet().log.bar(ROOT);
+            let bar = host.fleet().exarchate.bar(ROOT);
             host.fleet()
-                .log
+                .exarchate
                 .address(ROOT)
                 .unwrap()
                 .act(UserAction::Command(AgentCommand::Clear))
@@ -300,8 +305,8 @@ pub(super) fn scripted_child() {
             await_control(&host, |control| matches!(control, Control::Cleared));
         }
         Action::Withdraw => {
-            let bar = host.fleet().log.bar(ROOT);
-            let root = host.fleet().log.address(ROOT).unwrap();
+            let bar = host.fleet().exarchate.bar(ROOT);
+            let root = host.fleet().exarchate.address(ROOT).unwrap();
             testkit::withdraw(&root, Survivors::Stop).unwrap();
             drop(bar);
             await_control(&host, |control| {
@@ -311,9 +316,14 @@ pub(super) fn scripted_child() {
         }
         Action::RootCut => {
             // The post stays pending.
-            let _bar = host.fleet().log.bar(ROOT);
-            host.fleet().log.address(ROOT).unwrap().say(POST).unwrap();
-            host.fleet().log.exit_root(ROOT, Cause::Cancelled);
+            let _bar = host.fleet().exarchate.bar(ROOT);
+            host.fleet()
+                .exarchate
+                .address(ROOT)
+                .unwrap()
+                .say(POST)
+                .unwrap();
+            host.fleet().exarchate.exit_root(ROOT, Cause::Cancelled);
         }
         Action::Timer => await_control(&host, |control| {
             matches!(
@@ -333,7 +343,7 @@ pub(super) fn scripted_child() {
 /// Park the first thread to sync, so that no line committed after this is
 /// certified by anyone before the cut.
 fn withhold_certification(host: &Host) {
-    host.fleet().log.emitter(ROOT).before_sync(|| {
+    host.fleet().exarchate.emitter(ROOT).before_sync(|| {
         loop {
             std::thread::park();
         }
@@ -377,12 +387,12 @@ fn released(launch: Launch) -> Host {
 }
 
 fn held(launch: Launch) -> (Host, Option<impl Drop>) {
-    let bar = launch.assembled.fleet().log.bar(ROOT);
+    let bar = launch.assembled.fleet().exarchate.bar(ROOT);
     (released(launch), Some(bar))
 }
 
 fn start(run: &OwnDir, action: Action) -> Launch {
-    let scratch = Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+    let scratch = Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap();
     let idle = || testkit::scripted("test-model", Script::new());
     let (provider, stage) = match action {
         Action::Batch | Action::Term => (
@@ -417,7 +427,7 @@ fn start(run: &OwnDir, action: Action) -> Launch {
 }
 
 fn resume(run: &OwnDir, seed: bool) -> Launch {
-    let lock = RunLock::try_existing(run).unwrap();
+    let lock = ExarchateLock::try_existing(run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
     let stage = Stage::Prompt(SEED.into());
     let options = recover::ResumeOptions {
@@ -430,7 +440,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
         resume_on_reset: false,
         shells: recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let scratch = Scratch::resumed(EXARCH, run, lock).unwrap();
     Launch::resumption(
         config(run),
@@ -447,7 +457,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
 const MARKER: &str = "crash-shell-entry";
 
 fn dressed_owner(run: &OwnDir) -> Agent {
-    let scratch = Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+    let scratch = Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap();
     Agent::for_test_with(TestLaunch {
         policy: LaunchConfig {
             provider_source: Arc::new(ProviderSource::scripted([Script::new()])),
@@ -500,14 +510,14 @@ fn timer(run: &OwnDir) -> Host {
     )
     .unwrap();
     // The child dies barred, so that nothing follows the fire.
-    std::mem::forget(owner.address().run().bar(owner.id()));
+    std::mem::forget(owner.address().exarchate().bar(owner.id()));
     testkit::host(owner)
 }
 
 fn await_control(host: &Host, wanted: impl Fn(&Control) -> bool) {
     let found = |record: &_| matches!(record, Record::Control(control) if wanted(control));
     let since = super::super::begun(host);
-    let _ = testkit::until_lines(&host.fleet().log, since, |commits, _| {
+    let _ = testkit::until_lines(&host.fleet().exarchate, since, |commits, _| {
         (commits.iter())
             .filter(|commit| commit.agent() == ROOT)
             .any(|commit| commit.values().into_iter().any(found))

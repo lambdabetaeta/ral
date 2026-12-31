@@ -517,7 +517,7 @@ mod tests {
         }
     }
 
-    /// A cost that is not finite is no price, and the run log cannot hold it.
+    /// A cost that is not finite is no price, and the log cannot hold it.
     #[test]
     fn a_model_is_free_only_where_the_catalog_says_so() {
         for (rate, cost) in [

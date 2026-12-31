@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::roster;
 use crate::agent::testkit::{take_job, take_task};
-use crate::bus::{AgentAddress, Next};
 use crate::enquiry::RosterState;
+use crate::exarchate::{AgentAddress, Next};
 use crate::record::{Cause, Status};
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
@@ -14,32 +14,34 @@ const STARTER: crate::record::AgentId = crate::agent::build::FIRST_ID;
 #[test]
 fn a_reserved_name_counts_construction_until_it_is_dropped() {
     let fleet = Fleet::for_test();
-    assert!(fleet.log.all_names_free());
-    let name = fleet.log.name("building").unwrap();
+    assert!(fleet.exarchate.all_names_free());
+    let name = fleet.exarchate.name("building").unwrap();
     assert_eq!(name.name(), "building");
-    assert!(!fleet.log.all_names_free());
-    assert_eq!(fleet.log.living(), [STARTER]);
-    assert!(fleet.log.named("building").is_err());
+    assert!(!fleet.exarchate.all_names_free());
+    assert_eq!(fleet.exarchate.living(), [STARTER]);
+    assert!(fleet.exarchate.named("building").is_err());
     assert_eq!(
-        fleet.log.name("building").err(),
+        fleet.exarchate.name("building").err(),
         Some(AgentFailure::NameTaken("building".into()))
     );
     drop(name);
-    assert!(fleet.log.all_names_free());
-    assert!(fleet.log.name("building").is_ok());
+    assert!(fleet.exarchate.all_names_free());
+    assert!(fleet.exarchate.name("building").is_ok());
 }
 
 #[test]
 fn unnamed_reserves_the_least_free_name_and_reuses_released_reservations() {
     let fleet = Fleet::for_test();
-    let reserved = fleet.log.name("agent-2").unwrap();
-    let first = fleet.log.unnamed();
-    let third = fleet.log.unnamed();
+    let reserved = fleet.exarchate.name("agent-2").unwrap();
+    let first = fleet.exarchate.unnamed();
+    let third = fleet.exarchate.unnamed();
     assert_eq!([first.name(), third.name()], ["agent-1", "agent-3"]);
     drop((first, reserved));
-    let again = [fleet.log.unnamed(), fleet.log.unnamed()];
+    let again = [fleet.exarchate.unnamed(), fleet.exarchate.unnamed()];
     assert_eq!(
-        again.each_ref().map(crate::bus::NameReservation::name),
+        again
+            .each_ref()
+            .map(crate::exarchate::NameReservation::name),
         ["agent-1", "agent-2"]
     );
 }
@@ -50,24 +52,24 @@ fn malformed_names_leave_no_reservation() {
     for name in ["", "two words", "a/b", "é", "abcdefghijklmnopqrstuvwxy"] {
         assert!(
             matches!(
-                fleet.log.name(name).err(),
+                fleet.exarchate.name(name).err(),
                 Some(AgentFailure::NameMalformed(_))
             ),
             "invalid name {name:?} must be refused"
         );
-        assert!(fleet.log.all_names_free());
+        assert!(fleet.exarchate.all_names_free());
     }
-    let name = fleet.log.name("Ab_9-abcdefghijklmnopqrs").unwrap();
+    let name = fleet.exarchate.name("Ab_9-abcdefghijklmnopqrs").unwrap();
     assert_eq!(name.name().len(), 24);
 }
 
 #[test]
 fn a_refused_name_spends_no_agent_id() {
     let fleet = Fleet::for_test();
-    let held = fleet.log.name("held").unwrap();
-    assert!(fleet.log.name("held").is_err());
-    assert!(fleet.log.name("two words").is_err());
-    assert_eq!(fleet.log.unnamed().id().get(), held.id().get() + 1);
+    let held = fleet.exarchate.name("held").unwrap();
+    assert!(fleet.exarchate.name("held").is_err());
+    assert!(fleet.exarchate.name("two words").is_err());
+    assert_eq!(fleet.exarchate.unnamed().id().get(), held.id().get() + 1);
 }
 
 #[test]
@@ -77,7 +79,7 @@ fn racing_reservations_have_exactly_one_owner() {
     let names = std::thread::scope(|scope| {
         let reserve = || {
             start.wait();
-            fleet.log.name("contended")
+            fleet.exarchate.name("contended")
         };
         let first = scope.spawn(reserve);
         let second = scope.spawn(reserve);
@@ -89,7 +91,7 @@ fn racing_reservations_have_exactly_one_owner() {
         Some(&AgentFailure::NameTaken("contended".into()))
     );
     drop(names);
-    assert!(fleet.log.name("contended").is_ok());
+    assert!(fleet.exarchate.name("contended").is_ok());
 }
 
 #[test]
@@ -99,17 +101,17 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&fleet).len(), 3);
     child.mailbox.close(Cause::Ended, None).unwrap();
-    assert!(fleet.log.emitter(child.id()).is_synced());
-    assert!(fleet.log.named("child").is_err());
+    assert!(fleet.exarchate.emitter(child.id()).is_synced());
+    assert!(fleet.exarchate.named("child").is_err());
     assert_eq!(roster::listing(&fleet).len(), 2);
-    assert_eq!(fleet.log.living(), [STARTER, root.id()]);
-    assert!(!fleet.log.all_names_free());
+    assert_eq!(fleet.exarchate.living(), [STARTER, root.id()]);
+    assert!(!fleet.exarchate.all_names_free());
     assert_eq!(
-        fleet.log.name("child").err(),
+        fleet.exarchate.name("child").err(),
         Some(AgentFailure::NameTaken("child".into()))
     );
     drop(child);
-    assert!(fleet.log.name("child").is_ok());
+    assert!(fleet.exarchate.name("child").is_ok());
 }
 
 #[test]
@@ -120,13 +122,16 @@ fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
     owner.mailbox.close(Cause::Ended, None).unwrap();
     drop(owner);
     assert!(!retained.is_live());
-    assert!(fleet.log.all_names_free());
+    assert!(fleet.exarchate.all_names_free());
     let replacement = agent(&fleet, "reused", None);
     assert_ne!(retained.id(), replacement.id());
     drop(retained);
-    assert_eq!(fleet.log.named("reused").unwrap().id(), replacement.id());
+    assert_eq!(
+        fleet.exarchate.named("reused").unwrap().id(),
+        replacement.id()
+    );
     assert!(matches!(
-        fleet.log.name("reused"),
+        fleet.exarchate.name("reused"),
         Err(AgentFailure::NameTaken(_))
     ));
 }
@@ -140,7 +145,7 @@ fn dropping_an_open_helper_cuts_exactly_its_root_tree_without_reclaiming_names()
     let sibling = agent(&fleet, "sibling", Some(&root));
     let other = agent(&fleet, "other", None);
     let retained = AgentAddress::clone(&child);
-    let before = fleet.log.written().unwrap();
+    let before = fleet.exarchate.written().unwrap();
     drop(child);
     for address in [&*root, &retained, &*grandchild, &*sibling] {
         assert!(!address.is_live());
@@ -148,11 +153,11 @@ fn dropping_an_open_helper_cuts_exactly_its_root_tree_without_reclaiming_names()
     }
     assert!(other.is_live());
     drop((root, grandchild, sibling));
-    assert_eq!(fleet.log.written().unwrap(), before);
+    assert_eq!(fleet.exarchate.written().unwrap(), before);
     for name in ["root", "child", "grandchild", "sibling"] {
-        assert!(fleet.log.named(name).is_err());
+        assert!(fleet.exarchate.named(name).is_err());
         assert!(matches!(
-            fleet.log.name(name),
+            fleet.exarchate.name(name),
             Err(AgentFailure::NameTaken(_))
         ));
     }
@@ -162,12 +167,12 @@ fn dropping_an_open_helper_cuts_exactly_its_root_tree_without_reclaiming_names()
 fn a_cut_parent_cannot_commit_a_child_birth() {
     let root = Agent::for_test("system").unwrap();
     let fleet = &root.fleet;
-    fleet.log.exit_root(root.id(), Cause::Cancelled);
-    let before = fleet.log.written().unwrap();
+    fleet.exarchate.exit_root(root.id(), Cause::Cancelled);
+    let before = fleet.exarchate.written().unwrap();
     assert!(root.fresh_child_named("late").is_err());
-    assert_eq!(fleet.log.written().unwrap(), before);
-    assert!(fleet.log.named("late").is_err());
-    assert!(fleet.log.name("late").is_ok());
+    assert_eq!(fleet.exarchate.written().unwrap(), before);
+    assert!(fleet.exarchate.named("late").is_err());
+    assert!(fleet.exarchate.name("late").is_ok());
 }
 
 #[test]
@@ -210,20 +215,20 @@ fn a_second_root_is_outside_the_first_roots_tree_but_is_listed() {
     assert_eq!(names[1..], ["root", "child", "branch"]);
     assert!(!branch.who().is_below(root.id()));
     assert_eq!(
-        fleet.log.living(),
+        fleet.exarchate.living(),
         [STARTER, root.id(), child.id(), branch.id()]
     );
     assert_eq!(
         fleet
-            .log
+            .exarchate
             .roots()
             .iter()
             .map(AgentAddress::id)
             .collect::<Vec<_>>(),
         [STARTER, root.id(), branch.id()]
     );
-    fleet.log.exit_root(branch.id(), Cause::Cancelled);
-    assert_eq!(fleet.log.roots().len(), 2);
+    fleet.exarchate.exit_root(branch.id(), Cause::Cancelled);
+    assert_eq!(fleet.exarchate.roots().len(), 2);
     assert!(root.is_live());
     assert!(child.is_live());
 }

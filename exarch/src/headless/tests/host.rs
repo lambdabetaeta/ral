@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::{launch_child, marshalled_child, replying, take_task};
-use crate::bus::AgentAddress;
+use crate::exarchate::AgentAddress;
 use crate::record::AgentState;
 
 fn until(mut ready: impl FnMut() -> bool) {
@@ -18,7 +18,7 @@ fn job(agent: &AgentAddress) -> Option<crate::record::JobId> {
 
 fn root_of(host: &Host) -> AgentAddress {
     let root = host.children()[0];
-    host.fleet().log.address(root).expect("a live root")
+    host.fleet().exarchate.address(root).expect("a live root")
 }
 
 /// Whether `agent` wrote a row that satisfies `wanted`.
@@ -45,7 +45,7 @@ fn watch(root: AgentAddress) -> impl Drop {
     ral_core::process::Deadlines::start()
         .expect("deadlines")
         .arm(WAIT, move || {
-            root.run().exit_root(root.id(), Cause::Cancelled);
+            root.exarchate().exit_root(root.id(), Cause::Cancelled);
         })
 }
 
@@ -76,7 +76,7 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
         let [(root, seed)] = staged[..] else {
             panic!("the host stages a single root seed");
         };
-        let watchdog = watch(host.fleet().log.address(root).unwrap());
+        let watchdog = watch(host.fleet().exarchate.address(root).unwrap());
         let shown = run_frontend(&host, seed, format);
         drop(watchdog);
         assert_eq!(shown.verdict, Ok(()));
@@ -89,9 +89,9 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
                 assert_eq!(json["is_error"], false);
             }
         }
-        let log = format!("Record: {}/{}", host.run_dir(), record::RECORD);
+        let log = format!("Record: {}/{}", host.dir(), record::RECORD);
         assert!(shown.err.lines().any(|line| line == log), "{}", shown.err);
-        let log = host.run_dir().path().join(record::RECORD);
+        let log = host.dir().path().join(record::RECORD);
         assert_eq!(host.end(), [] as [String; 0]);
         let records = record::read_records(&log).unwrap();
         let posts: Vec<_> = records
@@ -220,7 +220,7 @@ fn the_verdict_is_the_seeds_status_or_the_roots_end() {
     assert_eq!(stopped, Err("the agent was stopped".to_owned()));
     let ended = verdict_on(blocking_root(), |root| {
         until(|| job(&root).is_some());
-        root.run().exit_root(root.id(), Cause::Cancelled);
+        root.exarchate().exit_root(root.id(), Cause::Cancelled);
     });
     assert_eq!(ended, Err(Cause::Cancelled.to_string()));
 }
@@ -289,7 +289,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
             _ => None,
         })
         .expect("the first job settled");
-    let bar = host.fleet().log.bar(root.id());
+    let bar = host.fleet().exarchate.bar(root.id());
     root.say("next").unwrap();
     assert_eq!(root.stop(settled).unwrap(), None);
     assert_eq!(root.queued(), ["next"]);

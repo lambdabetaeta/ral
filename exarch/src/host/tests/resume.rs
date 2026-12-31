@@ -3,7 +3,7 @@
 use super::{WAIT, begun, until_settled};
 use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
-use crate::app::{EXARCH, RunLock, Scratch};
+use crate::app::{EXARCH, ExarchateLock, Scratch};
 use crate::host::{Host, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
@@ -90,7 +90,7 @@ fn child_run() -> OwnDir {
 #[test]
 fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let (_state, run) = crashed_run();
-    let _lock = RunLock::try_existing(&run).unwrap();
+    let _lock = ExarchateLock::try_existing(&run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     let (kind, text) = Stage::Continue.seed();
     let options = recover::ResumeOptions {
@@ -100,7 +100,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         seed: Some((kind, text.into())),
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let (host, staged) = Host::resume(
         launch_config(&run),
         "system".into(),
@@ -116,18 +116,24 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     };
     assert_eq!(host.children().len(), 2);
     for child in host.children() {
-        assert!(testkit::seen(&host.fleet.log, child).is_some(), "born");
-        let address = host.fleet.log.address(child).unwrap();
+        assert!(
+            testkit::seen(&host.fleet.exarchate, child).is_some(),
+            "born"
+        );
+        let address = host.fleet.exarchate.address(child).unwrap();
         assert!(address.parent().is_none(), "a root");
     }
     assert_eq!(host.children()[0], root);
     assert!(host.resumed()[&root].bytes > 0);
     host.fleet
-        .log
+        .exarchate
         .emitter(root)
         .assert_synced_through(seed.get());
     let second = host.children()[1];
-    assert_eq!(host.fleet.log.address(second).unwrap().name(), "agent-1");
+    assert_eq!(
+        host.fleet.exarchate.address(second).unwrap().name(),
+        "agent-1"
+    );
     let live = until_settled(&host, begun(&host));
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
     assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Relay, text, .. }) if text == "Carry on where you left off.")));
@@ -150,7 +156,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
 #[test]
 fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
     let run = OwnDir::for_test("grown-record").unwrap();
-    let _lock = RunLock::try_acquire(&run).unwrap();
+    let _lock = ExarchateLock::try_acquire(&run).unwrap();
     let (host, _) = Host::start(
         launch_config(&run),
         "system".into(),
@@ -169,7 +175,7 @@ fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
         seed: Some((SeedKind::Prompt, "never staged".into())),
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     run.append(RECORD).unwrap().write_all(b"{").unwrap();
     let bytes = run.read(RECORD).unwrap();
     let error = Host::resume(
@@ -213,7 +219,7 @@ fn stopped_resume_child() {
         return;
     }
     let run = child_run();
-    let _lock = RunLock::try_existing(&run).unwrap();
+    let _lock = ExarchateLock::try_existing(&run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     assert!(tree.tear().is_some());
     let options = recover::ResumeOptions {
@@ -223,7 +229,7 @@ fn stopped_resume_child() {
         seed: Some((SeedKind::Prompt, "never staged".into())),
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let terminal = ral_core::io::terminal::TerminalState::default();
     let heard = crate::boot::face_process_signals(&terminal).expect("face signals");
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0, "raise SIGTERM");
@@ -258,7 +264,7 @@ fn root_rows(run: &OwnDir) -> Vec<String> {
 #[test]
 fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     let run = OwnDir::for_test("lost-helper").unwrap();
-    let lock = RunLock::try_acquire(&run).unwrap();
+    let lock = ExarchateLock::try_acquire(&run).unwrap();
     let config = || launch_config(&run);
     let mut root = Agent::born_for_test(
         config(),
@@ -295,7 +301,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         seed: None,
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     // Another model than the helper's, and no script left to reopen it on.
     let provider = Arc::new(Provider::scripted(
         "other-model",
@@ -325,7 +331,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     );
 
     host.fleet()
-        .log
+        .exarchate
         .address(host.children()[0])
         .unwrap()
         .say("look")
@@ -354,7 +360,7 @@ fn resume_child() {
         return;
     }
     let run = child_run();
-    let _lock = RunLock::try_acquire(&run).unwrap();
+    let _lock = ExarchateLock::try_acquire(&run).unwrap();
     let (host, _) = Host::start(
         launch_config(&run),
         "system".into(),
@@ -366,7 +372,7 @@ fn resume_child() {
     .unwrap();
     let root = host.children()[0];
     host.fleet()
-        .log
+        .exarchate
         .address(root)
         .unwrap()
         .say("before the kill")
@@ -374,9 +380,9 @@ fn resume_child() {
     let _ = until_settled(&host, begun(&host));
     let second = super::open_unnamed(&host, "agent-1");
     // A bar in the idle second root's hand keeps the next prompt pending.
-    let _bar = host.fleet().log.bar(second.id());
+    let _bar = host.fleet().exarchate.bar(second.id());
     host.fleet()
-        .log
+        .exarchate
         .address(root)
         .unwrap()
         .say("crash prompt")

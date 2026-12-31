@@ -9,13 +9,13 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
 };
-use crate::bus::Actor;
-use crate::bus::UserAction;
-use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Declined, FollowUp, Lease, LiveStates, NameReservation,
-    Next, OfferedItem, PostDetail, Run, Vitals, run_commits,
-};
 use crate::card::{Card, Mark};
+use crate::exarchate::Actor;
+use crate::exarchate::UserAction;
+use crate::exarchate::{
+    AgentAddress, AgentLog, AgentMailbox, Declined, Exarchate, FollowUp, Lease, LiveStates,
+    NameReservation, Next, OfferedItem, PostDetail, Vitals, all_commits,
+};
 use crate::failure::{AgentFailure, EngineStep};
 use crate::host::Host;
 use crate::provider::Toolset;
@@ -143,8 +143,8 @@ pub(crate) struct TestAgent {
 }
 
 impl TestAgent {
-    pub(crate) fn emitter(&self) -> crate::bus::Emitter {
-        self.fleet.log.emitter(self.id())
+    pub(crate) fn emitter(&self) -> crate::exarchate::Emitter {
+        self.fleet.exarchate.emitter(self.id())
     }
 }
 
@@ -163,10 +163,10 @@ pub(crate) fn test_agent(
     name: &str,
     parent: Option<&AgentMailbox>,
 ) -> Result<TestAgent, AgentFailure> {
-    let reserved = fleet.log.name(name)?;
+    let reserved = fleet.exarchate.name(name)?;
     let (id, called) = (reserved.id(), Arc::clone(reserved.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, fleet.log.scope()),
+        None => fleet.launch.root(id, called, fleet.exarchate.scope()),
         Some(parent) => fleet
             .launch
             .helper(parent.address().who(), id, called, false),
@@ -221,10 +221,14 @@ pub(crate) fn test_agent(
     .expect("a synthetic agent's head records")
     .expect("nothing stops a fixture birth");
     fleet
-        .log
+        .exarchate
         .certify(commit.number())
         .expect("fixture head certifies");
-    fleet.log.emitter(id).attach().expect("fixture attaches");
+    fleet
+        .exarchate
+        .emitter(id)
+        .attach()
+        .expect("fixture attaches");
     Ok(TestAgent {
         mailbox,
         fleet: fleet.clone(),
@@ -237,7 +241,7 @@ pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -
 }
 
 /// Where `run`'s log stands.
-pub(crate) fn here(run: &Run) -> Cursor {
+pub(crate) fn here(run: &Exarchate) -> Cursor {
     run.live().look(|state| state.reach.written)
 }
 
@@ -250,13 +254,13 @@ pub(crate) fn rows(commits: Vec<Commit>) -> Vec<Record> {
 }
 
 /// Each record `run` has written past `since`.
-pub(crate) fn records_after(run: &Run, since: Cursor) -> Vec<Record> {
-    rows(run_commits(run, Some(since)))
+pub(crate) fn records_after(run: &Exarchate, since: Cursor) -> Vec<Record> {
+    rows(all_commits(run, Some(since)))
 }
 
 /// The one commit of `run` past `since`: one line, of one agent.
-pub(crate) fn only_commit(run: &Run, since: Cursor) -> Commit {
-    let commits = run_commits(run, Some(since));
+pub(crate) fn only_commit(run: &Exarchate, since: Cursor) -> Commit {
+    let commits = all_commits(run, Some(since));
     <[Commit; 1]>::try_from(commits).map_or_else(
         |commits| panic!("one commit, not {commits:?}"),
         |[commit]| commit,
@@ -265,20 +269,20 @@ pub(crate) fn only_commit(run: &Run, since: Cursor) -> Commit {
 
 /// The commits of `run` past `since`, once `done` holds of them.
 pub(crate) fn until_lines(
-    run: &Run,
+    run: &Exarchate,
     since: Cursor,
     mut done: impl FnMut(&[Commit], &LiveStates) -> bool,
 ) -> Vec<Commit> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let found = run.live().wait(Some(deadline), |state| {
-        let commits = run_commits(run, Some(since));
+        let commits = all_commits(run, Some(since));
         done(&commits, &state.agents).then_some(commits)
     });
     found.expect("the run gets there before the deadline")
 }
 
 /// The reason and failures `agent` died with.
-pub(crate) fn until_died(run: &Run, agent: AgentId) -> (Cause, Vec<String>) {
+pub(crate) fn until_died(run: &Exarchate, agent: AgentId) -> (Cause, Vec<String>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let died = run
         .live()
@@ -286,8 +290,8 @@ pub(crate) fn until_died(run: &Run, agent: AgentId) -> (Cause, Vec<String>) {
     died.expect("the agent dies")
 }
 
-/// As [`crate::bus::LiveStates::seen`].
-pub(crate) fn seen(run: &Run, agent: AgentId) -> Option<(u64, Vitals)> {
+/// As [`crate::exarchate::LiveStates::seen`].
+pub(crate) fn seen(run: &Exarchate, agent: AgentId) -> Option<(u64, Vitals)> {
     run.live().look(|state| state.agents.seen(agent))
 }
 
@@ -531,7 +535,7 @@ pub(crate) fn end_uncertified(agent: &Agent) -> u64 {
         fault: None,
         failures: Vec::new(),
     });
-    here(&agent.fleet.log).commit
+    here(&agent.fleet.exarchate).commit
 }
 
 /// Attach another directly driven log to its fleet.
@@ -706,7 +710,11 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
         }
     }
 
-    let reserved = parent.fleet.log.name(name).expect("a free child name");
+    let reserved = parent
+        .fleet
+        .exarchate
+        .name(name)
+        .expect("a free child name");
     let mut host = Capture {
         fleet: &parent.fleet,
         child: None,
@@ -744,7 +752,10 @@ pub(crate) fn human_child(
     let fleet = session.fleet.clone();
     let name = requested
         .as_ref()
-        .map_or_else(|| Ok(fleet.log.unnamed()), |name| fleet.log.name(name))
+        .map_or_else(
+            || Ok(fleet.exarchate.unnamed()),
+            |name| fleet.exarchate.name(name),
+        )
         .map_err(|why| format!("{why:?}"))?;
     let recipe = fleet.launch.recipe();
     let engine = fleet
@@ -794,7 +805,7 @@ fn prepare_fixture(
         .map_err(|why| why.to_string())?;
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, fleet.log.scope()),
+        None => fleet.launch.root(id, called, fleet.exarchate.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called, listens),
     };
     let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
@@ -846,14 +857,14 @@ fn bind_fixture(
         .expect("nothing stops a fixture birth");
     let log = AgentLog::born(
         mailbox.emitter(),
-        fleet.launch.run_dir(),
+        fleet.launch.dir(),
         &prepared.started,
         &commit,
         (memory == Memory::Mnemon).then_some(context),
     );
     let pending = prepared.into_owner(fleet.clone(), mailbox, log);
     let (mut owner, engine) = pending.unlaunched();
-    fleet.log.certify(commit.number())?;
+    fleet.exarchate.certify(commit.number())?;
     attach(&owner);
     engine.install(owner.address(), 0, &owner.fleet);
     owner.state = super::EngineState::Live { engine };
@@ -941,14 +952,14 @@ impl Agent {
     }
 
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {
-        let name = self.fleet.log.unnamed();
+        let name = self.fleet.exarchate.unnamed();
         self.fresh_named(name, helper(Memory::Amnemon))
     }
 
     pub(crate) fn fresh_child_named(&self, name: &str) -> Result<Self, String> {
         let name = self
             .fleet
-            .log
+            .exarchate
             .name(name)
             .map_err(|why| format!("{why:?}"))?;
         self.fresh_named(name, helper(Memory::Amnemon))
@@ -956,7 +967,7 @@ impl Agent {
 
     /// An unlaunched child born to hear `on`, on a fresh shell.
     pub(crate) fn listening_child(&self, name: &str, on: Listening) -> Result<Self, String> {
-        let name = (self.fleet.log.name(name)).map_err(|why| format!("{why:?}"))?;
+        let name = (self.fleet.exarchate.name(name)).map_err(|why| format!("{why:?}"))?;
         self.fresh_named(name, BirthKind::Listener(Box::new(on)))
     }
 
@@ -1262,7 +1273,7 @@ pub(crate) fn answers(record: &Record, text: &str) -> bool {
 
 /// How `helper` last ended, its reply and all, which a report does not carry.
 pub(crate) fn ended(
-    run: &crate::bus::Run,
+    run: &crate::exarchate::Exarchate,
     helper: AgentId,
 ) -> crate::record::Status<ral_core::data::FOValue> {
     let state = run.control(helper);

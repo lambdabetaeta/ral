@@ -18,7 +18,6 @@ pub(crate) mod agent_directory;
 pub mod app;
 pub(crate) mod board;
 pub(crate) mod boot;
-pub(crate) mod bus;
 pub mod card;
 mod child_stderr;
 pub(crate) mod cli;
@@ -26,6 +25,8 @@ pub mod clock;
 pub(crate) mod config;
 mod crash;
 pub(crate) mod enquiry;
+pub(crate) mod exarchate;
+pub mod exarchates;
 pub mod failure;
 mod file_lock;
 #[cfg(feature = "vm")]
@@ -49,7 +50,6 @@ pub mod prompt;
 pub mod provider;
 pub mod record;
 pub(crate) mod redirect;
-pub mod runs;
 pub(crate) mod schedule;
 pub(crate) mod shell_eval;
 pub(crate) mod signals;
@@ -175,7 +175,7 @@ pub fn run(product: &'static Product) -> u8 {
 }
 
 /// The name of `run`'s folder, which is the run's own.
-fn run_name(run: &OwnDir) -> String {
+fn name_of(run: &OwnDir) -> String {
     ral_core::path::file_name(run.path()).map_or_default(ral_core::path::shown)
 }
 

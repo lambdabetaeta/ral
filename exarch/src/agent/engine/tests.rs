@@ -98,7 +98,7 @@ fn a_worker_asks_for_the_agents_and_not_for_what_is_the_runs() {
     eval(&format!(
         "grant [deny: [net: [`any]]] {{ {start}amnemon] }}"
     ));
-    let rows = records_after(&agent.fleet.log, Cursor::default());
+    let rows = records_after(&agent.fleet.exarchate, Cursor::default());
     assert!(rows.iter().any(
         |row| matches!(row, Record::Control(Control::SessionStarted { started, .. })
         if started.name == "g" && !started.grants.is_empty())

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, drain_one, helper_of, post, test_agent};
-use crate::bus::PostDetail;
+use crate::exarchate::PostDetail;
 use crate::record::{Cause, Control, Post, Record, Sender, Status, ViewEvent};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
@@ -20,7 +20,7 @@ fn an_accepted_post_survives_its_authors_end() {
     let (fleet, parent, sender) = family();
     let mut receiver = root(&fleet, "receiver");
     post(&sender.mailbox, &receiver, "already said");
-    fleet.log.exit_root(parent.id(), Cause::Cancelled);
+    fleet.exarchate.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
         matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from, .. }, text, .. }, _)
@@ -37,9 +37,9 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
     let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
     let sibling = helper_of(&fleet, &parent.mailbox, "sibling");
     let other = root(&fleet, "independent");
-    let dir = fleet.launch.run_dir();
+    let dir = fleet.launch.dir();
     let before = dir.read(crate::record::RECORD).unwrap();
-    let emitter = fleet.log.emitter(parent.id());
+    let emitter = fleet.exarchate.emitter(parent.id());
     let syncs = emitter.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
         parent.mailbox.dismiss(helper.id(), |accepted| {
@@ -68,7 +68,7 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let pending = helper.queued_posts();
     helper.mailbox.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);
-    let commits = crate::bus::commits(&fleet.log.emitter(helper.id()));
+    let commits = crate::exarchate::commits(&fleet.exarchate.emitter(helper.id()));
     let last = commits.last().unwrap();
     let tail = last.values();
     assert!(matches!(tail.as_slice(),

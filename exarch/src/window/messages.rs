@@ -18,7 +18,7 @@ pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ToRun {
+pub(crate) enum FromWindow {
     Hello {
         shape: u32,
         window: Token,
@@ -88,7 +88,7 @@ pub(crate) enum ToWindow {
         action: u64,
         why: String,
     },
-    /// To this window's [`ToRun::Ask`] of that number, in one or more parts.
+    /// To this window's [`FromWindow::Ask`] of that number, in one or more parts.
     Answer {
         number: u64,
         answer: Answer,
@@ -106,7 +106,7 @@ pub(crate) struct Greeting {
     pub(crate) shape: u32,
     /// The run's clock.
     pub(crate) now: u64,
-    pub(crate) run_info: RunInfo,
+    pub(crate) run_info: ExarchateInfo,
     /// Its first session at work, or else the first that is open.
     pub(crate) session: Option<Session>,
     pub(crate) written: Cursor,
@@ -123,7 +123,7 @@ pub(crate) struct Greeting {
 /// Facts fixed for the whole run.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct RunInfo {
+pub(crate) struct ExarchateInfo {
     /// The folder that it was begun in.
     pub(crate) folder: String,
     /// The exarchate's own folder, which holds its log.
@@ -137,7 +137,7 @@ pub(crate) struct RunInfo {
 }
 
 #[cfg(test)]
-impl RunInfo {
+impl ExarchateInfo {
     pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
         Self {
             folder: "/w/a-folder".into(),

@@ -1,4 +1,4 @@
-//! The window's fold of the run log: the ledger, and what it does not keep.
+//! The window's fold of the log: the ledger, and what it does not keep.
 
 use crate::provider::Usage;
 use crate::record::{

@@ -3,9 +3,9 @@
 use super::WindowLog;
 use crate::agent::testkit::{ral_call, scripted};
 use crate::agent::{LaunchConfig, LaunchEngine};
-use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
-use crate::bus::RunUpdate;
-use crate::bus::UserAction;
+use crate::app::{EXARCH, ExarchateLock, Scratch, now_unix_ms};
+use crate::exarchate::LineUpdate;
+use crate::exarchate::UserAction;
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
@@ -41,7 +41,7 @@ fn until(
     mut done: impl FnMut(&WindowLog, &[Commit]) -> bool,
 ) -> (WindowLog, Vec<Commit>) {
     loop {
-        let (log, commits) = folded(host.run_dir());
+        let (log, commits) = folded(host.dir());
         if done(&log, &commits) {
             return (log, commits);
         }
@@ -69,7 +69,7 @@ fn answers(commits: &[Commit], agent: AgentId) -> usize {
 }
 
 /// The fold agrees with each run update. At rest, open agents are the living ones.
-fn agrees(dir: &OwnDir, said: &[RunUpdate]) {
+fn agrees(dir: &OwnDir, said: &[LineUpdate]) {
     let log = dir.read(RECORD).expect("the run log reads");
     let mut lines = log.split_inclusive(|&byte| byte == b'\n');
     let mut log = WindowLog::new();
@@ -123,7 +123,7 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, scripts: Vec<Script>
 fn rewrite(host: &Host, agent: AgentId, rewrite: AgentCommand) {
     let _ = host
         .fleet()
-        .log
+        .exarchate
         .address(agent)
         .unwrap()
         .act(UserAction::Command(rewrite))
@@ -160,7 +160,7 @@ fn the_fold_says_what_the_live_run_says() {
         scripted("aide-model", Script::new().then(aide)),
     )]));
 
-    let lock = RunLock::try_acquire(&run).unwrap();
+    let lock = ExarchateLock::try_acquire(&run).unwrap();
     let scratch = Arc::new(Scratch::start(EXARCH, &run, lock).unwrap());
     let (host, _) = Host::start(
         config(&run, roles, vec![switched]),
@@ -171,7 +171,7 @@ fn the_fold_says_what_the_live_run_says() {
         None,
     )
     .unwrap();
-    let live = Arc::clone(&host.fleet().log);
+    let live = Arc::clone(&host.fleet().exarchate);
     live.listen();
     let address = |agent| live.address(agent).unwrap();
     let submit = |agent, text: &str| {
@@ -298,7 +298,7 @@ fn the_fold_says_what_the_live_run_says() {
     // The run ends, is resumed, and goes on.
     assert_eq!(host.end(), [] as [String; 0]);
     drop((live, scratch));
-    let (lock, mut tree) = crate::runs::locked_scan(&run, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&run, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let options = recover::ResumeOptions {
@@ -308,7 +308,7 @@ fn the_fold_says_what_the_live_run_says() {
         resume_on_reset: false,
         shells: recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run, lock).unwrap());
     let again = Script::new().then(Reply::text("back").input(23));
     let (host, _) = Host::resume(
@@ -321,12 +321,12 @@ fn the_fold_says_what_the_live_run_says() {
         &options,
     )
     .unwrap();
-    let live = Arc::clone(&host.fleet().log);
+    let live = Arc::clone(&host.fleet().exarchate);
     live.listen();
     let before = answers(&folded(&run).1, main_id);
     let _ = host
         .fleet()
-        .log
+        .exarchate
         .address(main_id)
         .unwrap()
         .say("again")

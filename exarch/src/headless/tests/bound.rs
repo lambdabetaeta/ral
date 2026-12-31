@@ -7,7 +7,7 @@
 use super::provider_stream::{Sse, config, end, event, run_json, start, thinking, tool_block};
 use super::*;
 use crate::agent::{LaunchEngine, Prompt, testkit::human_child};
-use crate::app::{EXARCH, RunLock, Scratch};
+use crate::app::{EXARCH, ExarchateLock, Scratch};
 use crate::host::Stage;
 use crate::provider::{Billing, Prices};
 use crate::record::{Memory, SeedKind, recover};
@@ -377,11 +377,11 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     const REPLY: &[Block] = &[Think, Call("exarch-agents `reply 'safe'")];
     let server = claude([REPLY, REPLY]);
     let provider = server.provider(Billing::Metered(Prices::Catalog));
-    let run_dir = OwnDir::for_test("kept-thoughts").unwrap();
-    let lock = RunLock::try_acquire(&run_dir).unwrap();
-    let scratch = Arc::new(Scratch::start(EXARCH, &run_dir, lock).unwrap());
+    let dir = OwnDir::for_test("kept-thoughts").unwrap();
+    let lock = ExarchateLock::try_acquire(&dir).unwrap();
+    let scratch = Arc::new(Scratch::start(EXARCH, &dir, lock).unwrap());
     let (host, staged) = Host::start(
-        config(&run_dir),
+        config(&dir),
         "system".into(),
         LaunchEngine::for_test(scratch.clone()),
         provider.clone(),
@@ -393,7 +393,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     assert_eq!(host.end(), [] as [String; 0]);
     drop(scratch);
 
-    let (lock, mut tree) = crate::runs::locked_scan(&run_dir, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&dir, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let options = recover::ResumeOptions {
@@ -403,10 +403,10 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
         resume_on_reset: false,
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
-    let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
+    let scratch = Arc::new(Scratch::resumed(EXARCH, &dir, lock).unwrap());
     let (host, staged) = Host::resume(
-        config(&run_dir),
+        config(&dir),
         "system".into(),
         LaunchEngine::for_test(scratch),
         Some(&provider),

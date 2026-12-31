@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::outcome::Fault;
 use crate::agent::{LaunchConfig, LaunchEngine, Prompt};
-use crate::app::{EXARCH, RunLock, Scratch};
+use crate::app::{EXARCH, ExarchateLock, Scratch};
 use crate::host::Stage;
 use crate::provider::{Billing, Delta, Pool, Prices, ProviderError, Toolset};
 use crate::record::recover;
@@ -266,11 +266,11 @@ fn failed(content: FailedContent) -> String {
     sse
 }
 
-pub(super) fn config(run_dir: &OwnDir) -> LaunchConfig {
+pub(super) fn config(dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
         returns: true,
         tools: Toolset::offered(false),
-        ..LaunchConfig::for_test(run_dir)
+        ..LaunchConfig::for_test(dir)
     }
 }
 
@@ -354,11 +354,11 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         reply(true),
     ]);
     let provider = server.provider(Billing::Metered(Prices::Catalog));
-    let run_dir = OwnDir::for_test("signed-stream").unwrap();
-    let lock = RunLock::try_acquire(&run_dir).unwrap();
-    let scratch = Arc::new(Scratch::start(EXARCH, &run_dir, lock).unwrap());
+    let dir = OwnDir::for_test("signed-stream").unwrap();
+    let lock = ExarchateLock::try_acquire(&dir).unwrap();
+    let scratch = Arc::new(Scratch::start(EXARCH, &dir, lock).unwrap());
     let (host, staged) = Host::start(
-        config(&run_dir),
+        config(&dir),
         "system".into(),
         LaunchEngine::for_test(scratch.clone()),
         provider.clone(),
@@ -373,11 +373,11 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     assert_eq!(live.unreported, 0);
     assert_eq!(live.input, 32);
     assert_eq!(live.output, 6);
-    assert_usage_eq(replay_usage(&run_dir), live);
+    assert_usage_eq(replay_usage(&dir), live);
     assert_eq!(host.end(), [] as [String; 0]);
     drop(scratch);
 
-    let records = record::read_records(&run_dir.path().join(record::RECORD)).unwrap();
+    let records = record::read_records(&dir.path().join(record::RECORD)).unwrap();
     let canonical = records
         .iter()
         .find_map(|record| match record {
@@ -389,7 +389,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         })
         .unwrap();
     assert_eq!(signed_parts(canonical), pairs);
-    let (lock, mut tree) = crate::runs::locked_scan(&run_dir, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&dir, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let resumed = tree.replay.context(id).unwrap();
@@ -421,10 +421,10 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         resume_on_reset: false,
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
-    let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
+    let scratch = Arc::new(Scratch::resumed(EXARCH, &dir, lock).unwrap());
     let (host, staged) = Host::resume(
-        config(&run_dir),
+        config(&dir),
         "system, an hour later".into(),
         LaunchEngine::for_test(scratch),
         Some(&provider),
@@ -478,7 +478,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
         assert_eq!(recorder.sync_count() - before, 1 + u64::from(retry));
         assert_eq!(server.finish_available().len(), usize::from(retry));
         assert!(!root.address().is_live());
-        let records = record::read_records(&root.run_dir().path().join(record::RECORD)).unwrap();
+        let records = record::read_records(&root.dir().path().join(record::RECORD)).unwrap();
         assert_eq!(
             records
                 .iter()
@@ -517,8 +517,8 @@ fn run_over(replies: Vec<String>, billing: Billing) -> Ran {
     let host = testkit::host(root);
     let result = run_json(&host, seed);
     let usage = host.directory().usage();
-    assert_usage_eq(replay_usage(host.run_dir()), usage);
-    let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
+    assert_usage_eq(replay_usage(host.dir()), usage);
+    let records = record::read_records(&host.dir().path().join(record::RECORD)).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
     Ran {
         result,
@@ -833,7 +833,7 @@ fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     let id = root.id();
     let host = testkit::host(root);
     run_json(&host, seed);
-    let run = host.run_dir();
+    let run = host.dir();
     let tree = recover::scan(run.open(record::RECORD).unwrap(), run).unwrap();
     let rendered = tree.replay.context(id).unwrap().rendered();
     let redacted = rendered

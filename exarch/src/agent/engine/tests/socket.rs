@@ -106,7 +106,7 @@ fn a_settled_worker_delivers_to_the_installed_session_host() {
             && matches!(slice.records().first.value(),
                 Record::Control(Control::Posted(post)) if post.sender == Sender::Surface)
     };
-    assert!(crate::bus::commits(owner.emitter()).iter().any(done));
+    assert!(crate::exarchate::commits(owner.emitter()).iter().any(done));
     engine
         .end(&SessionScope::default())
         .expect("the reaper certifies retirement");

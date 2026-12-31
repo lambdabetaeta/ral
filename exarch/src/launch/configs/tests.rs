@@ -52,7 +52,7 @@ fn propose(configs: &Configs, root: &Agent, of: ConfigFile, text: &str) -> Resul
 }
 
 fn waiting(root: &Agent) -> Option<u64> {
-    let asked = root.fleet.log.proposal(root.id());
+    let asked = root.fleet.exarchate.proposal(root.id());
     asked.map(|(line, _)| line)
 }
 

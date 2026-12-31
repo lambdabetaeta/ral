@@ -5,7 +5,7 @@ use super::factory::Factory;
 use super::fleet::{Fleet, PreparedFleet};
 use super::spawn::PendingAgent;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentLog, AgentMailbox, Run};
+use crate::exarchate::{AgentLog, AgentMailbox, Exarchate};
 use crate::failure::{check_name, describe_invalid_agent_name};
 use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
@@ -17,13 +17,13 @@ use std::io;
 use std::sync::Arc;
 
 /// Everything acquired before the run's head is written.
-pub(crate) struct PreparedRun {
+pub(crate) struct PreparedExarchate {
     // Declared before `fleet`: the engines end before their scratch is cleared.
     owners: BTreeMap<AgentId, PreparedAgent>,
     fleet: PreparedFleet,
 }
 
-impl PreparedRun {
+impl PreparedExarchate {
     /// Recovery state for each reopened agent.
     pub(crate) fn resumed(&self) -> BTreeMap<AgentId, Resumed> {
         let owners = self.owners.iter();
@@ -80,11 +80,11 @@ pub(crate) fn preflight(
     engine: LaunchEngine,
     provider: Option<&Arc<Provider>>,
     tree: &ValidatedTree,
-) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
+) -> io::Result<(PreparedExarchate, BTreeMap<AgentId, Outcome>)> {
     let replay = &tree.replay;
     if location(&*engine.factory, &cfg.tools) != *replay.location() {
         return Err(io::Error::other(
-            "resume needs a launch for where the run's agents worked",
+            "resume needs a launch for where the exarchate's agents worked",
         ));
     }
     let first_root = (replay.forest().open_roots().next())
@@ -129,7 +129,7 @@ pub(crate) fn preflight(
                         )
                         .map_err(|why| {
                             let launch = &fleet.launch;
-                            unstarted(&*launch.factory, &why, launch.run_dir()).to_string()
+                            unstarted(&*launch.factory, &why, launch.dir()).to_string()
                         })?,
                 };
                 let called = started.name.as_str().into();
@@ -166,7 +166,7 @@ pub(crate) fn preflight(
             }
         }
     }
-    Ok((PreparedRun { owners, fleet }, outcomes))
+    Ok((PreparedExarchate { owners, fleet }, outcomes))
 }
 
 /// Where agents with these engines and tools work.
@@ -178,7 +178,7 @@ fn location(factory: &dyn Factory, tools: &Toolset) -> ShellLocation {
     }
 }
 
-impl PreparedRun {
+impl PreparedExarchate {
     pub(super) fn start(fleet: PreparedFleet, root: PreparedAgent) -> Self {
         Self {
             fleet,
@@ -225,11 +225,11 @@ impl PreparedRun {
             .owners
             .remove(&FIRST_ID)
             .expect("a start line has its root");
-        let dir = self.fleet.launch.run_dir();
-        let (run, commit) = Run::start(dir, self.root_scope(), starting)?;
+        let dir = self.fleet.launch.dir();
+        let (run, commit) = Exarchate::start(dir, self.root_scope(), starting)?;
         let fleet = self.fleet.install(run);
-        let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
-        let dir = fleet.launch.run_dir();
+        let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.exarchate));
+        let dir = fleet.launch.dir();
         let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
         let (mut agent, engine) = owner.into_owner(fleet, mailbox, log).unlaunched();
         super::testkit::attach(&agent);
@@ -241,7 +241,7 @@ impl PreparedRun {
     /// `contexts` holds every open agent's.
     pub(crate) fn assemble(
         self,
-        run: Arc<Run>,
+        run: Arc<Exarchate>,
         mut contexts: BTreeMap<AgentId, Context>,
     ) -> Assembled {
         let Self { fleet, owners } = self;
@@ -251,7 +251,8 @@ impl PreparedRun {
             owners: BTreeMap::new(),
         };
         for (id, prepared) in owners {
-            let mailbox = AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.log));
+            let mailbox =
+                AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.exarchate));
             let log = AgentLog::recovered(
                 mailbox.emitter(),
                 &prepared.started,
@@ -283,7 +284,7 @@ impl Assembled {
 
     /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
-        self.fleet.log.health()?;
+        self.fleet.exarchate.health()?;
         self.owners.values().try_for_each(PendingAgent::attach)?;
         while let Some(owner) = self.owners.last_entry() {
             owner.get().admit()?;
@@ -297,7 +298,7 @@ impl Assembled {
         if self.owners.is_empty() {
             return Vec::new();
         }
-        self.fleet.log.exit_run(RootCause::Cancelled);
+        self.fleet.exarchate.end(RootCause::Cancelled);
         let mut failures = Vec::new();
         // Children first: a parent's teardown joins its children's threads.
         while let Some((_, owner)) = self.owners.pop_last() {

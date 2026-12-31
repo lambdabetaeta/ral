@@ -9,8 +9,8 @@ use crate::agent::index::BuiltinIndex;
 use crate::agent::spawn::{PendingAgent, park};
 use crate::agent::{Agent, Body, EngineLost, EngineState, FolderHost, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
-use crate::bus::IdleLimit;
-use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
+use crate::exarchate::IdleLimit;
+use crate::exarchate::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::mcp::{McpServers, McpToken};
 use crate::policy::Ceiling;
 use crate::provider::{ModelSelection, Provider, Toolset};
@@ -36,8 +36,8 @@ pub(crate) const FIRST_NAME: &str = "exarch";
 pub(super) const FIRST_ID: AgentId = AgentId::new(0);
 
 /// The error of an engine that did not start, which `factory` hears of first.
-pub(super) fn unstarted(factory: &dyn Factory, why: &Disconnect, run_dir: &OwnDir) -> io::Error {
-    let lost = EngineLost::starting(why, run_dir);
+pub(super) fn unstarted(factory: &dyn Factory, why: &Disconnect, dir: &OwnDir) -> io::Error {
+    let lost = EngineLost::starting(why, dir);
     factory.lost(&lost);
     io::Error::other(lost.to_string())
 }
@@ -57,7 +57,7 @@ pub(crate) type Propose =
 pub struct LaunchConfig {
     /// Stops the launch until there is a log.
     pub stop: Scope,
-    pub run_dir: OwnDir,
+    pub dir: OwnDir,
     pub returns: bool,
     /// `None` where the folders cannot be changed.
     pub folder_host: Option<Mutex<Box<dyn FolderHost>>>,
@@ -82,12 +82,12 @@ pub struct LaunchConfig {
 
 #[cfg(any(test, feature = "test-util"))]
 impl LaunchConfig {
-    /// A root without tools or spawn fuel, logging under `run_dir`.
+    /// A root without tools or spawn fuel, logging under `dir`.
     #[must_use]
-    pub fn for_test(run_dir: &OwnDir) -> Self {
+    pub fn for_test(dir: &OwnDir) -> Self {
         Self {
             stop: Scope::clone(&ral_core::process::SessionScope::default()),
-            run_dir: run_dir.clone(),
+            dir: dir.clone(),
             returns: false,
             folder_host: None,
             propose: None,
@@ -197,15 +197,15 @@ impl Fleet {
         launch_engine: LaunchEngine,
         recorded: RecordedGrants,
     ) -> io::Result<(PreparedFleet, Engine)> {
-        let run_dir = &cfg.run_dir;
+        let dir = &cfg.dir;
         let LaunchEngine { factory, session } = launch_engine;
-        let lost = |why: WaitError| unstarted(&*factory, &why.into_disconnect(), run_dir);
+        let lost = |why: WaitError| unstarted(&*factory, &why.into_disconnect(), dir);
         let mut recipe = Recipe {
             template: Arc::from(system),
             engine: session,
         };
         let engine = (factory.make(recipe.fresh(recorded, true), &cfg.stop))
-            .map_err(|why| unstarted(&*factory, &why, run_dir))?;
+            .map_err(|why| unstarted(&*factory, &why, dir))?;
         recipe.template = crate::prompt::furnish(&recipe.template, engine.transport(), &cfg.stop)
             .map_err(|why| {
             let _ = engine.end(&cfg.stop);
@@ -328,14 +328,14 @@ impl TestLaunch {
 
     pub(super) fn try_new(system: &str) -> io::Result<Self> {
         let scratch = Arc::new(Scratch::for_test(crate::app::EXARCH, "agent")?);
-        let run_dir = scratch.test_sibling("run")?;
+        let dir = scratch.test_sibling("run")?;
         Ok(Self {
             policy: LaunchConfig {
                 search: true,
                 returns: true,
                 tools: Toolset::offered(false),
                 fuel: crate::agent::SPAWN_FUEL,
-                ..LaunchConfig::for_test(&run_dir)
+                ..LaunchConfig::for_test(&dir)
             },
             system: system.into(),
             grants: GrantStack::default(),

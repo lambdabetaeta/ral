@@ -1,4 +1,4 @@
-//! One run log. Each line decides an entire action; a [`Commit`] is its
+//! One log. Each line decides an entire action; a [`Commit`] is its
 //! projection onto one agent.
 //!
 //! A `Record` is one of four classes: [`Transcript`] (verbatim payloads the
@@ -6,7 +6,7 @@
 //! (presentation), and [`Forensic`] (evidence and diagnostics; it folds nothing). Nothing
 //! outside this module tree reads physical lines.
 //!
-//! [`Transient`] is what no line says: it goes into [`crate::bus::Live`], and dies
+//! [`Transient`] is what no line says: it goes into [`crate::exarchate::Live`], and dies
 //! with the process.
 #![deny(unused_results)]
 #![deny(clippy::let_underscore_must_use)]
@@ -1164,7 +1164,7 @@ pub struct Resumed {
     pub bytes: u64,
 }
 
-/// What an agent does that no line says: it goes into [`crate::bus::Live`] and
+/// What an agent does that no line says: it goes into [`crate::exarchate::Live`] and
 /// never reaches the log.
 ///
 /// Disjoint from [`Recorded`] by construction, so journaling a delta is a type
@@ -1479,7 +1479,7 @@ mod testkit {
         Ok(records)
     }
 
-    /// The last line of the run log at `path`.
+    /// The last line of the log at `path`.
     #[cfg(unix)]
     pub(crate) fn read_last_line(path: &Path) -> std::io::Result<Line> {
         let file = File::open(path)?;
@@ -1488,6 +1488,6 @@ mod testkit {
         for line in log::read_lines(file, path, Cursor::start(), len)? {
             last = Some(line?.line().clone());
         }
-        last.ok_or_else(|| std::io::Error::other("the run log holds no line"))
+        last.ok_or_else(|| std::io::Error::other("the log holds no line"))
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::RunLock;
+use crate::app::ExarchateLock;
 use crate::record::{
     AgentCommand, Authored, Decision, Line, LocalControl, LocalPost, LocalRow, LocalSender,
     LocalTranscript, ModelSelection, NonEmpty, PostId, Started, ViewEvent, Voice, commit_line,
@@ -7,16 +7,16 @@ use crate::record::{
 use crate::tui::app::tests::app_of;
 use ral_core::own::{OwnDir, TestDir};
 
-fn managed(tag: &str) -> (ManagedRun, TestDir) {
+fn managed(tag: &str) -> (ExarchateDir, TestDir) {
     let state = OwnDir::for_test(tag).unwrap();
     let project = state.make_dir("project").unwrap();
     let run = project.make_dir("run").unwrap();
     (
-        ManagedRun {
+        ExarchateDir {
             app: crate::app::EXARCH,
             state: (*state).clone(),
             project,
-            run,
+            dir: run,
         },
         state,
     )
@@ -104,23 +104,23 @@ fn conversation(run: &OwnDir) {
 #[test]
 fn export_of_a_held_run_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation() {
     let (held, _state) = managed("export");
-    let _lock = RunLock::try_acquire(&held.run).unwrap();
-    conversation(&held.run);
-    let mut file = held.run.append(RECORD).unwrap();
+    let _lock = ExarchateLock::try_acquire(&held.dir).unwrap();
+    conversation(&held.dir);
+    let mut file = held.dir.append(RECORD).unwrap();
     file.write_all(br#"{"sum":"0123456789abcdef","commit":{"records":["#)
         .unwrap();
-    let before = held.run.read(RECORD).unwrap();
+    let before = held.dir.read(RECORD).unwrap();
     let dest = held.state.path().join("export.txt");
-    export_run(&held, None, Some(&dest)).unwrap();
+    export_exarchate(&held, None, Some(&dest)).unwrap();
     let text = std::fs::read_to_string(dest).unwrap();
     let positions = ["first prompt", "the answer", "second prompt"].map(|s| text.find(s).unwrap());
     assert!(
         positions.windows(2).all(|pair| pair[0] < pair[1]),
         "{text:?}"
     );
-    assert_eq!(held.run.read(RECORD).unwrap(), before);
+    assert_eq!(held.dir.read(RECORD).unwrap(), before);
     assert_eq!(
-        RunLock::try_existing(&held.run).err().unwrap().kind(),
+        ExarchateLock::try_existing(&held.dir).err().unwrap().kind(),
         io::ErrorKind::WouldBlock
     );
 }
@@ -129,15 +129,15 @@ fn export_of_a_held_run_keeps_the_preclear_transcript_and_ignores_a_torn_tail_wi
 fn export_never_creates_a_lock_or_destination_on_refusal() {
     let (held, _state) = managed("refused-export");
     let dest = held.state.path().join("absent.txt");
-    let unpublished = export_run(&held, None, Some(&dest)).unwrap_err();
+    let unpublished = export_exarchate(&held, None, Some(&dest)).unwrap_err();
     assert!(unpublished.contains("not published"), "{unpublished}");
-    assert!(held.run.stat("run.lock").is_none());
-    let _lock = RunLock::try_acquire(&held.run).unwrap();
-    let starting = export_run(&held, None, Some(&dest)).unwrap_err();
+    assert!(held.dir.stat("run.lock").is_none());
+    let _lock = ExarchateLock::try_acquire(&held.dir).unwrap();
+    let starting = export_exarchate(&held, None, Some(&dest)).unwrap_err();
     assert!(starting.contains("not published"), "{starting}");
-    assert!(held.run.stat(RECORD).is_none());
-    held.run.make_dir(RECORD).unwrap();
-    assert!(export_run(&held, None, Some(&dest)).is_err());
+    assert!(held.dir.stat(RECORD).is_none());
+    held.dir.make_dir(RECORD).unwrap();
+    assert!(export_exarchate(&held, None, Some(&dest)).is_err());
     assert!(!dest.exists());
 }
 
@@ -146,21 +146,21 @@ fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
     for invalid in [false, true] {
         let (held, _state) = managed("export-fails");
         if invalid {
-            let mut file = held.run.open_write(RECORD).unwrap();
+            let mut file = held.dir.open_write(RECORD).unwrap();
             append(&mut file, &head());
             file.write_all(b"not JSON\n").unwrap();
             append(&mut file, &local(prompt(1, "past the damage"), Vec::new()));
         } else {
-            conversation(&held.run);
+            conversation(&held.dir);
             BEFORE_EXPORT_SYNC
                 .with(|before| before.set(Some(|| Err(io::Error::other("sync failed")))));
         }
-        let before = held.run.read(RECORD).unwrap();
+        let before = held.dir.read(RECORD).unwrap();
         let dest = held.state.path().join("absent.txt");
-        assert!(export_run(&held, None, Some(&dest)).is_err());
+        assert!(export_exarchate(&held, None, Some(&dest)).is_err());
         assert!(!dest.exists());
-        assert_eq!(held.run.read(RECORD).unwrap(), before);
-        assert!(held.run.stat("run.lock").is_none());
+        assert_eq!(held.dir.read(RECORD).unwrap(), before);
+        assert!(held.dir.stat("run.lock").is_none());
     }
 }
 
@@ -170,19 +170,19 @@ fn export_refuses_record_links_and_special_files() {
     use std::ffi::CString;
     use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
     let (held, _state) = managed("export-source-kinds");
-    conversation(&held.run);
-    held.run.rename(RECORD, "original.jsonl").unwrap();
-    symlink("original.jsonl", held.run.path().join(RECORD)).unwrap();
-    let error = export_run(&held, None, None).unwrap_err();
+    conversation(&held.dir);
+    held.dir.rename(RECORD, "original.jsonl").unwrap();
+    symlink("original.jsonl", held.dir.path().join(RECORD)).unwrap();
+    let error = export_exarchate(&held, None, None).unwrap_err();
     assert!(error.contains("is a link"), "{error}");
     let (held, _state) = managed("export-fifo");
-    let fifo = CString::new(held.run.path().join(RECORD).as_os_str().as_bytes()).unwrap();
+    let fifo = CString::new(held.dir.path().join(RECORD).as_os_str().as_bytes()).unwrap();
     // SAFETY: mkfifo reads this NUL-terminated path without retaining it.
     assert_eq!(
         unsafe { libc::mkfifo(fifo.as_ptr(), libc::S_IRUSR | libc::S_IWUSR) },
         0
     );
-    let error = export_run(&held, None, None).unwrap_err();
+    let error = export_exarchate(&held, None, None).unwrap_err();
     assert!(error.contains("regular file"), "{error}");
 }
 
@@ -193,7 +193,7 @@ fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
     close_exchange(&mut agent, "first", "reply");
     let (_app, served) = app_of(&agent);
     let recorder = agent.emitter();
-    let line = crate::bus::commits(recorder).last().unwrap().number();
+    let line = crate::exarchate::commits(recorder).last().unwrap().number();
     assert!(!recorder.is_synced());
     let _later = recorder
         .emit(ViewEvent::Thinking {
@@ -201,13 +201,13 @@ fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
         })
         .unwrap();
     let export = |line, name: &str| {
-        let dest = agent.run_dir().path().join(name);
+        let dest = agent.dir().path().join(name);
         export_to(&*served.0, agent.id(), line, &dest).map(|()| dest)
     };
     let text = std::fs::read_to_string(export(line, "first.txt").unwrap()).unwrap();
     recorder.assert_synced_through(line);
     assert!(text.contains("first") && !text.contains("not in the export"));
-    let later = crate::bus::commits(recorder).last().unwrap().number();
+    let later = crate::exarchate::commits(recorder).last().unwrap().number();
     let text = std::fs::read_to_string(export(later, "second.txt").unwrap()).unwrap();
     assert!(text.contains("not in the export"));
 }
@@ -221,9 +221,9 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     use crate::record::{Cause, Memory};
 
     let (held, _state) = managed("export-closed");
-    let lock = RunLock::try_acquire(&held.run).unwrap();
+    let lock = ExarchateLock::try_acquire(&held.dir).unwrap();
     let mut launch = TestLaunch::new("system");
-    launch.policy.run_dir = held.run.clone();
+    launch.policy.dir = held.dir.clone();
     let mut root = Agent::for_test_with(launch).unwrap();
     let mut closed = human_child(&mut root, Memory::Amnemon, Some("2".into())).unwrap();
     let mut later = human_child(&mut root, Memory::Amnemon, Some("later".into())).unwrap();
@@ -234,14 +234,14 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     closed.mailbox.close(Cause::Ended, None).unwrap();
     drop((later, closed, root, lock));
 
-    let before = held.run.read(RECORD).unwrap();
+    let before = held.dir.read(RECORD).unwrap();
     let dest = held.state.path().join("export.txt");
     for (selector, message) in [
         (None, "exactly one agent that answers to you"),
         (Some("2"), "ambiguous agent"),
         (Some("missing"), "no agent matches"),
     ] {
-        let error = export_run(&held, selector, Some(&dest)).unwrap_err();
+        let error = export_exarchate(&held, selector, Some(&dest)).unwrap_err();
         for expected in [message, "id:0 (exarch)", "id:1 (2)", "id:2 (later)"] {
             assert!(error.contains(expected), "{error}");
         }
@@ -256,7 +256,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
             .state
             .path()
             .join(format!("{selector}.txt").replace(':', "-"));
-        export_run(&held, Some(selector), Some(&dest)).unwrap();
+        export_exarchate(&held, Some(selector), Some(&dest)).unwrap();
         let rendered = std::fs::read_to_string(&dest).unwrap();
         for prompt in ["first prompt", "closed prompt", "later prompt"] {
             assert_eq!(
@@ -266,7 +266,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
             );
         }
     }
-    assert_eq!(held.run.read(RECORD).unwrap(), before);
+    assert_eq!(held.dir.read(RECORD).unwrap(), before);
 }
 
 #[test]

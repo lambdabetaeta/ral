@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::nudge::Facts;
-use crate::bus::UserAction;
-use crate::bus::{AgentAddress, FollowUp, Next, OfferedItem, run_commits};
 use crate::card::testkit::card_value;
+use crate::exarchate::UserAction;
+use crate::exarchate::{AgentAddress, FollowUp, Next, OfferedItem, all_commits};
 use crate::record::{
     AgentCommand, Commit, Control, PostId, Sender, Status, Transcript, ViewEvent, Voice,
 };
@@ -151,13 +151,13 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
     assert_eq!(parent.mailbox.helper("helper").unwrap(), None);
     assert!(
-        parent.fleet.log.name("helper").is_ok(),
+        parent.fleet.exarchate.name("helper").is_ok(),
         "the joined helper releases its name"
     );
     assert_eq!(peer.address().queued_posts(), [theirs]);
-    let helper = parent.fleet.log.emitter(helper.id());
-    let closed = crate::bus::commits(&helper).pop().unwrap();
-    let cut = crate::bus::commits(parent.emitter()).pop().unwrap();
+    let helper = parent.fleet.exarchate.emitter(helper.id());
+    let closed = crate::exarchate::commits(&helper).pop().unwrap();
+    let cut = crate::exarchate::commits(parent.emitter()).pop().unwrap();
     assert_eq!(
         (cut.number(), cut.bytes()),
         (closed.number(), closed.bytes())
@@ -170,7 +170,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         cut.values().last(),
         Some(Record::Transcript(Transcript::Cleared))
     ));
-    let tree = super::resume::scan_run(parent.run_dir());
+    let tree = super::resume::scan_run(parent.dir());
     for emptied in [parent.id(), helper.id()] {
         assert!(tree.replay.control(emptied).pins().is_empty());
     }
@@ -186,14 +186,14 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
 /// A worker's effects are rows at once; each ending is a post, told when it is taken up.
 #[test]
 fn worker_delivery_writes_effects_and_posts_endings_without_syncing() {
-    use crate::bus::PostDetail;
     use crate::card::{Card, Mark, RawBytes};
+    use crate::exarchate::PostDetail;
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Done, DoneEvent, Observation, Observed, WorkerId};
 
     let mut agent = Agent::for_test("system").unwrap();
-    let since = here(&agent.fleet.log);
+    let since = here(&agent.fleet.exarchate);
     let before = agent.emitter().sync_count();
     let read = Observed::Read(Read {
         path: "a.rs".into(),
@@ -225,7 +225,7 @@ fn worker_delivery_writes_effects_and_posts_endings_without_syncing() {
     ] {
         host.deliver(&SessionScope::default(), value).unwrap();
     }
-    let commits = run_commits(&agent.fleet.log, Some(since));
+    let commits = all_commits(&agent.fleet.exarchate, Some(since));
     let rows: Vec<_> = commits.iter().flat_map(Commit::values).collect();
     assert!(
         matches!(rows.as_slice(), [
@@ -272,7 +272,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let old = crate::agent::engine::session_host(&address, agent.generation(), &agent.fleet);
         let next =
             crate::agent::engine::session_host(&address, agent.generation() + 1, &agent.fleet);
-        let run = agent.fleet.log.clone();
+        let run = agent.fleet.exarchate.clone();
         let since = here(&run);
         let recorder = agent.emitter();
         let before = recorder.sync_count();
@@ -336,7 +336,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 assert_eq!(successor, crate::agent::Successor::Here);
             }
         }
-        let commits = run_commits(&run, Some(delivered));
+        let commits = all_commits(&run, Some(delivered));
         let [cut, fresh] = commits.as_slice() else {
             panic!("{fence:?} writes its fence line, then the fresh delivery: {commits:?}");
         };
@@ -514,7 +514,7 @@ fn clear_refuses_taken_parent_debt_without_retiring_the_shell() {
     let outgoing = identity(&helper);
     let command = post_clear(&helper);
     assert!(drive_clear(&mut helper, |_, _| {}).is_err());
-    let refusal = crate::bus::commits(helper.emitter()).pop().unwrap();
+    let refusal = crate::exarchate::commits(helper.emitter()).pop().unwrap();
     assert!(matches!(refusal.values().as_slice(), [
         Record::Control(Control::Taken { posts }),
         Record::Forensic(Forensic::Error { text }),
@@ -623,7 +623,7 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     assert_eq!(agent.fleet.unjoined(Some(agent.id())).len(), 1);
     assert!(!seeded.agent.address().is_live());
     assert!(!emitter.is_synced());
-    let tree = super::resume::scan_run(seeded.agent.run_dir());
+    let tree = super::resume::scan_run(seeded.agent.dir());
     assert!(
         !tree
             .replay
@@ -742,7 +742,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
     });
     assert_eq!(session.address().queued(), ["during boot\nduring teardown"]);
     assert_cleared(&session);
-    let cleared = crate::bus::commits(session.emitter())
+    let cleared = crate::exarchate::commits(session.emitter())
         .iter()
         .flat_map(Commit::values)
         .filter(|r| matches!(r, Record::Transcript(Transcript::Cleared)))

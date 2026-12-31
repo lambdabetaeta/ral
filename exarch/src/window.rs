@@ -4,7 +4,7 @@
 pub(crate) mod accounts;
 pub use accounts::{AccountModels, Answer, Question};
 pub(crate) mod attach;
-pub use attach::{LiveRun, dissolve, elsewhere, places, reach, reopen};
+pub use attach::{LiveExarchate, dissolve, elsewhere, places, reach, reopen};
 mod away;
 use away::{Away, Redial};
 mod replica;
@@ -29,7 +29,9 @@ pub use crate::provider::PickByName;
 pub use crate::record::AgentCommand;
 pub use crate::record::posting::Posting;
 use crate::record::{AgentId, Commit, Cursor, Ledger, Proposal, Resumed, Token, UserMessage};
-use messages::{Greeting, LOG_LINE, Past, RunInfo, SHAPE, ToRun, ToWindow, send, shape_of};
+use messages::{
+    ExarchateInfo, FromWindow, Greeting, LOG_LINE, Past, SHAPE, ToWindow, send, shape_of,
+};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::{scripted, scripted_elsewhere};
 use send::{ActionSender, refused};
@@ -107,7 +109,7 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
 }
 
 fn hello(out: &mut impl Write, window: Token, past: Option<Past>) {
-    let hello = ToRun::Hello {
+    let hello = FromWindow::Hello {
         shape: SHAPE,
         window,
         past,
@@ -306,7 +308,7 @@ impl Window {
     ///
     /// # Errors
     /// The system gives no random name.
-    pub(crate) fn before(run_info: RunInfo) -> io::Result<Self> {
+    pub(crate) fn before(run_info: ExarchateInfo) -> io::Result<Self> {
         let greeting = Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
@@ -371,11 +373,11 @@ impl Window {
     }
 
     /// The exarchate's own folder, which holds its log.
-    pub fn run(&self) -> &str {
+    pub fn dir(&self) -> &str {
         &self.greeting.run_info.run
     }
 
-    pub(crate) fn run_info(&self) -> &RunInfo {
+    pub(crate) fn info(&self) -> &ExarchateInfo {
         &self.greeting.run_info
     }
 
@@ -581,7 +583,7 @@ impl Window {
     /// Ask that the log be certified through `line`; [`WindowEvent::Certified`] answers.
     pub fn sync(&mut self, line: u64) {
         if !self.certified(line) {
-            let _ = self.actions.send(&ToRun::Sync(line));
+            let _ = self.actions.send(&FromWindow::Sync(line));
         }
     }
 
@@ -613,21 +615,21 @@ impl Window {
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
     pub fn accounts(&mut self, gone: Option<String>) {
-        let _ = self.actions.send(&ToRun::Accounts { gone });
+        let _ = self.actions.send(&FromWindow::Accounts { gone });
     }
 
     /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link had
     /// not brought never come.
     pub fn ask(&mut self, number: u64, question: Question) {
         if self.away.is_none() {
-            let _ = self.actions.send(&ToRun::Ask { number, question });
+            let _ = self.actions.send(&FromWindow::Ask { number, question });
         }
     }
 
     /// Tell the run to end. This window then ends with its stream; if it returns `false`, the run
     /// was not told, and the window goes on.
     pub fn quit(&mut self) -> bool {
-        if self.away.is_none() && self.actions.send(&ToRun::Quit {}) {
+        if self.away.is_none() && self.actions.send(&FromWindow::Quit {}) {
             self.redial = None;
         }
         self.redial.is_none()
@@ -796,7 +798,7 @@ pub(crate) fn transcript(
         ));
     }
     let mut certified = greeting.certified;
-    send(&mut out, &ToRun::Sync(line))?;
+    send(&mut out, &FromWindow::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();
     while ledger.written().commit < line || certified < line {

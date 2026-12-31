@@ -3,7 +3,7 @@
 use super::{begun, until_settled};
 use crate::agent::testkit::{self, dropped, ral_call, scope_has, scripted, view_text};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, RebindOutcome};
-use crate::app::{EXARCH, RunLock, Scratch};
+use crate::app::{EXARCH, ExarchateLock, Scratch};
 use crate::host::Host;
 use crate::policy::{Profile, for_workspace};
 use crate::provider::Toolset;
@@ -38,7 +38,7 @@ fn an_agent_lives_alike_over_either_factory() {
 fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     let scratch = Arc::new(Scratch::for_test(EXARCH, over).unwrap());
     let run = scratch.test_sibling("run").unwrap();
-    let _lock = RunLock::try_acquire(&run).unwrap();
+    let _lock = ExarchateLock::try_acquire(&run).unwrap();
     let folder = |name: &str| {
         let dir = scratch.test_sibling(name).unwrap();
         std::fs::write(dir.path().join("note"), format!("in the {name}")).unwrap();
@@ -119,7 +119,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         seed: None,
         shells: OldShellStatus::Here,
     };
-    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
     let asks = Script::new()
         .then(Reply::tool_calls(vec![ral_call("mark", "return $mark")]))
         .then(Reply::text("looked"));
@@ -134,7 +134,12 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     )
     .unwrap();
     let root = host.children()[0];
-    host.fleet().log.address(root).unwrap().say("look").unwrap();
+    host.fleet()
+        .exarchate
+        .address(root)
+        .unwrap()
+        .say("look")
+        .unwrap();
     let told = until_settled(&host, begun(&host));
     assert!(
         told.iter().any(
@@ -185,7 +190,7 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[cfg(feature = "vm")]
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
-    use crate::bus::UserAction;
+    use crate::exarchate::UserAction;
     use crate::folders::{Shares, ShellBackend, share_again};
     use crate::host::FolderHost;
     use crate::product::EXARCH_PRODUCT;
@@ -219,8 +224,13 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let model = || scripted("test-model", Script::new().then(done()).then(done()));
     let says = |host: &Host, words: &str| {
         let root = host.children()[0];
-        let since = testkit::here(&host.fleet().log);
-        host.fleet().log.address(root).unwrap().say(words).unwrap();
+        let since = testkit::here(&host.fleet().exarchate);
+        host.fleet()
+            .exarchate
+            .address(root)
+            .unwrap()
+            .say(words)
+            .unwrap();
         until_settled(host, since)
     };
     let names = |folders: &[RecordedFolder]| -> Vec<(String, bool)> {
@@ -242,16 +252,16 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         None,
     )
     .unwrap();
-    let root = host.fleet().log.address(host.children()[0]).unwrap();
+    let root = host.fleet().exarchate.address(host.children()[0]).unwrap();
     let open = AgentCommand::New {
         name: Some("second".into()),
     };
     root.act(UserAction::Command(open)).unwrap();
     let _ = says(&host, "hello");
     // Only the first agent changes the folders.
-    let second = host.fleet().log.address(host.children()[1]).unwrap();
+    let second = host.fleet().exarchate.address(host.children()[1]).unwrap();
     let _ = testkit::withdraw(&second, Survivors::Stop).unwrap();
-    let _ = testkit::until_lines(&host.fleet().log, begun(&host), |commits, _| {
+    let _ = testkit::until_lines(&host.fleet().exarchate, begun(&host), |commits, _| {
         format!("{commits:?}").contains("Ask its first agent")
     });
     let _ = testkit::withdraw(&root, Survivors::Stop).unwrap();
@@ -290,7 +300,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
             seed: None,
             shells: OldShellStatus::NewMachine { left },
         };
-        let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+        let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
         let (host, _) = Host::resume(
             config(&run, folders),
             system(),

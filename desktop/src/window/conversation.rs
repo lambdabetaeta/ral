@@ -14,10 +14,10 @@ use crate::page::messages::{
     ProductCapabilities, Profile, SignInServiceInfo, folder_label,
 };
 use exarch::app::EXARCH;
+use exarch::exarchates;
 use exarch::product::Shells;
 use exarch::provider::{ProviderStores, Tuning, oauth};
 use exarch::record::{Picture, UserMessage};
-use exarch::runs;
 use exarch::window::{self, Opening, PickByName};
 use ral_core::sync::LockExt;
 use std::path::PathBuf;
@@ -283,7 +283,7 @@ fn converse(
 pub(crate) fn list_conversations(
     desktop: State<'_, &'static DesktopApp>,
 ) -> Result<Vec<ConversationRow>, String> {
-    let entries = runs::of_app(&desktop.product)?;
+    let entries = exarchates::of_app(&desktop.product)?;
     Ok(entries.into_iter().map(ConversationRow::from).collect())
 }
 
@@ -301,7 +301,7 @@ pub(crate) fn close_conversation(
 
 #[tauri::command(async)]
 pub(crate) fn remove_conversation(run: String) -> Result<(), String> {
-    runs::remove(&run)
+    exarchates::remove(&run)
 }
 
 /// Save into Downloads the file `name` given in the folder `run`; the name it was saved under.
@@ -311,7 +311,7 @@ pub(crate) fn save_file(app: AppHandle, run: String, name: String) -> Result<Str
         "This computer does not say where your Downloads folder is. On Linux, install \
          xdg-user-dirs, run `xdg-user-dirs-update`, and press Save again."
     })?;
-    runs::save(&run, &name, &downloads)
+    exarchates::save(&run, &name, &downloads)
 }
 
 /// How long one that begins from now on stays open with no window and nothing to do, which `idle`

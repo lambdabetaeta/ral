@@ -9,10 +9,9 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
 use crate::board::Topic;
-use crate::bus::{
-    FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
-};
 use crate::clock;
+use crate::exarchate::{FollowUp, Lease, Next, OfferedItem, OfferedItems};
+use crate::failure::panicked;
 use crate::provider::{Limit, ProviderError};
 use crate::record::{
     AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, Schedule, ScheduleOrigin,
@@ -150,7 +149,7 @@ impl Agent {
                 return reason;
             }
         }
-        if self.fleet.log.closed_at(self.id()).is_some() {
+        if self.fleet.exarchate.closed_at(self.id()).is_some() {
             Cause::Ended
         } else if self.address().home().is_cancelled() {
             Cause::Cancelled
@@ -161,7 +160,7 @@ impl Agent {
     }
 
     pub(super) fn end_after_work(&mut self, reason: Cause) {
-        if self.fleet.log.closed_at(self.id()).is_some() || self.emitter().fault().is_some() {
+        if self.fleet.exarchate.closed_at(self.id()).is_some() || self.emitter().fault().is_some() {
             return;
         }
         if self.address().parent().is_some()
@@ -307,7 +306,7 @@ impl Agent {
     /// that cannot be read answers nothing.
     fn answered(&self) -> Option<FOValue> {
         let request = self.address().inspect(|view| view.mail().answering());
-        let (run, topic) = (self.address().run(), Topic::Answers(request.ok()??));
+        let (run, topic) = (self.address().exarchate(), Topic::Answers(request.ok()??));
         let found = run.board().find(self.id(), &topic, None);
         let post = found.ok()?.into_iter().next()?;
         Some(post.value.unwrap_or(FOValue::String { value: post.text }))
@@ -327,10 +326,7 @@ impl Agent {
             .unwrap_or_else(|payload| {
                 self.emitter().transient(Transient::Boundary);
                 self.abort_unready()?;
-                Err(Fault::Panicked(format!(
-                    "{WORKER_PANIC_PREFIX}{}",
-                    panic_msg(&payload)
-                )))
+                Err(Fault::Panicked(panicked(&payload)))
             })
     }
 

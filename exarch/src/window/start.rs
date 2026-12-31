@@ -124,18 +124,18 @@ pub(crate) fn detach(
     words: Option<String>,
 ) -> Result<(), String> {
     let mut window = opened(flags, store, &until_a_signal())?;
-    if let Some(why) = &window.run_info().alone {
+    if let Some(why) = &window.info().alone {
         return Err(format!(
             "no window could ever come to a detached exarchate: {why}"
         ));
     }
-    for why in &window.run_info().told {
+    for why in &window.info().told {
         ral_core::errln!("{}", printable(why));
     }
     if let Some(words) = words {
         first_words(&mut window, words)?;
     }
-    let run_info = window.run_info();
+    let run_info = window.info();
     let (folder, run) = (named(&run_info.folder), named(&run_info.run));
     writeln!(io::stdout(), "{folder} {run}").map_err(|why| {
         format!("the exarchate {run} lives, but could not be named on stdout: {why}")
@@ -164,9 +164,9 @@ pub(crate) fn named(path: &str) -> String {
 /// Say `words` to the first open agent, and wait until they are in the log. Where they are refused,
 /// the exarchate is ended, since nothing would come of it.
 fn first_words(window: &mut Window, words: String) -> Result<(), String> {
-    let name = named(&window.run_info().run);
+    let name = named(&window.info().run);
     // Of one resumed, the first that is still open: an agent comes after those above it.
-    let first = window.run_info().resumed.keys().next().copied();
+    let first = window.info().resumed.keys().next().copied();
     let agent = first.unwrap_or(AgentId::new(0));
     let (mut refused, mut fault) = (None, None);
     window.post(agent, words);
@@ -177,7 +177,7 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
                 refused = Some(why);
             }
             WindowEvent::Fault(_, why) => fault = Some(why),
-            WindowEvent::Trouble(why) if !window.run_info().told.contains(&why) => {
+            WindowEvent::Trouble(why) if !window.info().told.contains(&why) => {
                 ral_core::errln!("{}", printable(&why));
             }
             WindowEvent::Certified if refused.is_none() && window.unsettled().is_empty() => {
@@ -247,7 +247,7 @@ fn logout_ends_processes() -> bool {
 mod tests {
     use super::*;
     use crate::record::Cursor;
-    use crate::window::messages::{Greeting, RunInfo, SHAPE, ToWindow, send};
+    use crate::window::messages::{ExarchateInfo, Greeting, SHAPE, ToWindow, send};
     use ral_core::path::XdgKind;
     use ral_core::test_helper::eventually;
     use ral_core::test_helper::subprocess::exact_name;
@@ -286,7 +286,7 @@ mod tests {
         let greeting = Greeting {
             shape: SHAPE,
             now: 1,
-            run_info: RunInfo::for_test(BTreeMap::new()),
+            run_info: ExarchateInfo::for_test(BTreeMap::new()),
             session: None,
             written: Cursor::start(),
             certified: 0,

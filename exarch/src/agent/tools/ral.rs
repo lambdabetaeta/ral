@@ -3,7 +3,7 @@
 
 use super::{input_error, required_str};
 use crate::agent::Agent;
-use crate::bus::Uncommitted;
+use crate::exarchate::Uncommitted;
 use crate::provider::tools::{CALL_TIMEOUT_SECS, COMMAND, DESCRIPTION_MAX, RAL_TOOL};
 use crate::record::{INVALID_INPUT, ToolResult, ViewEvent};
 use ral_core::process::Scope;

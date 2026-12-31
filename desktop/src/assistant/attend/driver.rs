@@ -46,7 +46,7 @@ const KILLED: &str = "The assistant was just ending, or was stopped while it sta
 
 /// Of an exarchate that is gone, or whose shells are; elsewhere also `why`.
 fn stopped(live: &OpenWindow, location: &Location, why: &str) -> String {
-    let run = live.window.run();
+    let run = live.window.dir();
     match location {
         Location::Here(_) => format!(
             "The assistant stopped, so this conversation cannot go on here. Open it again from \
@@ -315,7 +315,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             Err(opening) => self.run = DriverPhase::Starting(opening),
             Ok(Ok(mut window)) => {
                 window.in_one_place();
-                let run = (!self.elsewhere()).then(|| window.run().to_owned());
+                let run = (!self.elsewhere()).then(|| window.dir().to_owned());
                 let picture = PageView::new(run);
                 self.run =
                     DriverPhase::Drawing(Box::new(OpenWindow { window, picture }), Vec::new());
@@ -345,7 +345,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         };
         let (log, line) = (live.window.log(), live.window.log().written().commit);
         let opening = log.selected(ROOT).expect("a root has a model").into();
-        let run = live.window.run().to_owned();
+        let run = live.window.dir().to_owned();
         self.job = log.job(ROOT).map(JobId::from);
         let job = self.job.map(|job| ConversationUpdate::JobBegan { job });
         let said = [

@@ -1,13 +1,13 @@
 //! A frontend's whole reach into a host's agents.
 
-pub(crate) use crate::bus::{ActionId, Declined, UserAction, WORKER_PANIC_PREFIX};
+pub(crate) use crate::exarchate::{ActionId, Declined, UserAction};
 #[cfg(test)]
-pub(crate) use crate::bus::{Emitter, LiveStates, commits};
-pub(crate) use crate::bus::{LiveUpdate, SentStates, TextUpdate};
-pub use crate::bus::{LogCursors, Vitals};
+pub(crate) use crate::exarchate::{Emitter, LiveStates, commits};
+pub(crate) use crate::exarchate::{LiveUpdate, SentStates, TextUpdate};
+pub use crate::exarchate::{LogCursors, Vitals};
 
 use crate::board::Board;
-use crate::bus::{Live, Run, Visit};
+use crate::exarchate::{Exarchate, Live, Visit};
 use crate::provider::{ModelSelection, Usage};
 use crate::record::{AgentId, Token, Unavailable};
 use ral_core::process::RootCause;
@@ -23,7 +23,7 @@ use std::time::Duration;
 /// engine factory alive.
 #[derive(Clone)]
 pub struct AgentDirectory {
-    run: Arc<Run>,
+    run: Arc<Exarchate>,
     /// What answers a change of the config; it does not hold the launch either.
     answer: Option<Arc<Answering>>,
 }
@@ -32,7 +32,7 @@ pub struct AgentDirectory {
 type Answering = dyn Fn(ActionId, AgentId, u64, bool) -> Result<Option<u64>, String> + Send + Sync;
 
 impl AgentDirectory {
-    pub(crate) fn new(run: Arc<Run>) -> Self {
+    pub(crate) fn new(run: Arc<Exarchate>) -> Self {
         Self { run, answer: None }
     }
 
@@ -80,17 +80,17 @@ impl AgentDirectory {
         self.run.board()
     }
 
-    /// How far the run log is written and certified.
+    /// How far the log is written and certified.
     pub(crate) fn reach(&self) -> LogCursors {
         self.live().look(|state| state.reach)
     }
 
-    /// As [`Run::standing`].
+    /// As [`Exarchate::standing`].
     pub(crate) fn standing(&self) -> Result<(LogCursors, BTreeSet<AgentId>), Unavailable> {
         self.run.standing()
     }
 
-    /// The run log, open for reading.
+    /// The log, open for reading.
     ///
     /// # Errors
     /// It cannot be opened.
@@ -98,7 +98,7 @@ impl AgentDirectory {
         self.run.record()
     }
 
-    /// As [`Run::visit`].
+    /// As [`Exarchate::visit`].
     pub(crate) fn visit(
         &self,
         starter: bool,
@@ -108,17 +108,17 @@ impl AgentDirectory {
         self.run.visit(starter, window, sent)
     }
 
-    /// As [`Run::dissolve_if_idle`].
+    /// As [`Exarchate::dissolve_if_idle`].
     pub(crate) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         self.run.dissolve_if_idle(idle)
     }
 
     /// End the run, as [`crate::host::Host::end`] begins to.
-    pub(crate) fn end_run(&self) {
-        self.run.exit_run(RootCause::Cancelled);
+    pub(crate) fn end(&self) {
+        self.run.end(RootCause::Cancelled);
     }
 
-    /// As [`Run::end_unless_said_since`].
+    /// As [`Exarchate::end_unless_said_since`].
     pub(crate) fn end_unless_said_since(&self, line: u64) {
         self.run.end_unless_said_since(line);
     }

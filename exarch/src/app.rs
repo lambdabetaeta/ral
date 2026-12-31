@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub(crate) const RUN_LOCK: &str = "run.lock";
+pub(crate) const LOCK: &str = "run.lock";
 /// The name of a config file, exarch's own and a project's.
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 /// The folder of an app's sockets, in its state directory.
@@ -39,27 +39,27 @@ pub(crate) const STDERR_LOG: &str = "stderr.log";
 /// Console log for a served exarchate's stdout.
 pub(crate) const STDOUT_LOG: &str = "stdout.log";
 
-/// How long an exarch that is ending has to let its run's lock go.
+/// How long an exarch that is ending has to let its exarchate's lock go.
 const MOMENT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
-pub(crate) struct RunLock {
+pub(crate) struct ExarchateLock {
     _lock: FileLock,
 }
 
-impl RunLock {
-    /// Take a new run's lock without waiting, creating the lock if absent.
+impl ExarchateLock {
+    /// Take a new exarchate's lock without waiting, creating the lock if absent.
     ///
     /// # Errors
     /// `WouldBlock` while another exarch holds it, or a file error.
     pub(crate) fn try_acquire(run: &OwnDir) -> io::Result<Self> {
-        Self::taken(run, FileLock::attempt(run.open_write(RUN_LOCK)?))
+        Self::taken(run, FileLock::attempt(run.open_write(LOCK)?))
     }
 
     /// As [`Self::by`], but at once.
     #[cfg(test)]
     pub(crate) fn try_existing(run: &OwnDir) -> io::Result<Self> {
-        Self::taken(run, FileLock::attempt(run.open_update(RUN_LOCK)?))
+        Self::taken(run, FileLock::attempt(run.open_update(LOCK)?))
     }
 
     /// By when an exarch that is ending now has let its lock go. A command takes this once and
@@ -71,7 +71,7 @@ impl RunLock {
     /// Lock an existing run without creating its lock file; its holder has until `deadline` to
     /// let go.
     pub(crate) fn by(run: &OwnDir, deadline: Instant) -> io::Result<Self> {
-        let lock = run.open_update(RUN_LOCK)?;
+        let lock = run.open_update(LOCK)?;
         let left = deadline.saturating_duration_since(Instant::now());
         Self::taken(run, FileLock::within(left, lock))
     }
@@ -156,7 +156,7 @@ impl App {
     }
 
     /// The project folder of the state that holds the run `name`.
-    pub(crate) fn project_of_run(self, name: &str) -> Result<Option<OwnDir>, OwnError> {
+    pub(crate) fn project_of(self, name: &str) -> Result<Option<OwnDir>, OwnError> {
         let Some(state) = OwnDir::xdg_existing(self.name, XdgKind::State)? else {
             return Ok(None);
         };
@@ -200,15 +200,15 @@ impl App {
         self.own(XdgKind::State)?.secret_dir(MACHINES)
     }
 
-    /// Create a run with a vacant name, sync the held project directory, and take the run's lock.
+    /// Create a run with a vacant name, sync the held project directory, and take its lock.
     /// Windows does not certify the directory entry across power loss.
     ///
     /// # Errors
     /// The project walk's, an exclusive make's, a directory sync's or the lock's.
-    pub(crate) fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
+    pub(crate) fn new_dir(self, cwd: &Path) -> Result<(OwnDir, ExarchateLock), String> {
         let make = || {
             let project = self.project(cwd)?;
-            new_run_in(&project, now_secs(), std::process::id())
+            new_dir_in(&project, now_secs(), std::process::id())
         };
         // Another that leaves without a log takes the project's empty folder with it.
         let run = make()
@@ -216,8 +216,8 @@ impl App {
                 io::ErrorKind::NotFound => make(),
                 _ => Err(e),
             })
-            .map_err(|e| format!("could not make a log folder for this run: {e}"))?;
-        let lock = RunLock::try_acquire(&run)
+            .map_err(|e| format!("could not make a log folder for this exarchate: {e}"))?;
+        let lock = ExarchateLock::try_acquire(&run)
             .map_err(|e| format!("could not lock the log folder {run}: {e}"))?;
         Ok((run, lock))
     }
@@ -236,7 +236,7 @@ fn civil_stamp(text: &str) -> Option<u64> {
     u64::try_from(seconds).ok()
 }
 
-fn run_name(seconds: u64, pid: u32, suffix: u64) -> String {
+fn dir_name(seconds: u64, pid: u32, suffix: u64) -> String {
     let stamp = i64::try_from(seconds)
         .ok()
         .and_then(|value| jiff::Timestamp::from_second(value).ok())
@@ -251,7 +251,7 @@ fn run_name(seconds: u64, pid: u32, suffix: u64) -> String {
     }
 }
 
-pub(crate) fn parse_run_name(name: &str) -> Option<(u64, u32, u64)> {
+pub(crate) fn parse_dir_name(name: &str) -> Option<(u64, u32, u64)> {
     let civil = name
         .split_at_checked(STAMP_LEN)
         .and_then(|(stamp, rest)| Some((civil_stamp(stamp)?, rest.strip_prefix('-')?)));
@@ -263,13 +263,13 @@ pub(crate) fn parse_run_name(name: &str) -> Option<(u64, u32, u64)> {
         || Some((rest.parse().ok()?, 0)),
         |(pid, suffix)| Some((pid.parse().ok()?, suffix.parse().ok()?)),
     )?;
-    (run_name(seconds, pid, suffix) == name).then_some((seconds, pid, suffix))
+    (dir_name(seconds, pid, suffix) == name).then_some((seconds, pid, suffix))
 }
 
-fn new_run_in(project: &OwnDir, stamp: u64, pid: u32) -> Result<OwnDir, OwnError> {
+fn new_dir_in(project: &OwnDir, stamp: u64, pid: u32) -> Result<OwnDir, OwnError> {
     let mut suffix = 0u64;
     loop {
-        match project.create_dir(&run_name(stamp, pid, suffix)) {
+        match project.create_dir(&dir_name(stamp, pid, suffix)) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or(error)?;
             }
@@ -291,7 +291,7 @@ pub(crate) fn resume_candidates(project: &OwnDir) -> Result<Vec<String>, OwnErro
             if stat.kind != Kind::Dir {
                 return None;
             }
-            let (stamp, pid, suffix) = parse_run_name(&name)?;
+            let (stamp, pid, suffix) = parse_dir_name(&name)?;
             Some((stamp, stat.btime, pid, suffix, name))
         })
         .collect::<Vec<_>>();
@@ -304,14 +304,14 @@ pub(crate) fn resume_candidates(project: &OwnDir) -> Result<Vec<String>, OwnErro
 }
 
 /// A run held through its owning state and project directories.
-pub(crate) struct ManagedRun {
+pub(crate) struct ExarchateDir {
     pub(crate) app: App,
     pub(crate) state: OwnDir,
     pub(crate) project: OwnDir,
-    pub(crate) run: OwnDir,
+    pub(crate) dir: OwnDir,
 }
 
-impl ManagedRun {
+impl ExarchateDir {
     /// Read-only resolution of a user-supplied run directory or its record name.
     pub(crate) fn named(target: &Path) -> Result<Self, String> {
         let invalid = || {
@@ -342,7 +342,7 @@ impl ManagedRun {
                 .position()
                 .relative_to(state.position())
                 .ok_or_else(invalid)?;
-            let [project_name, run_name] = names.as_slice() else {
+            let [project_name, dir_name] = names.as_slice() else {
                 return Err(invalid());
             };
             let text = |name: &ral_core::path::EntryName| {
@@ -351,7 +351,7 @@ impl ManagedRun {
                     .map_err(|e| e.to_string())
             };
             let project = state.dir(&text(project_name)?).map_err(|e| e.to_string())?;
-            let held = project.dir(&text(run_name)?).map_err(|e| e.to_string())?;
+            let held = project.dir(&text(dir_name)?).map_err(|e| e.to_string())?;
             if !held.same_directory(&run) {
                 return Err(format!("{run} changed while opening it; retry"));
             }
@@ -359,7 +359,7 @@ impl ManagedRun {
                 app,
                 state,
                 project,
-                run: held,
+                dir: held,
             });
         }
         Err(invalid())
@@ -387,15 +387,15 @@ mod tests {
     fn run_names_round_trip_and_sort_a_same_second_suffix_numerically() {
         let stamp = civil_stamp("2026-08-13-120000").unwrap();
         for suffix in [0, 1, 10] {
-            let name = run_name(stamp, 42, suffix);
-            assert_eq!(parse_run_name(&name), Some((stamp, 42, suffix)));
+            let name = dir_name(stamp, 42, suffix);
+            assert_eq!(parse_dir_name(&name), Some((stamp, 42, suffix)));
         }
         for bad in [
             "2026-08-13-120000-42-0",
             "2026-08-13-120000-42-01",
             "not-a-run",
         ] {
-            assert!(parse_run_name(bad).is_none(), "{bad}");
+            assert!(parse_dir_name(bad).is_none(), "{bad}");
         }
     }
 
@@ -403,8 +403,8 @@ mod tests {
     fn run_creation_never_reopens_a_name_and_discovery_does_not_inspect_records() {
         let project = OwnDir::for_test("run-names").unwrap();
         let stamp = civil_stamp("2026-08-13-120000").unwrap();
-        let first = new_run_in(&project, stamp, 42).unwrap();
-        let second = new_run_in(&project, stamp, 42).unwrap();
+        let first = new_dir_in(&project, stamp, 42).unwrap();
+        let second = new_dir_in(&project, stamp, 42).unwrap();
         assert!(!first.same_directory(&second));
         project.make_dir("not-a-run").unwrap();
         assert_eq!(
@@ -416,11 +416,11 @@ mod tests {
     #[test]
     fn existing_run_lock_never_creates_and_is_exclusive_until_released() {
         let run = OwnDir::for_test("run-lock").unwrap();
-        let lock_error = || RunLock::try_existing(&run).err().unwrap().kind();
+        let lock_error = || ExarchateLock::try_existing(&run).err().unwrap().kind();
         assert_eq!(lock_error(), io::ErrorKind::NotFound);
-        let first = RunLock::try_acquire(&run).unwrap();
+        let first = ExarchateLock::try_acquire(&run).unwrap();
         assert_eq!(lock_error(), io::ErrorKind::WouldBlock);
         drop(first);
-        RunLock::try_existing(&run).unwrap();
+        ExarchateLock::try_existing(&run).unwrap();
     }
 }

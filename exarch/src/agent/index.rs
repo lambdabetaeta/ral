@@ -2,8 +2,8 @@
 //! the agent's own grants, its name, and the sections those grants teach.
 
 use crate::agent::enquiry::refusal;
-use crate::bus::AgentIdentity;
 use crate::enquiry::Ask;
+use crate::exarchate::AgentIdentity;
 use crate::mcp::Address;
 use crate::prompt::{BUILTIN_INDEX_PLACEHOLDER, NAME_PLACEHOLDER};
 use crate::provider::roles::Roles;

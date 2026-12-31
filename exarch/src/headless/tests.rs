@@ -70,14 +70,14 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
         system_files: &[],
         sandbox: &sandbox,
         config: &[],
-        folder: host.run_dir().path(),
+        folder: host.dir().path(),
         at: None,
     };
     let verdict = Headless::new(host.children()[0], seed, &mut out, &mut err, false).run(
         &host.directory(),
         &info,
         Some(Provider::scripted("test-model", Script::new()).selected()),
-        host.run_dir(),
+        host.dir(),
         format,
     );
     Shown {
@@ -89,9 +89,11 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
 
 /// The run's commits, once they and its agents' states are as `done` wants.
 fn until_run(host: &Host, mut done: impl FnMut(&[Commit], &[LiveUpdate]) -> bool) -> Vec<Commit> {
-    testkit::until_lines(&host.fleet().log, Cursor::start(), |commits, agents| {
-        done(commits, &agents.changed(&mut SentStates::default()))
-    })
+    testkit::until_lines(
+        &host.fleet().exarchate,
+        Cursor::start(),
+        |commits, agents| done(commits, &agents.changed(&mut SentStates::default())),
+    )
 }
 
 fn count(commits: &[Commit], id: AgentId, wanted: impl Fn(&Record) -> bool) -> usize {

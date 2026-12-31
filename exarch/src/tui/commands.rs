@@ -13,8 +13,8 @@ use super::login;
 use super::model_picker::pick_model;
 use super::prompt::editor::completion::Candidate;
 use super::providers;
+use super::resume;
 use super::rewind;
-use super::runs;
 use crate::account_store::AccountStore;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::launcher::NO_MODEL;
@@ -636,7 +636,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Providers => change_accounts(app, ctx, providers::providers),
         Command::Detach | Command::Resume
             if app.window.log().said()
-                && let Some(why) = &app.window.run_info().alone =>
+                && let Some(why) = &app.window.info().alone =>
         {
             let refusal = format!(
                 "no window could come back to this exarchate, so it is not left ({why}): /quit \
@@ -654,7 +654,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
             app.push_error(app.tabs.focused(), untold);
         }
         Command::Rewind => rewind::rewind(app),
-        Command::Resume => runs::resume(app, ctx),
+        Command::Resume => resume::resume(app, ctx),
         Command::Agent(command) => app.post_command(command),
         Command::Resources => {
             app.frontend_resources();

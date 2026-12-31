@@ -1,7 +1,7 @@
 //! The fleet's owner: launch the human's children, carry the process's signals, and join them.
 
 use crate::agent::fleet::Fleet;
-use crate::agent::recover::{self as owners, Assembled, PreparedRun};
+use crate::agent::recover::{self as owners, Assembled, PreparedExarchate};
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 #[cfg(feature = "vm")]
@@ -10,7 +10,7 @@ pub use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::agent_directory::AgentDirectory;
 use crate::app::BOARD;
 use crate::board::Board;
-use crate::bus::Run;
+use crate::exarchate::Exarchate;
 use crate::provider::Provider;
 #[cfg(any(test, feature = "test-util"))]
 use crate::provider::ProviderSource;
@@ -71,7 +71,7 @@ impl Host {
 
     #[cfg(test)]
     pub(crate) fn claim(fleet: Arc<Fleet>) -> Self {
-        let signals = crate::signals::face(&fleet.log).expect("face");
+        let signals = crate::signals::face(&fleet.exarchate).expect("face");
         Self {
             signals: Some(signals),
             fleet,
@@ -97,12 +97,12 @@ impl Host {
     }
 
     pub(crate) fn directory(&self) -> AgentDirectory {
-        AgentDirectory::new(Arc::clone(&self.fleet.log))
+        AgentDirectory::new(Arc::clone(&self.fleet.exarchate))
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn run_dir(&self) -> &OwnDir {
-        self.fleet.launch.run_dir()
+    pub fn dir(&self) -> &OwnDir {
+        self.fleet.launch.dir()
     }
 
     /// Act on the first session as another window does.
@@ -149,14 +149,14 @@ impl Host {
     /// Inject a failure at the next log sync.
     #[cfg(any(test, feature = "test-util"))]
     pub fn sync_breaker(&self) -> impl Fn() + Send + 'static {
-        let run = Arc::clone(&self.fleet.log);
+        let run = Arc::clone(&self.fleet.exarchate);
         move || run.before_sync(|| Err(io::Error::other("the disk is full")))
     }
 
     /// Hold the next log sync, once it has begun, until the function given returns.
     #[cfg(any(test, feature = "test-util"))]
     pub fn sync_holder(&self) -> impl Fn(Box<dyn FnOnce() + Send>) + Send + 'static {
-        let run = Arc::clone(&self.fleet.log);
+        let run = Arc::clone(&self.fleet.exarchate);
         move |hold| {
             run.before_sync(move || {
                 hold();
@@ -166,7 +166,7 @@ impl Host {
     }
 
     fn finish(&mut self) -> Vec<String> {
-        self.fleet.log.exit_run(RootCause::Cancelled);
+        self.fleet.exarchate.end(RootCause::Cancelled);
         drop(self.signals.take());
         self.fleet.join_children()
     }
@@ -200,7 +200,7 @@ impl Launch {
         let prompt = match stage {
             Some(Stage::Continue) => {
                 return Err(io::Error::other(
-                    "submission not staged: --continue requires a recorded run",
+                    "submission not staged: --continue requires a recorded exarchate",
                 ));
             }
             Some(Stage::Prompt(text)) if text.trim().is_empty() => {
@@ -212,7 +212,7 @@ impl Launch {
             None => None,
         };
         let before = before_commit(prompt.is_some(), false);
-        let (dir, stop) = (cfg.run_dir.clone(), cfg.stop.clone());
+        let (dir, stop) = (cfg.dir.clone(), cfg.stop.clone());
         let briefed = brief(&cfg).map(LocalControl::Briefed);
         let sandboxed = cfg.sandbox.clone().map(LocalControl::Sandboxed);
         let prepare = || {
@@ -261,9 +261,9 @@ impl Launch {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
         let (stop, sandbox, brief) = (cfg.stop.clone(), cfg.sandbox.clone(), brief(&cfg));
         let prepare = || {
-            let board = Board::new(tree.replay.run_dir().clone());
+            let board = Board::new(tree.replay.dir().clone());
             admitted.posts = board.since(tree.replay.postings()).map_err(|why| {
-                let board = shown(tree.replay.run_dir().path().join(BOARD));
+                let board = shown(tree.replay.dir().path().join(BOARD));
                 io::Error::other(format!(
                     "{why}; to go on without the board, move {board} away, and its -journal if \
                      there is one"
@@ -287,13 +287,13 @@ impl Launch {
 
     /// Start a run over the written log, and assemble its owners.
     fn assemble(
-        prepared: PreparedRun,
+        prepared: PreparedExarchate,
         Recovered { log, contexts }: Recovered,
         staged: Vec<(AgentId, PostId)>,
     ) -> io::Result<Self> {
         let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed = |error| launch_error(error, fate, Vec::new());
-        let run = Run::new(log, prepared.root_scope());
+        let run = Exarchate::new(log, prepared.root_scope());
         // Faced before any owner exists. A shutdown already raised is replayed.
         let signals = crate::signals::face(&run).map_err(failed)?;
         let resumed = prepared.resumed();
@@ -323,7 +323,7 @@ impl Launch {
         let failed =
             |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
         // The faced run hears no interrupt that came before it did: the launch's scope does.
-        check_stop(fleet.log.scope())
+        check_stop(fleet.exarchate.scope())
             .and_then(|()| check_stop(&fleet.launch.policy.stop))
             .map_err(|error| failed(&mut assembled, error))?;
         assembled
@@ -402,7 +402,7 @@ impl std::fmt::Display for LaunchFailure {
                     "submission not staged: send it again once the failure is fixed"
                 }
                 SubmissionState::Uncertain => {
-                    "submission may already be in the run's record: check there before \
+                    "submission may already be in the exarchate's record: check there before \
                      sending it again (a resume with the same text reuses a recorded one)"
                 }
                 SubmissionState::NotActivated => {
