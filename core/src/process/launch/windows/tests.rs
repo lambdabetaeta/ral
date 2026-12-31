@@ -30,28 +30,10 @@ fn only_create_process_s_failure_is_the_program_s() {
 }
 
 #[test]
-fn a_refused_variable_is_named_and_its_secret_value_is_not() {
-    let key = |name| PrepareStep::EnvironmentKey(crate::text::quote_native(OsStr::new(name)));
-    let value = |name| PrepareStep::EnvironmentValue(crate::text::quote_native(OsStr::new(name)));
-    for (name, secret, step, cause) in [
-        ("BAD\0KEY", "value", key("BAD\0KEY"), PrepareInvalid::Nul),
-        ("NUL", "secret\0value", value("NUL"), PrepareInvalid::Nul),
-        ("", "value", key(""), PrepareInvalid::VariableName),
-        ("A=B", "value", key("A=B"), PrepareInvalid::VariableName),
-        ("=C:", "value", key("=C:"), PrepareInvalid::VariableName),
-    ] {
-        let edits = [(VarName(name.into()), EnvEdit::Set(secret.into()))].into();
-        let error = environment_block([], edits).unwrap_err();
-        assert_eq!(error.step, step);
-        assert_eq!(error.cause, PrepareCause::Invalid(cause));
-    }
-}
-
-#[test]
 fn the_systems_own_entries_reach_the_child() {
     let host = [("=C:", r"C:\work"), ("A", "a")].map(|(k, v)| (k.into(), v.into()));
     let edits = [(VarName("B".into()), EnvEdit::Set("b".into()))].into();
-    let block = String::from_utf16(&environment_block(host, edits).unwrap()).unwrap();
+    let block = String::from_utf16(&environment_block(host, edits)).unwrap();
     assert_eq!(block, "=C:=C:\\work\0A=a\0B=b\0\0");
 }
 

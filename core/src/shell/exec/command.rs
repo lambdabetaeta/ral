@@ -392,10 +392,7 @@ impl Command<Lookup> {
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
     let command =
         Command::find(name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
-    command.state.map(drop)?;
-    let overrides = shell.dynamic_env.env_overrides();
-    let env = overrides.for_child(shell.dynamic_env.cwd(), &shell.dynamic_env.grants);
-    crate::process::launch::passable(&env).map_err(Break::from)
+    command.state.map(drop).map_err(Break::from)
 }
 
 // ── Preparation ─────────────────────────────────────────────────────────
@@ -434,7 +431,7 @@ impl Command<Call<'_>> {
         let env = (shell.dynamic_env.env_overrides())
             .for_child(shell.dynamic_env.cwd(), &shell.dynamic_env.grants);
         let mut launch = confinement.launch(&image, &args, ownership, &env)?;
-        launch.launch_mut().situate(&env)?;
+        launch.launch_mut().situate(&env);
         #[cfg(unix)]
         launch
             .launch_mut()

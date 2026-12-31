@@ -589,10 +589,10 @@ mod tests {
         use ral_core::external_editor::{EditorCommandCause, EditorCommandFailure, EditorVariable};
         for (visual, editor, variable, cause) in [
             (
-                "bad\0editor",
+                "\"\" --wait",
                 "",
                 EditorVariable::Visual,
-                EditorCommandCause::Nul,
+                EditorCommandCause::NoProgram,
             ),
             (
                 "",

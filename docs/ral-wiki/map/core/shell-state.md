@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 776944f94
-generated_at_date: 2026-12-30
+generated_at_commit: e2342bcc9
+generated_at_date: 2026-12-31
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
@@ -49,7 +49,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 - `signature.rs` — Σ, the natives and frozen prelude as typed bindings; `lookup` resolves ρ, then the prelude, then the natives. `visible` is each name in ρ, then the prelude's that nothing shadows.
 - `close.rs` — `Value::close`, which denotes value syntax recursively into evaluated `Value`s (restricting ρ on thunks at formation; [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]), and `Value::close_argv`, which closes an argv, a spread contributing its list's elements.
-- `coerce.rs`, `compare.rs` — argument decoders on `Value`; structural `equals` and `compare`. `Value::read_env` converts the rc or `within` environment to first-order data, then calls the `EnvVars` codec (`environ.rs`), which refuses duplicate keys and reserved names.
+- `coerce.rs`, `compare.rs` — argument decoders on `Value`; structural `equals` and `compare`. `Value::read_env` converts the rc or `within` environment to first-order data, then calls the `EnvVars` codec (`environ.rs`), which refuses duplicate keys, reserved names, and names and values that no program could be given, so a launch checks neither.
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 - `handler.rs` — `HandlerFrame`, `HandlerLookup`; `Shell::lookup_handler` (`state/scope.rs`) searches the frames ([[internals/handler-dispatch|handler-dispatch]], [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]).
 - `flow.rs` — `Settled<T> = Result<T, Break>`; `Break` is a catchable `Error` or an `Escape` ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]], [[map/core/diagnostics|diagnostics]]).

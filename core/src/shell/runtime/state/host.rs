@@ -5,9 +5,8 @@ use super::{Mooring, Scratch, Shell};
 use crate::authority::grant::freeze::{PathBase, anchored, position};
 use crate::builtin::BuiltinEntry;
 use crate::environ::EnvVars;
-use crate::environ::Reserved;
 use crate::error::Error;
-use crate::fact::{IoOperation, IoSubject, unix_secs};
+use crate::fact::{DecodeCause, IoOperation, IoSubject, unix_secs};
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::path::GrantSpelling;
@@ -238,12 +237,12 @@ impl Shell {
     /// `within [env: …]` are restored on exit.
     ///
     /// # Errors
-    /// `k` is [`Reserved`].
+    /// The pair cannot be bound.
     pub fn set_env_var(
         &mut self,
         k: impl Into<String>,
         v: impl Into<String>,
-    ) -> Result<(), Reserved> {
+    ) -> Result<(), DecodeCause> {
         self.dynamic_env.set_env_var(k, v)
     }
 

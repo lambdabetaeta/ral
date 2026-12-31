@@ -162,10 +162,6 @@ pub enum PrepareStep {
     Argument(Count),
     #[error("prepare program '{0}' for launch")]
     Application(String),
-    #[error("prepare environment key {0}")]
-    EnvironmentKey(String),
-    #[error("prepare the value of environment key {0}")]
-    EnvironmentValue(String),
     #[error("prepare working directory '{0}'")]
     WorkingDirectory(String),
     #[error("initialize the Windows process attribute list")]
@@ -238,8 +234,6 @@ pub enum PrepareCause {
 pub enum PrepareInvalid {
     #[error("it contains a NUL byte, which cannot cross the process-launch boundary")]
     Nul,
-    #[error("the name of a variable cannot be empty or contain `=`")]
-    VariableName,
     #[error(
         "the name a program is run under on Windows cannot be empty or contain `\"`, which has no escape there"
     )]
@@ -1127,23 +1121,17 @@ mod tests {
                 "it contains a NUL byte, which cannot cross the process-launch boundary",
             ),
             (
-                PrepareCause::Invalid(PrepareInvalid::VariableName),
-                "the name of a variable cannot be empty or contain `=`",
-            ),
-            (
                 PrepareCause::Hresult(-2_147_024_891),
                 "Windows returned HRESULT 0x80070005",
             ),
         ] {
             let failure = PrepareFailure {
-                step: PrepareStep::EnvironmentValue("\"TOKEN\"".into()),
+                step: PrepareStep::Argument(1usize.into()),
                 cause,
             };
             check(
                 &LaunchFailure::Prepare(failure),
-                &format!(
-                    "ral could not prepare the value of environment key \"TOKEN\": {description}"
-                ),
+                &format!("ral could not prepare argv[1]: {description}"),
                 &[],
             );
         }

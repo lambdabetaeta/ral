@@ -6,7 +6,8 @@
 //! `PWD` and `OLDPWD` are [`Reserved`]. ral keeps its working directory in
 //! the shell, since `cd` never calls `chdir`, and keeps no previous directory.
 //! So `EnvVars` refuses to bind either name, and a lookup never returns the
-//! process's stale value.
+//! process's stale value. It also refuses what no program can be given, so a
+//! launch has nothing left to check.
 //!
 //! [`EnvVars::visible`] is what the `env` builtin returns.
 //! [`EnvVars::for_child`] gives the [`ChildEnv`] for launching an external
@@ -182,8 +183,21 @@ fn is_loader_var(name: &OsStr) -> bool {
             .starts_with(LOADER_PREFIX.as_bytes())
 }
 
-/// Env-var overrides over the host environment. Cheap to clone; never binds
-/// a [`Reserved`] name, decoding included.
+/// Why no overlay may bind `name` to `value`, if none may: the name is
+/// [`Reserved`], or a program's environment cannot hold the pair.
+fn unbindable(name: &str, value: &str) -> Option<DecodeCause> {
+    if let Some(reserved) = Reserved::of(name) {
+        let name = name.into();
+        Some(DecodeCause::ReservedEnvironment { name, reserved })
+    } else if name.is_empty() || name.contains(['=', '\0']) {
+        Some(DecodeCause::EnvironmentName(name.into()))
+    } else {
+        (value.contains('\0')).then(|| DecodeCause::EnvironmentValue(name.into()))
+    }
+}
+
+/// Env-var overrides over the host environment. Cheap to clone; every pair is
+/// one a program can be given, under no [`Reserved`] name, decoding included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvVars(imbl::OrdMap<VarName, String>);
 
@@ -193,8 +207,8 @@ impl EnvVars {
     }
 
     /// # Errors
-    /// A key is [`Reserved`].
-    pub fn from_pairs<K, V>(pairs: impl IntoIterator<Item = (K, V)>) -> Result<Self, Reserved>
+    /// A pair cannot be bound.
+    pub fn from_pairs<K, V>(pairs: impl IntoIterator<Item = (K, V)>) -> Result<Self, DecodeCause>
     where
         K: Into<String>,
         V: Into<String>,
@@ -240,10 +254,10 @@ impl EnvVars {
     }
 
     /// # Errors
-    /// `key` is [`Reserved`].
-    pub(crate) fn insert(&mut self, key: String, value: String) -> Result<(), Reserved> {
-        if let Some(reserved) = Reserved::of(&key) {
-            return Err(reserved);
+    /// The pair cannot be bound.
+    pub(crate) fn insert(&mut self, key: String, value: String) -> Result<(), DecodeCause> {
+        if let Some(cause) = unbindable(&key, &value) {
+            return Err(cause);
         }
         self.0.insert(VarName(key), value);
         Ok(())
@@ -385,10 +399,17 @@ mod tests {
         for &reserved in Reserved::VARIANTS {
             let name = reserved.name();
             assert_eq!(Reserved::of(name), Some(reserved));
-            assert_eq!(overlay.insert(name.into(), "x".into()), Err(reserved));
+            let refusal = DecodeCause::ReservedEnvironment {
+                name: name.into(),
+                reserved,
+            };
+            assert_eq!(
+                overlay.insert(name.into(), "x".into()),
+                Err(refusal.clone())
+            );
             assert_eq!(
                 EnvVars::from_pairs([("B", "x"), (name, "x")]).err(),
-                Some(reserved)
+                Some(refusal)
             );
         }
         assert_eq!(overlay, env_of(&[("A", "kept")]));
@@ -561,7 +582,7 @@ mod tests {
     }
 }
 
-/// Decoding rejects repeated keys and reserved names.
+/// Decoding rejects repeated keys and pairs that cannot be bound.
 impl Datum for EnvVars {
     fn encode(self) -> FOValue {
         let entries = self.0.into_iter().map(|(name, value)| (name.0, value));
@@ -570,12 +591,10 @@ impl Datum for EnvVars {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let map = BTreeMap::<String, String>::decode(v)?;
-        if let Some((name, reserved)) = map.keys().find_map(|key| Some((key, Reserved::of(key)?))) {
-            return Err(DecodeFailure::new(DecodeCause::ReservedEnvironment {
-                name: name.clone(),
-                reserved,
-            })
-            .field(name));
+        if let Some((name, cause)) =
+            (map.iter()).find_map(|(name, value)| Some((name, unbindable(name, value)?)))
+        {
+            return Err(DecodeFailure::new(cause).field(name));
         }
         Ok(Self(
             map.into_iter().map(|(k, v)| (VarName(k), v)).collect(),
@@ -588,7 +607,7 @@ mod datum_tests {
     use super::*;
 
     #[test]
-    fn an_environment_crosses_but_a_repeated_or_reserved_name_is_refused() {
+    fn an_environment_crosses_but_a_repeated_or_unbindable_pair_is_refused() {
         let decode = |pairs: &[(&str, &str)]| {
             let pair = |&(k, v): &(&str, &str)| (k.to_owned(), v.to_owned().encode());
             EnvVars::decode(&FOValue::Map {
@@ -611,5 +630,16 @@ mod datum_tests {
             assert_eq!(decode(&[(name, "x")]), Err(refusal));
         }
         assert_eq!(decode(&[("pwd", "x")]).is_err(), cfg!(windows));
+        let name = |name: &str| DecodeCause::EnvironmentName(name.into());
+        for (pair, cause) in [
+            (("", "x"), name("")),
+            (("A=B", "x"), name("A=B")),
+            (("=C:", "x"), name("=C:")),
+            (("A\0", "x"), name("A\0")),
+            (("A", "x\0"), DecodeCause::EnvironmentValue("A".into())),
+        ] {
+            let refusal = DecodeFailure::new(cause).field(pair.0);
+            assert_eq!(decode(&[pair]), Err(refusal), "{pair:?}");
+        }
     }
 }

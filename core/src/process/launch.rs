@@ -270,12 +270,11 @@ impl Launch {
     /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child): set the cwd,
     /// remove unset variables, then install assignments. A launcher runs before
     /// the confinement, so it gets no variable: its warrant holds the program's.
-    pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> Result<&mut Self, Error> {
+    pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> &mut Self {
         self.current_dir(env.cwd().as_path());
-        passable(env)?;
         #[cfg(unix)]
         if self.launcher.is_some() {
-            return Ok(self.without_env());
+            return self.without_env();
         }
         for key in env.unset() {
             self.env_remove(key);
@@ -283,7 +282,7 @@ impl Launch {
         for (key, value) in env.set() {
             self.env(key, value);
         }
-        Ok(self)
+        self
     }
 }
 
@@ -661,23 +660,6 @@ pub(crate) fn nul_free(text: &OsStr, step: PrepareStep) -> Result<(), Error> {
     }
 }
 
-/// Whether a child can be given `env`'s assignments: in its block a name ends
-/// at the first `=`, and an entry at a NUL.
-pub(crate) fn passable(env: &ChildEnv<'_>) -> Result<(), Error> {
-    for (key, value) in env.set() {
-        let name = || crate::text::quote_native(key);
-        nul_free(key, PrepareStep::EnvironmentKey(name()))?;
-        nul_free(value, PrepareStep::EnvironmentValue(name()))?;
-        if key.is_empty() || key.as_encoded_bytes().contains(&b'=') {
-            return Err(refused(LaunchFailure::Prepare(PrepareFailure {
-                step: PrepareStep::EnvironmentKey(name()),
-                cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::VariableName),
-            })));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn refused(failure: LaunchFailure) -> Error {
     Error::new(failure)
 }
@@ -784,9 +766,7 @@ mod identity_tests;
 mod tests {
     use super::{Launch, Unstarted};
     use crate::authority::grant::value::{Grant, Side, listed};
-    use crate::authority::policy::GrantStack;
     use crate::environ::EnvVars;
-    use crate::fact::FailureCode as _;
     use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep};
     use crate::process::{
         CancelCause, Membership, Pgid, Placement, Scope, ScopeNode, SessionScope,
@@ -799,29 +779,6 @@ mod tests {
     /// The launch failure `why` was refused with.
     fn refusal(why: Option<Unstarted>) -> LaunchFailure {
         crate::test_helper::refusal(why.expect("the launch must fail"))
-    }
-
-    #[test]
-    fn situate_refuses_a_nul_naming_the_key_or_the_keys_value() {
-        let cwd = crate::test_helper::process_cwd();
-        let quoted = |raw: &str| crate::text::quote_native(std::ffi::OsStr::new(raw));
-        for (key, value, step) in [
-            ("K", "a\0b", PrepareStep::EnvironmentValue(quoted("K"))),
-            ("K\0", "v", PrepareStep::EnvironmentKey(quoted("K\0"))),
-        ] {
-            let env = EnvVars::from_pairs([(key, value)]).unwrap();
-            let mut launch = Launch::new("/bin/true");
-            let grants = GrantStack::root();
-            let error = launch.situate(&env.for_child(&cwd, &grants)).err().unwrap();
-            assert_eq!(error.failure_code(), crate::fact::OWN_FAILURE);
-            assert_eq!(
-                refusal(Some(Unstarted::Refused(error))),
-                LaunchFailure::Prepare(PrepareFailure {
-                    step,
-                    cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul),
-                })
-            );
-        }
     }
 
     #[test]
@@ -839,7 +796,7 @@ mod tests {
             for (set, had) in [(None, None), (Some("mine"), Some("mine"))] {
                 let env = EnvVars::from_pairs(set.map(|value| (NAME, value))).unwrap();
                 let mut launch = Launch::new("/bin/true");
-                launch.situate(&env.for_child(&cwd, &grants)).unwrap();
+                launch.situate(&env.for_child(&cwd, &grants));
                 let mut told = launch.cmd.get_envs();
                 let (_, value) = told.find(|(name, _)| *name == NAME).unwrap();
                 assert_eq!(value, had.map(std::ffi::OsStr::new));

@@ -1627,7 +1627,7 @@ within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
 
 What the overlay is laid over is the host environment as far as the active grants give it (§12.6a). An inner overlay shadows the same key in an outer one; other keys are inherited. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
 
-The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. A program is started only with variables that it can be given. A name that is empty or holds `=` fails the launch, and so does a name or value that holds NUL. `temp-file` and `temp-dir` also fail, before they make anything, since removing what they make is a launch.
+The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. A program is started only with variables that it can be given. So `within [env: …]` refuses, before the body runs, a name that is empty or holds `=`, and a name or value that holds NUL.
 
 ### 10.4 Handlers
 

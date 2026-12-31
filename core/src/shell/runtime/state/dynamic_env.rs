@@ -1,8 +1,8 @@
 //! Environment overrides and path resolution for the dynamic environment.
 
 use super::DynamicEnv;
-use crate::environ::{EnvVars, Reserved};
-use crate::fact::{AmbientSetting, StateFailure};
+use crate::environ::EnvVars;
+use crate::fact::{AmbientSetting, DecodeCause, StateFailure};
 use crate::path::{Abbrev, CwdPath, Resolver};
 
 impl DynamicEnv {
@@ -11,12 +11,12 @@ impl DynamicEnv {
     }
 
     /// # Errors
-    /// `k` is [`Reserved`].
+    /// The pair cannot be bound.
     pub fn set_env_var(
         &mut self,
         k: impl Into<String>,
         v: impl Into<String>,
-    ) -> Result<(), Reserved> {
+    ) -> Result<(), DecodeCause> {
         self.env_overrides.insert(k.into(), v.into())
     }
 

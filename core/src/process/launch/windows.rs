@@ -325,8 +325,7 @@ fn spawn_inner(
                 e,
             )
         })?;
-    let mut env = environment_block(crate::host::vars_os(), launch.env)
-        .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
+    let mut env = environment_block(crate::host::vars_os(), launch.env);
 
     let environment = confined.as_ref().map(ConfinedJob::environment);
     let mut attrs = AttributeList::new(1 + u32::from(environment.is_some()))
@@ -578,25 +577,17 @@ fn wide_null(s: &OsStr) -> Result<Vec<u16>, PrepareInvalid> {
 }
 
 /// `host`'s variables under `edits`. Windows' own `=C:` entries, the current
-/// directory of each drive, pass through, but no edit may name one.
+/// directory of each drive, pass through. No edit holds a name or a value that
+/// the block cannot: they come from [`EnvVars`](crate::environ::EnvVars) and ral.
 fn environment_block(
     host: impl IntoIterator<Item = (OsString, OsString)>,
     edits: std::collections::BTreeMap<VarName<OsString>, EnvEdit>,
-) -> Result<Vec<u16>, PrepareFailure> {
+) -> Vec<u16> {
     let host = host.into_iter().map(|(k, v)| (VarName(k), v));
     let mut env: std::collections::BTreeMap<VarName<OsString>, OsString> = host.collect();
     for (k, edit) in edits {
-        let shown = || crate::text::quote_native(&k.0);
-        variable_name(&k.0).map_err(|cause| PrepareFailure {
-            step: PrepareStep::EnvironmentKey(shown()),
-            cause: PrepareCause::Invalid(cause),
-        })?;
         match edit {
             EnvEdit::Set(v) => {
-                windows_args::ensure_no_nuls(&v).map_err(|cause| PrepareFailure {
-                    step: PrepareStep::EnvironmentValue(shown()),
-                    cause: PrepareCause::Invalid(cause),
-                })?;
                 env.insert(k, v);
             }
             EnvEdit::Remove => {
@@ -615,16 +606,7 @@ fn environment_block(
         block.push(0);
     }
     block.push(0);
-    Ok(block)
-}
-
-/// In the block a name ends at its first `=`, and an entry at a NUL.
-fn variable_name(name: &OsStr) -> Result<(), PrepareInvalid> {
-    windows_args::ensure_no_nuls(name)?;
-    if name.is_empty() || name.as_encoded_bytes().contains(&b'=') {
-        return Err(PrepareInvalid::VariableName);
-    }
-    Ok(())
+    block
 }
 
 pub(crate) struct RawChild {

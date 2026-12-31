@@ -264,6 +264,10 @@ pub enum DecodeCause {
     NonDirectorySpine,
     #[error("environment variable {name:?} is reserved ({})", <&str>::from(*.reserved))]
     ReservedEnvironment { name: String, reserved: Reserved },
+    #[error("environment variable name {0:?} is empty or holds `=` or NUL")]
+    EnvironmentName(String),
+    #[error("the value of environment variable {0:?} holds NUL")]
+    EnvironmentValue(String),
     #[error("duration overflows: {seconds} seconds and {nanos} nanoseconds")]
     DurationOverflow { seconds: Count, nanos: u32 },
     /// A captured stream keeping more bytes than it claims were written.
