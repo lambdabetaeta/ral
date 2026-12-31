@@ -1,7 +1,7 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
-use super::post::{ScheduleId, Source};
+use super::post::Source;
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentId, Brief, ControlState, Listening, Log, Mail, Model, Node, Pins, PostId, Schedules,
@@ -40,8 +40,7 @@ pub(super) struct LiveAgent {
     pub(super) in_hand: Option<InHand>,
     /// The exchange in hand is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
-    pub(super) fired: BTreeMap<String, ScheduleId>,
-    /// A blown fuse: it is given neither events nor rings.
+    /// A blown fuse: it is given no events, and its bookings wait.
     pub(super) held: bool,
     pub(super) generation: u64,
     /// Held from taking up an item until the owner asks for the next.
@@ -70,7 +69,6 @@ impl LiveAgent {
             attached: false,
             in_hand: None,
             yields: false,
-            fired: BTreeMap::new(),
             held: false,
             generation: 0,
             active: false,

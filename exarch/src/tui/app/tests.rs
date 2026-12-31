@@ -362,7 +362,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             take_task(&mut child.mailbox);
             let paid = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
             child.mailbox.deliver_report(paid).unwrap();
-            let _ = root.mailbox.drain().take(FollowUp::Nothing, vec![], None);
+            let _ = root
+                .mailbox
+                .drain()
+                .unwrap()
+                .take(FollowUp::Nothing, vec![], None);
             let root_exchange = open_exchange(&mut app, &mut root);
             let child_exchange = open_exchange(&mut app, &mut child);
             let root_handle = AgentAddress::clone(&root);

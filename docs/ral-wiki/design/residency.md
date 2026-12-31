@@ -22,7 +22,7 @@ Each kind keeps its own representation, locks and home: workers beside core's ha
 ## Residents and accumulators
 
 - **A shared record need not imply a shared registry.** One decision can preserve facts about agents and bookings together without identifying their live capabilities or their leases.
-- **A durable fact is not a resident.** A closed helper's status can remain readable after its thread and engine are gone. Recovering a booking restores a fact and permits a fresh timer, not the timer that ran before the cut ([[internals/resume|resume]]).
+- **A durable fact is not a resident.** A closed helper's status can remain readable after its thread and engine are gone. Recovering a booking restores a fact, which is all that a booking is: there is no timer to restore ([[internals/resume|resume]]).
 - **An accumulator is not a resident.** A scrollback, the bus or a mailbox can be measured and bounded but not reached by id. Both are probed; only residents are listed and cancelled.
 
 ## Grades of independence

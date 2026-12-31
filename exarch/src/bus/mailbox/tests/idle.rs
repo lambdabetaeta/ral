@@ -84,6 +84,7 @@ fn a_booked_wakeup_holds_it() {
         origin: ScheduleOrigin::Agent,
     };
     root.schedule("look", tomorrow, Vec::new(), &SessionScope::default())
+        .unwrap()
         .unwrap();
     assert!(!dissolves(&root));
     assert!(root.unschedule("look", Vec::new()).unwrap());
@@ -121,10 +122,10 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
         .unwrap()
         .unwrap();
     drop(offered);
+    root.rest_with(Some(Instant::now()), false);
     starts_the_count(address.run(), || {
-        address.ring("on".into(), ScheduleId::new(0));
-        assert!(matches!(root.next(), Next::Fired));
-        let _ = root.take_fired().unwrap();
+        assert!(matches!(root.next(), Next::Rested));
+        root.rest_with(None, false);
     });
     assert!(dissolves(&root));
 }
@@ -152,7 +153,7 @@ fn a_resting_agent_is_not_held_by_what_it_would_not_take_up() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", LATER);
     // Its task is taken, so that it rests.
-    let mut offered = helper.drain();
+    let mut offered = helper.drain().unwrap();
     let _ = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap();
     drop(offered);
     helper.address().post_surface(0, None, Vec::new());

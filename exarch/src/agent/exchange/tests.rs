@@ -664,10 +664,10 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         let mut child = marshalled_child(&parent, "helper", "`inherit");
         let grandchild = helper_of(&parent.fleet, &child.mailbox, "grandchild");
         schedule(
-            &mut child,
-            crate::schedule::Trigger::After(Duration::from_hours(1)),
+            &child,
+            &crate::schedule::Trigger::After(Duration::from_hours(1)),
             "boundary delivery".into(),
-            "follow-up".into(),
+            "follow-up",
         );
         let recipient = child.address().clone();
         let helper = (*grandchild).clone();
@@ -707,7 +707,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             .inspect(|view| view.report() == Some(&first));
         assert!(reported.unwrap());
         assert!(grandchild.is_live(), "a reply does not dismiss helpers");
-        assert!(schedules(&child).is_empty());
+        assert_eq!(schedules(&child), [] as [String; 0]);
         let admitted = |child: &Agent, says: &str| {
             let texts = shown(child);
             texts.iter().any(|text| text.contains(says))
@@ -789,22 +789,25 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
 }
 
 #[test]
-fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
+fn a_booking_due_through_a_shell_call_is_answered_once_after_its_results() {
     let mut session = hooked_trunk();
     let address = session.address().clone();
-    on_call(move || assert!(address.queued_posts().is_empty(), "a ring must not post"));
+    on_call(move || {
+        assert!(
+            address.queued_posts().is_empty(),
+            "a due booking must not fire inside a call"
+        );
+    });
     run_script(
         &mut session,
         calling(&[&["hold: test-hook"]]).then(Reply::text("done")),
     );
     schedule(
-        &mut session,
-        crate::schedule::Trigger::At(jiff::Timestamp::now()),
+        &session,
+        &crate::schedule::Trigger::After(Duration::ZERO),
         "wake after call".into(),
-        "inside".into(),
+        "inside",
     );
-    // Pending from before the call; the deadline's own ring coalesces with it.
-    session.body.schedules.ring("inside", session.address());
     let outcome = deliberate(&mut session, "go");
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let records = records(&session);
@@ -833,7 +836,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     };
     assert!(result < fire && fire < steer);
     let before = commits(session.emitter()).len();
-    session.fire_schedules().unwrap();
+    session.mailbox.fire_at(jiff::Timestamp::now()).unwrap();
     assert_eq!(commits(session.emitter()).len(), before);
 }
 

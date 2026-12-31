@@ -1,10 +1,11 @@
 use super::*;
 use crate::bus::surface_notice;
 use crate::card::Diff;
+use crate::failure::notice;
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, ModelSelection,
-    NonEmpty, RECORD, Seq, SideRow, Started, Status, commit_line, notice, parse_line,
+    NonEmpty, RECORD, Seq, SideRow, Started, Status, commit_line, parse_line,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;

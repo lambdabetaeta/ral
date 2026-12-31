@@ -1,6 +1,7 @@
 use super::*;
 use crate::provider::Usage;
 use crate::record::{Authored, LocalControl, LocalTranscript, Schedule, ScheduleOrigin};
+use crate::schedule::Cron;
 use ral_core::path::Visibility;
 
 const TAIL: &[u8] = b"{interrupted append";
@@ -11,21 +12,12 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
 }
 
 /// Fire `label`'s current booking, returning the line that posts its wakeup.
-fn fire(
-    run: &Arc<Run>,
-    agent: AgentId,
-    label: &str,
-    next: Option<u64>,
-    text: &str,
-    at: u64,
-) -> Commit {
-    run.write_built(agent, None, at, |pre| {
-        pre.fire(agent, label, next, text.into())
-    })
-    .unwrap()
-    .commits
-    .pop()
-    .unwrap()
+fn fire(run: &Arc<Run>, agent: AgentId, label: &str, at: u64) -> Commit {
+    run.write_built(agent, None, at, |pre| pre.fire(agent, label, false))
+        .unwrap()
+        .commits
+        .pop()
+        .unwrap()
 }
 
 fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 {
@@ -34,7 +26,7 @@ fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 
         schedule: Schedule {
             prompt: format!("{label} input"),
             trigger: "test trigger".into(),
-            cron: cron.then(|| "* * * * *".into()),
+            cron: cron.then(|| Cron::parse("* * * * *").unwrap()),
             next_unix_ms: 10,
             fires: 0,
             origin,
@@ -72,12 +64,8 @@ fn resume(
 }
 
 /// Preflight's answer to the run in `dir`, with `root` reconfigured.
-fn reconfigured(
-    dir: &OwnDir,
-    options: &ResumeOptions,
-    root: AgentId,
-) -> BTreeMap<AgentId, Outcome> {
-    let mut outcomes = ready(&scanned(dir), options);
+fn reconfigured(dir: &OwnDir, root: AgentId) -> BTreeMap<AgentId, Outcome> {
+    let mut outcomes = ready(&scanned(dir));
     let Some(Outcome::Ready {
         selected, system, ..
     }) = outcomes.get_mut(&root)
@@ -179,22 +167,8 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);
     let cron = book(&root, "cron", true, ScheduleOrigin::Agent);
     let run = root.emitter().run();
-    drop(fire(
-        run,
-        root_id,
-        "spent reset",
-        None,
-        "obsolete reset input",
-        10,
-    ));
-    let pending_cron = PostId::of(&fire(
-        run,
-        root_id,
-        "cron",
-        Some(20),
-        "already pending cron input",
-        10,
-    ));
+    drop(fire(run, root_id, "spent reset", 10));
+    let pending_cron = PostId::of(&fire(run, root_id, "cron", 10));
     let usage = Usage {
         input: 23,
         output: 5,
@@ -221,7 +195,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         resume_on_reset: false,
         shells: crate::record::recover::OldShellStatus::Here,
     };
-    let mut outcomes = reconfigured(&dir, &options, root_id);
+    let mut outcomes = reconfigured(&dir, root_id);
     lose(&mut outcomes, lost_id, &[below_id], "its account is gone");
     // A helper keeps the model it was recorded with, whatever is offered.
     let Some(Outcome::Ready { selected, .. }) = outcomes.get_mut(&child_id) else {
@@ -284,7 +258,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let schedule = root.schedules().get("cron").unwrap();
     assert_eq!(
         (schedule.next_unix_ms, schedule.fires),
-        (options.now + 1, 2)
+        ((options.now / 60_000 + 1) * 60_000, 2)
     );
     assert_eq!(root.schedules().iter().count(), 1);
     let [(lost_report, _)] = reports(&dir, root_id, lost_id)[..] else {
@@ -303,9 +277,9 @@ fn every_prefix_of_the_recovery_batch_converges() {
     }));
     let text = opening_text(tree.replay.context(root_id).unwrap());
     assert!(text.contains("child-1 (agent 1)") && !text.contains("child-2 (agent 2)"));
-    assert_eq!(text.matches("already pending cron input").count(), 1);
-    assert!(!text.contains("[scheduled 'cron'"));
-    assert!(!text.contains("obsolete reset input"));
+    assert_eq!(text.matches("cron input").count(), 1);
+    assert!(!text.contains("missed at"));
+    assert!(!text.contains("spent reset input"));
     assert!(
         text.contains("its account is gone"),
         "why the helper is lost"
@@ -345,7 +319,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         seed: None,
         ..options
     };
-    let outcomes = reconfigured(&dir, &options, root_id);
+    let outcomes = reconfigured(&dir, root_id);
     let (run, seeds) = resume(&dir, &options, &outcomes);
     assert_eq!(seeds, []);
     let state = run.control(root_id);

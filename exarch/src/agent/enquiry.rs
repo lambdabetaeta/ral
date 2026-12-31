@@ -182,7 +182,7 @@ pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Erro
             cause,
         })))
     })?;
-    // What strangers wrote reaches no other agent; a timer wakes only whoever set it.
+    // What strangers wrote reaches no other agent; a wakeup reaches only whoever booked it.
     let harmless = matches!(
         request,
         Request::McpList(_)

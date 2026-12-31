@@ -15,7 +15,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
-use ral_core::process::{CancelCause, SessionScope};
+use ral_core::process::CancelCause;
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
@@ -483,19 +483,17 @@ fn tree(run: &OwnDir) -> Host {
 }
 
 fn timer(run: &OwnDir) -> Host {
-    let mut owner = dressed_owner(run);
-    owner
-        .body
-        .schedules
-        .schedule(
-            (&owner.mailbox, &SessionScope::default()),
-            crate::schedule::Trigger::After(Duration::from_millis(20)),
-            "from the timer".into(),
-            "alarm".into(),
-            ScheduleOrigin::Agent,
-            Vec::new(),
-        )
-        .unwrap();
+    let owner = dressed_owner(run);
+    let soon = crate::schedule::Trigger::After(Duration::from_millis(20));
+    let prompt = "from the timer".into();
+    testkit::book(
+        &owner.mailbox,
+        &soon,
+        prompt,
+        "alarm",
+        ScheduleOrigin::Agent,
+    )
+    .unwrap();
     // The child dies barred, so that nothing follows the fire.
     std::mem::forget(owner.address().run().bar(owner.id()));
     testkit::host(owner)

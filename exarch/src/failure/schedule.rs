@@ -1,10 +1,8 @@
 //! Schedule, cron, and duration failure facts.
 
 use super::escaped;
-use super::recording::RecordingFailure;
 use ral_core::fact::{Count, NumberFault};
 use ral_core::process::CancelCause;
-use std::fmt::Write as _;
 use strum::IntoStaticStr;
 use thiserror::Error;
 
@@ -22,12 +20,6 @@ pub(crate) enum ScheduleFailure {
     /// The work that asked for it was over first.
     #[error("stopped before it was booked ({})", .0.message())]
     NotBooked(CancelCause),
-    #[error("{}: {cause}", unrecorded(label.as_deref(), trigger.as_deref()))]
-    Recording {
-        label: Option<String>,
-        trigger: Option<String>,
-        cause: RecordingFailure,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -65,8 +57,6 @@ pub(crate) enum CronCause {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum CronFieldCause {
-    #[error("empty field")]
-    Empty,
     #[error(
         "invalid step '{}': {fault}; use an integer from 1 through 255",
         .text.escape_debug()
@@ -116,24 +106,12 @@ impl ScheduleFailure {
             Self::DuplicateLiveLabel(_) => {
                 vec!["pick another label, or remove it first with exarch-schedules `remove".into()]
             }
-            Self::Recording { cause, .. } => cause.advice(),
             Self::Reserved(_) => vec![
                 "it retires itself when it fires; choose another label for your own wakeup".into(),
             ],
             Self::NoFutureOccurrence(_) | Self::NotBooked(_) => Vec::new(),
         }
     }
-}
-
-fn unrecorded(label: Option<&str>, trigger: Option<&str>) -> String {
-    let mut told = "could not record schedule".to_owned();
-    if let Some(label) = label {
-        let _ = write!(told, " '{}'", label.escape_debug());
-    }
-    if let Some(trigger) = trigger {
-        let _ = write!(told, " for trigger '{}'", trigger.escape_debug());
-    }
-    told
 }
 
 fn unknown_value(token: &str, offered: &[String]) -> String {

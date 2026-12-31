@@ -214,11 +214,6 @@ mod tests {
         };
         for failure in [
             ExarchFailure::Recording(recording.clone()),
-            ExarchFailure::Schedule(ScheduleFailure::Recording {
-                label: None,
-                trigger: None,
-                cause: recording.clone(),
-            }),
             failed(Cause::Recording(recording.clone())),
             failed(Cause::Provider {
                 message: "unavailable".into(),

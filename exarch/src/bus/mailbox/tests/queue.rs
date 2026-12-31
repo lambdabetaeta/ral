@@ -98,7 +98,7 @@ fn a_cancelled_exchange_does_not_take_steering() {
     let address = root.address().clone();
     address.post_surface(0, None, Vec::new());
     assert!(address.stop_current());
-    assert!(root.drain().front().is_none());
+    assert!(root.drain().unwrap().front().is_none());
     assert!(exchange.is_cancelled());
     settled(&mut root, true);
     assert!(matches!(

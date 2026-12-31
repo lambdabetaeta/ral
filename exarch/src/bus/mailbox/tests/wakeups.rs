@@ -1,6 +1,8 @@
 use super::*;
 use crate::bus::Declined;
 use crate::record::{Schedule, ScheduleOrigin};
+use crate::schedule::Cron;
+use jiff::Timestamp;
 use ral_core::process::RootCause;
 
 /// How long parked owners are watched for a wake-up that should not come.
@@ -86,17 +88,35 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     assert!(helper().1);
 }
 
-fn book(owner: &AgentMailbox, label: &str) -> u64 {
-    let schedule = Schedule {
+fn schedule(next_unix_ms: u64, cron: Option<&str>) -> Schedule {
+    Schedule {
         prompt: "wake".into(),
-        trigger: "* * * * *".into(),
-        cron: Some("* * * * *".into()),
-        next_unix_ms: 20,
+        trigger: cron.unwrap_or("after 1s").into(),
+        cron: cron.map(|expr| Cron::parse(expr).unwrap()),
+        next_unix_ms,
         fires: 0,
         origin: ScheduleOrigin::Agent,
-    };
+    }
+}
+
+fn book(owner: &AgentMailbox, label: &str, schedule: Schedule) {
     owner
         .schedule(label, schedule, Vec::new(), &SessionScope::default())
+        .unwrap()
+        .unwrap();
+}
+
+fn ms(at: u64) -> Timestamp {
+    Timestamp::from_millisecond(i64::try_from(at).unwrap()).unwrap()
+}
+
+/// The next instant and the fires of the booking `label`.
+fn booked(address: &AgentAddress, label: &str) -> Option<(u64, u64)> {
+    address
+        .inspect(|view| {
+            let schedule = view.schedules().get(label)?;
+            Some((schedule.next_unix_ms, schedule.fires))
+        })
         .unwrap()
 }
 
@@ -104,14 +124,14 @@ fn book(owner: &AgentMailbox, label: &str) -> u64 {
 fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     let (_dir, mut root) = mailbox();
     let address = root.address().clone();
-    let booking = book(&root, "tick");
-    assert!(
-        root.fire_schedule("tick", booking, 20, Some(30), "first".into())
-            .unwrap()
-    );
+    book(&root, "tick", schedule(20, Some("* * * * *")));
+    root.fire_at(ms(20)).unwrap();
     let posts = address.queued_posts();
     assert_eq!(posts.len(), 1);
-    assert_eq!(booking_of(&address, posts[0]), Some(booking));
+    let number = address
+        .inspect(|view| view.schedules().booked("tick"))
+        .unwrap();
+    assert_eq!(booking_of(&address, posts[0]), number);
     let Next::Take {
         offered,
         exchange: _exchange,
@@ -119,58 +139,70 @@ fn a_fire_sees_a_taken_wakeup_and_advances_without_posting_again() {
     else {
         panic!("expected wakeup")
     };
-    assert!(
-        offered
-            .mailbox
-            .fire_schedule("tick", booking, 30, Some(40), "overlap".into())
-            .unwrap()
+    // Its next instant is long past, so taking the wakeup up fired it anew.
+    let (due, fires) = booked(&address, "tick").expect("it recurs");
+    offered.mailbox.fire_at(ms(due)).unwrap();
+    assert_eq!(booked(&address, "tick").map(|(_, n)| n), Some(fires + 1));
+    assert_eq!(
+        address.queued_posts(),
+        posts,
+        "one is pending, so no second"
     );
-    assert_eq!(address.queued_posts(), posts);
-    assert!(
-        matches!(take_input(offered, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text, .. }, _) if text == "first")
-    );
-    assert!(
-        root.fire_schedule("tick", booking, 40, None, "last".into())
-            .unwrap()
-    );
-    assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Wakeup { .. }, text, .. }, _) if text == "last")
-    );
-    assert!(address.inspect(|view| view.schedules().is_empty()).unwrap());
-}
-
-#[test]
-fn replacing_a_schedule_does_not_make_an_old_booking_current() {
-    let (_dir, root) = mailbox();
-    let address = root.address();
-    let old = book(&root, "tick");
-    assert!(root.unschedule("tick", Vec::new()).unwrap());
-    let new = book(&root, "tick");
-    assert_ne!(old, new);
-    assert!(
-        !root
-            .fire_schedule("tick", old, 20, None, "old".into())
-            .unwrap()
-    );
-    assert_eq!(address.queued_posts(), []);
-}
-
-#[test]
-fn a_cut_mailbox_neither_rings_nor_fires() {
-    let (_dir, root) = mailbox();
-    let address = root.address();
-    let booking = book(&root, "tick");
-    cut(address);
-    address.ring("tick".into(), ScheduleId::new(8));
-    assert!(root.take_fired().unwrap().is_empty());
     assert!(matches!(
-        root.fire_schedule("tick", booking, 20, None, "too late".into()),
-        Err(Unavailable::Ended)
+        take_input(offered, FollowUp::Nothing),
+        (
+            Post {
+                sender: Sender::Wakeup { .. },
+                ..
+            },
+            _
+        )
     ));
 }
 
-/// Let `owner` wait on its one `booking`, then fire that; what it then takes.
-fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
+/// A machine that slept, and a clock set back.
+#[test]
+fn a_booking_long_past_fires_once_and_a_clock_set_back_fires_nothing() {
+    let (_dir, root) = mailbox();
+    let address = root.address().clone();
+    book(&root, "tick", schedule(20, Some("* * * * *")));
+    let now = Timestamp::now();
+    root.fire_at(now).unwrap();
+    let (next, fires) = booked(&address, "tick").expect("it recurs");
+    assert!(next > crate::schedule::unix_ms(now));
+    assert_eq!((fires, address.queued_posts().len()), (1, 1));
+    let written = address.run().written().unwrap();
+    root.fire_at(now).unwrap();
+    root.fire_at(ms(20)).unwrap();
+    assert_eq!(address.run().written().unwrap(), written);
+}
+
+#[test]
+fn a_booking_bounds_the_park_and_a_held_one_does_not() {
+    let (_dir, root) = mailbox();
+    let address = root.address().clone();
+    let later = crate::schedule::unix_ms(Timestamp::now()) + 7_200_000;
+    book(&root, "tick", schedule(later, None));
+    assert_eq!(address.park_for(), Some(crate::schedule::WALL_CHECK));
+    book(&root, "past", schedule(20, None));
+    assert!(address.as_owner().hold(true), "the fuse blows");
+    assert_eq!(address.park_for(), Some(Duration::MAX));
+}
+
+#[test]
+fn a_cut_mailbox_fires_nothing() {
+    let (_dir, root) = mailbox();
+    let address = root.address();
+    book(&root, "tick", schedule(20, None));
+    cut(address);
+    let written = address.run().written().unwrap();
+    drop(root.fire_at(Timestamp::now()));
+    assert_eq!(address.run().written().unwrap(), written);
+    assert_eq!(address.queued_posts(), []);
+}
+
+/// Let `owner` wait out its booking `tick`; what it then takes.
+fn wait_out(mut owner: AgentMailbox) -> (AgentMailbox, String) {
     let address = owner.address().clone();
     let journal = journal_of(&address);
     assert!(!journal.is_synced(), "the owner certifies the booking");
@@ -187,11 +219,12 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     });
     // It does so only where it is about to park.
     assert!(wait_until(|| journal.is_synced()));
-    let fired = address
-        .as_owner()
-        .fire_schedule("tick", booking, 20, None, "tick".into());
-    assert!(fired.unwrap());
     waiting.join().unwrap()
+}
+
+/// A one-shot due a moment from now.
+fn soon() -> Schedule {
+    schedule(crate::schedule::unix_ms(Timestamp::now()) + 1_000, None)
 }
 
 #[test]
@@ -204,10 +237,10 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     settled(&mut helper, false);
-    let booking = book(&helper, "tick");
+    book(&helper, "tick", soon());
     // Its idle limit is spent, so only the booking keeps it.
-    let (mut helper, text) = wait_out(helper, booking);
-    assert_eq!(text, "tick");
+    let (mut helper, text) = wait_out(helper);
+    assert!(text.ends_with("wake"), "{text}");
     settled(&mut helper, false);
     assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
@@ -223,8 +256,8 @@ fn a_booking_holds_a_helpers_job_open() {
     drop(take_with(&mut helper, FollowUp::Job));
     let job = || address.inspect(|view| view.mail().job()).unwrap();
     let opened = job();
-    let booking = book(&helper, "tick");
-    let (_helper, text) = wait_out(helper, booking);
-    assert_eq!(text, "tick");
+    book(&helper, "tick", soon());
+    let (_helper, text) = wait_out(helper);
+    assert!(text.ends_with("wake"), "{text}");
     assert_eq!(job(), opened, "in the same job");
 }

@@ -388,7 +388,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     let source = run.path().join(RECORD);
     let moved = run.path().join("ancestor-unavailable");
     let result = {
-        let mut offered = parent.mailbox.drain();
+        let mut offered = parent.mailbox.drain().unwrap();
         fs::rename(&source, &moved).unwrap();
         let result = crate::agent::command::take_front(
             &mut offered,
@@ -488,10 +488,10 @@ fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_g
     );
     assert!(!pin.failed, "{}", pin.text);
     schedule(
-        &mut helper,
-        crate::schedule::Trigger::After(Duration::from_hours(1)),
+        &helper,
+        &crate::schedule::Trigger::After(Duration::from_hours(1)),
         "ping".into(),
-        "ping".into(),
+        "ping",
     );
     let emitter = helper.emitter().clone();
     factory.before_reap(move || {

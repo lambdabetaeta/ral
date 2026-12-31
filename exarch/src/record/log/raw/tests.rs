@@ -13,6 +13,7 @@ use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, UpstreamList, Usage};
 use crate::record::tests::{DEEP, listening, on_a_tiny_stack, post_line};
 use crate::record::*;
+use crate::schedule::Cron;
 use genai::ModelIden;
 use genai::adapter::AdapterKind;
 use genai::chat::{
@@ -300,7 +301,7 @@ fn local_rows() -> Vec<LocalRow> {
         schedule: Schedule {
             prompt: "prompt".into(),
             trigger: "tomorrow".into(),
-            cron: Some("* * * * *".into()),
+            cron: Some(Cron::parse("* * * * *").unwrap()),
             next_unix_ms: 0,
             fires: u64::MAX,
             origin,

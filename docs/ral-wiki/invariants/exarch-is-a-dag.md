@@ -8,7 +8,7 @@
 - `provider` below `record`: a provider handles requests and knows nothing of the durable log. `record` below `bus`: the log is a plain value that holds no lock or handle, and `bus` writes it and publishes.
 - `board` above `record` and below `bus`: it holds what was said and knows of no agent that lives; `bus` writes the line that names a post. `window` reads it for the person.
 - `mcp` above `provider`, whose transport and secrets it borrows, and below `agent`: a client that knows of no agent, grant or vault.
-- `bus` below `agent` and `schedule`: the bus owns the run lock and the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
+- `schedule` below `record`: it holds the terms of a wakeup, and the log holds the bookings. `bus` below `agent`: the bus owns the run lock and the mailbox, so `shell_eval` reaches an agent without depending on it.
 - `agent` below `agent_directory`, `host`, `tui` and `headless`; `agent_directory` below `host`, `headless`, `window` and `vm`: the host launches and joins roots, and the agent directory addresses them without retaining their launch.
 - `window` above `agent_directory`, `record` and `provider`, below `tui`: what a window knows is a fold of the log's lines, which asks the live run for nothing but its accounts.
 - Frontends reach agents only through the run: `tui`, through `window`, names none of `agent`, `bus`, `host` or `agent_directory`; `headless`, through `agent_directory`, names none of `agent`, `bus` or `host`; and `vm`, `product` and `folders` name neither `agent` nor `bus`. Only `launch`, `product` and `folders` depend on `vm`, and lie above it: a product says which folders may be shared, and what an exarchate shares is over its machine.

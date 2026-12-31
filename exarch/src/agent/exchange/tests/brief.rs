@@ -208,20 +208,13 @@ fn a_job_opened_by_a_wakeup_is_told() {
     let mut session = Agent::for_test("system").unwrap();
     brief(&session, "shared");
     schedule(
-        &mut session,
-        crate::schedule::Trigger::After(Duration::from_hours(1)),
+        &session,
+        &crate::schedule::Trigger::After(Duration::from_hours(1)),
         "wake".into(),
-        "soon".into(),
+        "soon",
     );
-    let address = session.address().clone();
-    let booked = address.inspect(|view| {
-        let next = view.schedules().get("soon").unwrap().next_unix_ms;
-        (view.schedules().booked("soon").unwrap(), next)
-    });
-    let (booking, at) = booked.unwrap();
-    let owner = address.as_owner();
-    let fired = owner.fire_schedule("soon", booking, at, None, "wake".into());
-    assert!(fired.unwrap());
+    let due = jiff::Timestamp::now() + Duration::from_hours(1);
+    session.mailbox.fire_at(due).unwrap();
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let exchange = session.take_exchange().expect("the wakeup is taken up");
     session.deliberate(&exchange).unwrap();

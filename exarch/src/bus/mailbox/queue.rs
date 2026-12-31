@@ -22,23 +22,18 @@ impl AgentAddress {
     /// Items pending per source; a human run is one.
     pub(crate) fn source_depths(&self) -> Vec<(Source, u64)> {
         self.inspect(|view| {
-            let users = grouped(view.mail().pending())
-                .filter(|run| matches!(run.first.1.sender, Sender::Human | Sender::Seed(_)))
-                .count();
+            let sources: Vec<Source> = grouped(view.mail().pending())
+                .map(|run| Source::of(&run.first.1.sender))
+                .collect();
             let joins = view.live_agent.map_or(0, |live| live.joins.len());
             Source::VARIANTS
                 .iter()
                 .map(|&source| {
-                    let posts = || {
-                        view.mail()
-                            .pending()
-                            .filter(|(_, post)| Source::of(&post.sender) == source)
-                            .count()
-                    };
-                    let depth = match source {
-                        Source::User => users,
-                        Source::Agent => posts() + joins,
-                        _ => posts(),
+                    let posts = sources.iter().filter(|&&of| of == source).count();
+                    let depth = if source == Source::Agent {
+                        posts + joins
+                    } else {
+                        posts
                     };
                     (source, u64::try_from(depth).unwrap_or(u64::MAX))
                 })

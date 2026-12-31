@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::testkit::{input, owes, post, said, settle_next};
 use crate::bus::IdleLimit;
 use crate::bus::post::Source;
-use crate::bus::{Emitter as Recorder, Lease, Run, ScheduleId, commits};
+use crate::bus::{Emitter as Recorder, Lease, Run, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
@@ -253,7 +253,7 @@ enum Taken {
 }
 
 fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
-    let mut offered = mailbox.drain();
+    let mut offered = mailbox.drain().unwrap();
     let mut taken = Vec::new();
     while let Some(unit) = offered.front() {
         if matches!(unit, OfferedItem::Join(_)) {

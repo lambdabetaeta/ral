@@ -3,7 +3,7 @@ use crate::bus::Declined;
 use crate::record::{Audience, SeedKind};
 
 #[test]
-fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
+fn a_staged_seed_precedes_a_due_booking_but_a_bar_still_lets_it_fire() {
     for barred in [false, true] {
         let (_dir, mut root) = mailbox();
         let address = root.address().clone();
@@ -11,12 +11,17 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
             .stage_for_test(SeedKind::Continue, "continue".into())
             .unwrap();
         let bar = barred.then(|| address.run().bar(address.id()));
-        address.ring("timer".into(), ScheduleId::new(1));
-        if bar.is_some() {
-            assert!(matches!(root.next(), Next::Fired));
-            assert_eq!(root.take_fired().unwrap().len(), 1);
+        let now = crate::schedule::Trigger::After(Duration::ZERO);
+        let origin = crate::record::ScheduleOrigin::Agent;
+        crate::agent::testkit::book(&root, &now, "wake".into(), "timer", origin).unwrap();
+        if let Some(bar) = bar {
+            let woken = super::wakeups::park(root, |next| matches!(next, Next::Take { .. }));
+            assert_eq!(address.queued_posts().len(), 2, "it fires behind the bar");
+            drop(bar);
+            let (back, took) = woken();
+            assert!(took);
+            root = back;
         }
-        drop(bar);
         assert!(matches!(
             take_with(&mut root, FollowUp::Job).0,
             (
@@ -27,9 +32,7 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
                 _
             )
         ));
-        if !barred {
-            assert!(matches!(root.next(), Next::Fired));
-        }
+        assert!(matches!(root.next(), Next::Take { .. }), "then the wakeup");
     }
 }
 

@@ -4,14 +4,11 @@ use super::emitter::{Emitter, rows_of};
 use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::run::{Guard, Run};
-use crate::failure::DecodeRefusal;
 use crate::record::{
     AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
     Unavailable, ViewEvent,
 };
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
-use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::ops::Deref;
@@ -28,30 +25,14 @@ mod queue;
 pub(crate) use decision::DismissError;
 pub(crate) use next::Next;
 pub(crate) use offered::{FollowUp, OfferedItem, OfferedItems};
-pub(crate) use ops::{ScheduleBookError, StopAttempt};
+pub(crate) use ops::StopAttempt;
 pub(super) use queue::waiting;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
-/// How long something is kept with nothing to do: written `5m`, `48h`, `7d` or `never`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum IdleLimit {
-    After(Duration),
-    Never,
-}
-
-impl Datum for IdleLimit {
-    fn encode(self) -> FOValue {
-        self.to_string().encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        (String::decode(v)?.parse())
-            .map_err(|why| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::IdleLimit(why))))
-    }
-}
+pub use crate::schedule::IdleLimit;
 
 /// This supplements the text of a pending post.
 #[derive(Clone)]

@@ -341,7 +341,6 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
             let ready = recover::Outcome::Ready {
                 selected: Box::new(ModelSelection::for_test("test-model")),
                 system: "system".into(),
-                due: Vec::new(),
             };
             let reason = recover::plan(
                 chosen.tree,

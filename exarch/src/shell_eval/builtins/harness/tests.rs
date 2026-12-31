@@ -36,7 +36,7 @@ fn assert_shows(text: &str, parts: &[&str]) {
 }
 
 fn take_input(session: &mut Agent) -> Option<(Post, Option<PostDetail>)> {
-    let mut offered = session.mailbox.drain();
+    let mut offered = session.mailbox.drain().unwrap();
     offered.front()?;
     let (_, unit) = offered.take(FollowUp::Nothing, vec![], None).unwrap()?;
     Some(single_input(unit))
@@ -166,7 +166,7 @@ fn a_malformed_request_is_refused_where_it_is_written() {
         );
     }
     assert_eq!(roster::summary(session.address(), &session.fleet).live.0, 0);
-    assert!(schedules(&session).is_empty());
+    assert_eq!(schedules(&session), [] as [String; 0]);
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn a_structured_reply_reaches_the_parent_through_its_notice_and_await() {
         "finder",
         r#"let found = ["a.rs", "b.rs"]; exarch-agents `reply [files: $found]"#,
     );
-    let notice = crate::record::notice("finder", &item, Duration::ZERO);
+    let notice = crate::failure::notice("finder", &item, Duration::ZERO);
     assert_shows(&notice, &["exarch-agents `await 'finder'"]);
     let read = ok(&mut session, "exarch-agents `await 'finder'");
     assert_shows(&read, &["files:", "a.rs", "b.rs"]);
@@ -200,12 +200,8 @@ fn a_booked_wakeup_is_tabled_then_posted() {
         "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: 'wake']",
     );
     assert_shows(&table, &["nightly", "next-s"]);
-    session
-        .body
-        .schedules
-        .ring("nightly", session.mailbox.address());
     let due = jiff::Timestamp::now() + Duration::from_secs(1);
-    session.body.schedules.fire(&session.mailbox, due).unwrap();
+    session.mailbox.fire_at(due).unwrap();
     let Some((
         Post {
             sender: Sender::Wakeup { .. },

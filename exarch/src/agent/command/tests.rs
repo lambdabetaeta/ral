@@ -374,7 +374,7 @@ fn a_drained_open_command_is_removed_with_its_post() {
         };
         let _post = session.address().act(UserAction::Command(open)).unwrap();
 
-        let mut offered = session.mailbox.drain();
+        let mut offered = session.mailbox.drain().unwrap();
         let mut passes = 0;
         while offered.front().is_some() && passes < 2 {
             super::take_front(

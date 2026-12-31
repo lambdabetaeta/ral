@@ -24,7 +24,6 @@ pub(super) fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::B
         log: AgentLog::born(emitter, fleet.launch.run_dir(), started, birth, None),
         client: replying(&[]),
         failures: Vec::new(),
-        schedules: crate::schedule::ScheduleRegistry::new(),
         gauges: Gauges::default(),
         nudges: crate::agent::nudge::Nudges::new(true),
     }
@@ -188,7 +187,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                 "the parked thread was adopted"
             );
             assert_eq!(join_one(&fleet, id), [] as [String; 0]);
-            let mut offered = mailbox.drain();
+            let mut offered = mailbox.drain().unwrap();
             if !cut {
                 assert!(
                     matches!(offered.front(), Some(OfferedItem::Join(joined)) if *joined == id)

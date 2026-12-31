@@ -23,7 +23,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut offered = mailbox.drain();
+    let mut offered = mailbox.drain().unwrap();
     let mut prepared = Vec::new();
     let steering = offered
         .take_steering(log.context_mut(), |unit| {
@@ -87,7 +87,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
-    let mut offered = mailbox.drain();
+    let mut offered = mailbox.drain().unwrap();
     let steering = offered
         .take_steering(log.context_mut(), |unit| {
             let OfferedItem::Input { posts, .. } = unit else {
@@ -155,10 +155,12 @@ fn dropping_or_unwinding_after_a_partial_take_restores_only_pending_payloads_in_
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
         let syncs = journal.sync_count();
-        assert!(matches!(mailbox.drain().front(), Some(OfferedItem::Join(id)) if *id == join));
+        assert!(
+            matches!(mailbox.drain().unwrap().front(), Some(OfferedItem::Join(id)) if *id == join)
+        );
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
-            let mut offered = mailbox.drain();
+            let mut offered = mailbox.drain().unwrap();
             assert_eq!(offered.join().unwrap(), Some(join));
             let _taken = offered
                 .take(FollowUp::Nothing, Vec::new(), None)

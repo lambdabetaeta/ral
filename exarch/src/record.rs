@@ -34,12 +34,12 @@ mod view;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod tests;
 
-pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::picture::Picture;
 pub use crate::policy::Sandbox;
 pub use crate::provider::ModelSelection;
 use crate::provider::PickByName;
+use crate::schedule::Cron;
 pub use context::{
     Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, Speaker, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
@@ -498,7 +498,7 @@ pub struct Schedule {
     pub prompt: String,
     pub trigger: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cron: Option<String>,
+    pub cron: Option<Cron>,
     pub next_unix_ms: u64,
     pub fires: u64,
     pub origin: ScheduleOrigin,

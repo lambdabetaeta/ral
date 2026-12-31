@@ -3,29 +3,34 @@
 use super::super::emitter::rows_of;
 use super::super::live_agent::InHand;
 use super::super::run::Guard;
-use super::super::{ScheduleId, surface_notice};
+use super::super::surface_notice;
 use super::{Actor, AgentAddress, AgentMailbox, PostDetail};
+use crate::failure::ScheduleFailure;
 use crate::record::{
     AgentId, Authored, Brief, Forensic, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty,
     PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
+use crate::schedule::unix_ms;
+use jiff::Timestamp;
 use ral_core::data::datum::Datum as _;
-use ral_core::process::{CancelCause, Cancellation, Scope};
+use ral_core::process::{CancelCause, Scope};
 use ral_core::shell::runtime::{Done, DoneEvent};
-use std::collections::BTreeMap;
 
-#[derive(Debug)]
-pub(crate) enum ScheduleBookError {
-    /// A live schedule bears the label.
-    Duplicate,
-    /// The work that asked for it is over.
-    Over(Cancellation),
-    Unavailable(Unavailable),
-}
-
-impl From<Unavailable> for ScheduleBookError {
-    fn from(why: Unavailable) -> Self {
-        Self::Unavailable(why)
+impl Guard<'_> {
+    /// Fire what of `agent`'s is due at `now`, each once, however late.
+    pub(super) fn fire_due(&mut self, agent: AgentId, now: Timestamp) -> Result<(), Unavailable> {
+        let stamp = unix_ms(now);
+        while let Some((label, due)) =
+            (self.live_agent(agent).ok()).and_then(|live| self.first_booked(live))
+            && due.next_unix_ms <= stamp
+        {
+            let label = label.to_owned();
+            let _ = self.decide(agent, None, None, stamp, |pre| {
+                pre.fire(agent, &label, false)
+            })?;
+            crate::crash::hit(crate::crash::Point::FireCommitted);
+        }
+        Ok(())
     }
 }
 
@@ -186,20 +191,6 @@ impl AgentAddress {
         guard.surface_post(self.id(), text, tail, done, Some(size));
     }
 
-    /// Ring the label's timer for the owner to fire.
-    pub(crate) fn ring(&self, label: String, id: ScheduleId) {
-        let Ok(mut guard) = self.run().lock() else {
-            return;
-        };
-        let Ok(live) = guard.live_agent_mut(self.id()) else {
-            return;
-        };
-        let fired = live.fired.entry(label).or_insert(id);
-        if fired.get() < id.get() {
-            *fired = id;
-        }
-    }
-
     /// Whether its server's last post is yet to be read; `None` once this agent does not listen.
     pub(crate) fn unread(&self) -> Option<bool> {
         self.inspect(|view| {
@@ -254,21 +245,6 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
-    pub(crate) fn take_fired(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
-        let mut guard = self.run().lock()?;
-        if guard
-            .live_agents
-            .get(&self.id())
-            .is_none_or(|live| live.held || live.fired.is_empty())
-        {
-            return Ok(BTreeMap::new());
-        }
-        let live = guard.live_agents.get_mut(&self.id()).expect("read above");
-        let fired = std::mem::take(&mut live.fired);
-        drop(guard);
-        Ok(fired)
-    }
-
     /// Answer the change of folders `post`, certified.
     pub(crate) fn briefed(&self, post: PostId, brief: Brief) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
@@ -332,18 +308,20 @@ impl AgentMailbox {
         Ok(true)
     }
 
-    /// Book `schedule` under `label` while `within` stands, returning the booking. Only a
-    /// provider reset replaces a live one, keeping its count of fires.
+    /// Book `schedule` under `label` while `within` stands. Only a provider reset replaces a
+    /// live one, keeping its count of fires.
     pub(crate) fn schedule(
         &self,
         label: &str,
         mut schedule: Schedule,
         tail: Vec<SideRow>,
         within: &Scope,
-    ) -> Result<u64, ScheduleBookError> {
+    ) -> Result<Result<(), ScheduleFailure>, Unavailable> {
         let mut guard = self.run().lock()?;
         // A Stop strikes under this lock: it is before the booking or after it.
-        within.poll().map_err(ScheduleBookError::Over)?;
+        if let Err(over) = within.poll() {
+            return Ok(Err(ScheduleFailure::NotBooked(over.cause)));
+        }
         schedule.fires = match guard.view(&self.who)?.schedules().get(label) {
             None => 0,
             Some(current)
@@ -352,7 +330,7 @@ impl AgentMailbox {
             {
                 current.fires
             }
-            Some(_) => return Err(ScheduleBookError::Duplicate),
+            Some(_) => return Ok(Err(ScheduleFailure::DuplicateLiveLabel(label.into()))),
         };
         let _ = guard.live_agent(self.id())?;
         let booked = LocalControl::Scheduled {
@@ -360,9 +338,14 @@ impl AgentMailbox {
             schedule,
         };
         let _ = guard.local(self.id(), line(booked, tail), None, None)?;
-        let booking = guard.view(&self.who)?.schedules().booked(label);
         drop(guard);
-        Ok(booking.expect("the committed schedule has a booking"))
+        Ok(Ok(()))
+    }
+
+    /// Fire what is due at `now`, as the owner's loop would then.
+    #[cfg(test)]
+    pub(crate) fn fire_at(&self, now: Timestamp) -> Result<(), Unavailable> {
+        self.run().lock()?.fire_due(self.id(), now)
     }
 
     /// Whether a schedule was under `label`, and is no longer.
@@ -391,29 +374,6 @@ impl AgentMailbox {
         let commit = guard.local(self.id(), line(control, tail), None, None)?;
         drop(guard);
         Ok(commit.number())
-    }
-
-    /// Fire `booking` of `label` at `now`, to recur at `next`; `false` if it is no longer the
-    /// current one. The agent is woken with any `text`.
-    pub(crate) fn fire_schedule(
-        &self,
-        label: &str,
-        booking: u64,
-        now: u64,
-        next: Option<u64>,
-        text: String,
-    ) -> Result<bool, Unavailable> {
-        let mut guard = self.run().lock()?;
-        let _ = guard.live_agent(self.id())?;
-        if guard.view(&self.who)?.schedules().booked(label) != Some(booking) {
-            return Ok(false);
-        }
-        let agent = self.id();
-        let _ = guard.decide(agent, None, None, now, |pre| {
-            pre.fire(agent, label, next, text)
-        })?;
-        drop(guard);
-        Ok(true)
     }
 }
 

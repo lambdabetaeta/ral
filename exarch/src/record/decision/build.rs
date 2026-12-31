@@ -7,10 +7,12 @@
 use super::{Decision, PreState, Refusal};
 use crate::record::context::Context;
 use crate::record::posting::{Posting, notice_text};
+use crate::record::recover::timestamp;
 use crate::record::{
     AgentId, Cause, ControlState, JobId, Life, Mail, PostId, PostingId, SeedKind, Sender, SideRow,
-    Status,
+    Status, wakeup_text,
 };
+use crate::schedule::Cron;
 use ral_core::data::FOValue;
 
 impl PreState<'_> {
@@ -102,7 +104,8 @@ impl PreState<'_> {
         })
     }
 
-    /// A fire of `label`'s current booking, posting any `text` unless a wakeup is pending.
+    /// A fire of `label`'s current booking, which posts its wakeup unless one is pending; a cron
+    /// recurs after this line's time, and a resume says when a `missed` one was due.
     ///
     /// # Errors
     /// The agent holds no booking under `label`.
@@ -110,15 +113,21 @@ impl PreState<'_> {
         &self,
         agent: AgentId,
         label: &str,
-        next_unix_ms: Option<u64>,
-        text: String,
+        missed: bool,
     ) -> Result<Decision, Refusal> {
         let (state, booking, schedule) = self.booking(agent, label)?;
+        let text = if missed {
+            let at = format!("missed at {}", timestamp(schedule.next_unix_ms));
+            wakeup_text(label, at, &schedule.prompt)
+        } else {
+            wakeup_text(label, &schedule.trigger, &schedule.prompt)
+        };
+        let next = |cron: &Cron| cron.next_unix_ms(self.stamp);
         Ok(Decision::Fire {
             agent,
             label: label.into(),
             booking,
-            next_unix_ms,
+            next_unix_ms: schedule.cron.as_ref().and_then(next),
             wakeup: (!wakeup_pending(state, booking)).then_some((schedule.origin, text)),
         })
     }

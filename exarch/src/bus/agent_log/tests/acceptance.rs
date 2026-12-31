@@ -6,6 +6,7 @@ use crate::record::{
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal,
     Schedule, ScheduleOrigin, SideRow,
 };
+use crate::schedule::Cron;
 use genai::chat::Binary;
 use ral_core::data::datum::UnsignedInt;
 use std::sync::Arc;
@@ -381,7 +382,6 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
             let prepared = Outcome::Ready {
                 selected: Box::new(state.model().selected().clone()),
                 system: text.into(),
-                due: Vec::new(),
             };
             let _ = outcomes.insert(log.id(), prepared);
         });
@@ -735,19 +735,15 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         schedule: Schedule {
             prompt: "check".into(),
             trigger: "every minute".into(),
-            cron: Some("* * * * *".into()),
+            cron: Some(Cron::parse("* * * * *").unwrap()),
             next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
         },
     };
     live.local(root, booking);
-    for next in [AT + 1, AT + 2] {
-        live.decide_by(
-            root,
-            |pre| pre.fire(root, "cron", Some(next), "tick".into()),
-            None,
-        );
+    for _ in 0..2 {
+        live.decide_by(root, |pre| pre.fire(root, "cron", false), None);
     }
     let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
     live.decide(stage, None);

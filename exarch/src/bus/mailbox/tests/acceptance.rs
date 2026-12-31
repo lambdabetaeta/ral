@@ -47,7 +47,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
             .unwrap();
         address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
-        let mut offered = root.drain();
+        let mut offered = root.drain().unwrap();
         assert_queue_is_mail(&address, &offered.units);
         if round % 2 == 0 {
             let _ = offered

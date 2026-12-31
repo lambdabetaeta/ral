@@ -32,10 +32,7 @@ pub(super) fn options() -> ResumeOptions {
 pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, ResumeEvidence, ResumeOptions) {
     let mut tree = scan_run(dir);
     let options = options();
-    let admitted = admit(&mut tree, &options, |id, agent| {
-        reopenable(id, agent, &options).map(drop)
-    })
-    .unwrap();
+    let admitted = admit(&mut tree, &options, reopenable).unwrap();
     (tree, admitted, options)
 }
 
@@ -89,7 +86,6 @@ fn recover(
         identity_engine(tag),
         Some(&scripted("new-model", Script::new())),
         &tree,
-        &options,
     )
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
@@ -112,25 +108,13 @@ fn openrouter(model: &str) -> ModelSelection {
 fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let dir = tmp("lost-helpers");
     let parent = started(&dir, "lost-helpers");
-    let helpers = ["grants", "account", "cron"].map(|name| parent.fresh_child_named(name).unwrap());
+    let helpers = ["grants", "account"].map(|name| parent.fresh_child_named(name).unwrap());
     let grandchild = helpers[0].fresh_child_named("grandchild").unwrap();
     let kept = parent.fresh_child_named("kept").unwrap();
     let launched = ModelSelection::for_test("new-model");
     kept.address().set_model_for_test(launched).unwrap();
     let selected = openrouter("some-model");
     helpers[1].address().set_model_for_test(selected).unwrap();
-    let booking = Schedule {
-        prompt: "wake".into(),
-        trigger: "cron".into(),
-        cron: Some("not a cron".into()),
-        next_unix_ms: crate::app::now_unix_ms() + 3_600_000,
-        fires: 0,
-        origin: ScheduleOrigin::Agent,
-    };
-    let booked = helpers[2]
-        .mailbox
-        .schedule("broken", booking, vec![], &SessionScope::default());
-    let _ = booked.unwrap();
     let ids = helpers.each_ref().map(Agent::id);
     let (under, kept_id) = (grandchild.id(), kept.id());
     drop((grandchild, helpers, kept, parent));
@@ -145,11 +129,10 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         ..launch_config(&dir, 3)
     };
     let (outcomes, assembled) = recover("lost-helpers", cfg, tree, admitted);
-    for (id, says) in ids.iter().zip([
-        "recorded by another version of exarch",
-        "openrouter",
-        "invalid cron",
-    ]) {
+    for (id, says) in ids
+        .iter()
+        .zip(["recorded by another version of exarch", "openrouter"])
+    {
         assert!(
             matches!(&outcomes[id], Outcome::Lost(why) if why.contains(says)),
             "{says}"
@@ -397,7 +380,6 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
         identity_engine("resume-helper-grants"),
         Some(&scripted("new-model", Script::new())),
         &tree,
-        &options(),
     )
     .unwrap();
     assert_eq!(prepared.probe_grants(id), recorded);

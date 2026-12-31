@@ -210,7 +210,7 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
     let helper = launch_child(&parent, child, None);
     assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
     assert_eq!(next_join(&mut parent), helper.id());
-    assert!(parent.mailbox.drain().front().is_none());
+    assert!(parent.mailbox.drain().unwrap().front().is_none());
     assert!(parent.fleet.log.closed_at(helper.id()).is_some());
     let ended = helper.inspect(|view| (view.mail().life(), view.report().cloned()));
     assert_eq!(ended.unwrap(), (Life::Idle, Some(reply)));

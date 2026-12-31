@@ -69,11 +69,6 @@ impl PendingAgent {
         &self.agent
     }
 
-    pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
-        let address = self.agent.address().clone();
-        self.agent.body.schedules.restore(&address)
-    }
-
     /// Tell of the agent's birth, and name its engine in the log, before any owner starts.
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
         self.agent.emitter().attach()?;

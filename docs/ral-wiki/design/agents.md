@@ -72,11 +72,11 @@
 
 ## Schedules
 
-- **A wakeup schedules the agent, not a worker: a timer posts a prompt to the mailbox, and the agent takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
+- **A wakeup schedules the agent, not a worker: the agent's own loop, when a booking in the log falls due, posts its prompt to its mailbox and takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
 - A trigger is a five-field cron expression in the host's timezone, naming the instants whose local reading matches (a repeated hour fires twice, a skipped one not at all), recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
 - Events of an MCP server are no booking: they reach the agent born to listen to them ([[design/mcp|mcp]]).
-- A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
-- A conversing agent's schedules may open a later job. A returning agent's armed schedules can hold its job open; a helper's payment, a close or `/clear` retires them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
+- A label is required and unique among live schedules. A booking keeps its identity across fires but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
+- A conversing agent's schedules may open a later job. A returning agent's bookings can hold its job open; a helper's payment, a close or `/clear` retires them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
 
 ## Rejected
 

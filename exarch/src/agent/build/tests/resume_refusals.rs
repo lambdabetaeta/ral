@@ -61,7 +61,6 @@ fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         launch,
         Some(&scripted("new-model", Script::new())),
         &scan_run(&dir),
-        &options(),
     )
     .err()
     .expect("the run's shells were in this process");

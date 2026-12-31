@@ -66,9 +66,9 @@ fn nudged(agent: &mut Agent) -> bool {
     body.nudges.react(finished, &facts, &body.log).is_some()
 }
 
-fn hourly_ping(agent: &mut Agent) {
+fn hourly_ping(agent: &Agent) {
     let hourly = crate::schedule::Trigger::After(Duration::from_hours(1));
-    schedule(agent, hourly, "ping".into(), "ping".into());
+    schedule(agent, &hourly, "ping".into(), "ping");
 }
 
 fn helper_task_taken(agent: &Agent) -> Agent {
@@ -240,7 +240,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
     assert_eq!(agent.emitter().sync_count(), before);
     assert!(
-        matches!(agent.mailbox.drain().front(), Some(OfferedItem::Input { extra: Some(PostDetail::Done(event)), .. })
+        matches!(agent.mailbox.drain().unwrap().front(), Some(OfferedItem::Input { extra: Some(PostDetail::Done(event)), .. })
         if *event == done(2))
     );
 }
@@ -423,7 +423,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "keep t
     let child = helper_task_taken(&agent);
     let helper_engine = identity(&child);
     let helper = launch_child(&agent, child, None);
-    hourly_ping(&mut agent);
+    hourly_ping(&agent);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let prompt = "keep history".into();
@@ -743,7 +743,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         .filter(|r| matches!(r, Record::Transcript(Transcript::Cleared)))
         .count();
     assert_eq!(cleared, 1);
-    let mut offered = session.mailbox.drain();
+    let mut offered = session.mailbox.drain().unwrap();
     drop(
         offered
             .take(FollowUp::Nothing, Vec::new(), None)
@@ -766,7 +766,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "old go
         5,
     );
     assert!(!result.failed, "{}", result.text);
-    hourly_ping(&mut agent);
+    hourly_ping(&agent);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let builtins = |agent: &Agent| {
@@ -781,7 +781,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[role: `plain, text: "old go
     assert!(handle.is_live());
     assert_eq!(agent.id(), handle.id());
     assert_eq!(pins(&agent), [""; 0]);
-    assert!(schedules(&agent).is_empty());
+    assert_eq!(schedules(&agent), [] as [String; 0]);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     assert_eq!(builtins(&agent), before);

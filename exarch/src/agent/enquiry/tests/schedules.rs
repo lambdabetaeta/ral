@@ -3,18 +3,16 @@
 use super::*;
 use crate::failure::ScheduleFailure;
 use crate::record::{Control, ScheduleOrigin};
-use ral_core::process::SessionScope;
+use crate::schedule::fmt_duration;
 
 /// Every tag answers the table, so none needs a second call to learn what it
-/// did.  The table is the fold's, whatever becomes of the timers.
+/// did.  The table is the fold's, and there is nothing beside it.
 #[test]
 fn every_schedules_tag_answers_the_recorded_table() {
     with_enquiries(|enquiries, _| {
         let list = || Request::Schedules(SchedulesRequest::List);
         let mut table = |request| {
             let rows = enquiries.ask(request).unwrap();
-            // Dropping timers changes no recorded booking.
-            enquiries.body.schedules.clear();
             Vec::<crate::schedule::ScheduleInfo>::decode(&rows).unwrap()
         };
         for request in [add_req("2h", "nightly", "wake"), list()] {
@@ -70,8 +68,6 @@ fn a_duplicate_booking_or_an_absent_removal_writes_only_its_row() {
 #[test]
 fn provider_reset_is_reserved_for_both_add_and_remove() {
     use crate::schedule::{RESUME_LABEL, Trigger};
-    use jiff::Timestamp;
-
     with_enquiries(|enquiries, mailbox| {
         let assert_refused = |enquiries: &mut Dispatch<'_>,
                               request,
@@ -108,22 +104,10 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .unwrap();
         assert!(booking.is_none());
 
-        let at = Timestamp::now()
-            .checked_add(Duration::from_hours(2))
-            .unwrap();
         let label = "harness-booking";
-        enquiries
-            .body
-            .schedules
-            .schedule(
-                (mailbox, &SessionScope::default()),
-                Trigger::At(at),
-                "real reset".into(),
-                label.into(),
-                ScheduleOrigin::ProviderReset,
-                vec![],
-            )
-            .unwrap();
+        let soon = Trigger::After(Duration::from_hours(2));
+        let origin = ScheduleOrigin::ProviderReset;
+        crate::agent::testkit::book(mailbox, &soon, "real reset".into(), label, origin).unwrap();
         let booking = || {
             mailbox
                 .address()
@@ -147,6 +131,25 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             label,
         );
         assert_eq!(booking(), before);
+    });
+}
+
+#[test]
+fn a_trigger_with_no_occurrence_is_refused_and_books_nothing() {
+    with_enquiries(|enquiries, mailbox| {
+        let never = format!("{}s", u64::MAX);
+        let error = enquiries.ask(add_req(&never, "never", "wake")).unwrap_err();
+        let why = ScheduleFailure::NoFutureOccurrence(format!(
+            "after {}",
+            fmt_duration(Duration::from_secs(u64::MAX))
+        ));
+        assert_eq!(error.reason, Reason::host(&ExarchFailure::Schedule(why)));
+        assert!(
+            mailbox
+                .address()
+                .inspect(|view| view.schedules().is_empty())
+                .unwrap()
+        );
     });
 }
 

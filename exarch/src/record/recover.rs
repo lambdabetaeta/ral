@@ -13,8 +13,8 @@ use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, ModelSelection, NonEmpty,
     Post, PostId, QuiesceReason, RECORD, Record, Recorded, RecordedFolder, Replay, Sandbox,
-    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Status, Unavailable, joined, notice,
-    or_a_picture, quiesce_rows, wakeup_text,
+    ScheduleOrigin, SeedKind, Sender, ShellLocation, SideRow, Unavailable, joined, or_a_picture,
+    quiesce_rows,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -25,7 +25,6 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 pub(crate) struct ValidatedTree {
     pub(crate) file: File,
@@ -377,15 +376,11 @@ pub(crate) fn admit(
     })
 }
 
-/// Each booking due at the resume time, with its successor if it recurs.
-pub(crate) type Due = Vec<(String, Option<u64>)>;
-
 /// The preflight result for one open agent.
 pub(crate) enum Outcome {
     Ready {
         selected: Box<ModelSelection>,
         system: String,
-        due: Due,
     },
     /// Why this helper cannot be reopened. Its descendants have no outcome.
     Lost(String),
@@ -441,7 +436,7 @@ pub(crate) fn plan(
                 .get(id)
                 .is_some_and(|node| node.is_open())
         {
-            let line = closing(&draft, id, options.now, why)?;
+            let line = closing(&draft, id, why)?;
             let _ = push(&mut draft, line)?;
         }
     }
@@ -449,19 +444,14 @@ pub(crate) fn plan(
     // A parent's opening imports what its helpers' lines post, so they go first.
     let survivors: Vec<_> = draft.replay.open().collect();
     for &id in survivors.iter().rev() {
-        let Some(Outcome::Ready {
-            selected,
-            system,
-            due,
-        }) = outcomes.get(&id)
-        else {
+        let Some(Outcome::Ready { selected, system }) = outcomes.get(&id) else {
             return Err(io::Error::other(format!(
                 "cannot resume agent {id}: it is open, but was not prepared"
             )));
         };
         retire_resets(&mut draft, options, id)?;
         repair(&mut draft, evidence.remove(&id), id)?;
-        fire_due(&mut draft, options.now, id, due)?;
+        fire_due(&mut draft, options.now, id)?;
         let unread = || draft.replay.control(id).mail().heard();
         let reserved = pending.get(&id).copied().or_else(unread);
         if let Some(open) = opening(&draft, id, reserved, options)? {
@@ -609,13 +599,13 @@ fn parent_of(replay: &Replay, id: AgentId) -> Option<AgentId> {
 }
 
 /// The close of a helper that cannot be reopened, telling a parent it owed why.
-fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> {
+fn closing(draft: &Draft, id: AgentId, why: &str) -> io::Result<Line> {
     if parent_of(&draft.replay, id).is_none() {
         return Err(invalid(format!("cannot resume the human root {id}: {why}")));
     }
     let report = format!(
         "{}\n[EXARCH // It could not be reopened after a restart, and is closed: {why}]",
-        restarted_notice(draft.replay.head(id), now)
+        restarted_notice(draft.replay.head(id))
     );
     draft
         .pre()
@@ -624,12 +614,9 @@ fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> 
         .map_err(invalid)
 }
 
-fn restarted_notice(head: &super::AgentActivity, now: u64) -> String {
-    notice(
-        &head.started.name,
-        &Status::<()>::Failed(Cause::Restarted),
-        Duration::from_millis(now.saturating_sub(head.last_activity)),
-    )
+fn restarted_notice(head: &super::AgentActivity) -> String {
+    let (name, why) = (&head.started.name, Cause::Restarted.explain());
+    format!("[agent '{name}' failed: {why}]")
 }
 
 /// Without a resume on reset, a root's provider reset bookings and their
@@ -675,24 +662,15 @@ fn repair(draft: &mut Draft, evidence: Option<String>, id: AgentId) -> io::Resul
     })
 }
 
-/// Fire each booking of `due` that no earlier line has fired or retired.
-fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<()> {
-    for (label, next) in due {
-        let Some(schedule) = draft
-            .replay
-            .control(id)
-            .schedules()
-            .get(label)
-            .filter(|schedule| schedule.next_unix_ms <= now)
-        else {
-            continue;
-        };
-        let missed = format!("missed at {}", timestamp(schedule.next_unix_ms));
-        let prompt = wakeup_text(label, missed, &schedule.prompt);
-        let fire = draft
-            .pre()
-            .fire(id, label, *next, prompt)
-            .map_err(invalid)?;
+/// Fire each booking that is due at `now`.
+fn fire_due(draft: &mut Draft, now: u64, id: AgentId) -> io::Result<()> {
+    let bookings = draft.replay.control(id).schedules().iter();
+    let due: Vec<String> = bookings
+        .filter(|(_, schedule)| schedule.next_unix_ms <= now)
+        .map(|(label, _)| label.into())
+        .collect();
+    for label in due {
+        let fire = draft.pre().fire(id, &label, true).map_err(invalid)?;
         let _ = push(draft, Line::Decision(fire))?;
     }
     Ok(())
@@ -803,7 +781,7 @@ fn opening(
         })
         .into_iter()
         .collect();
-    let report = restarted_notice(replay.head(id), now);
+    let report = restarted_notice(replay.head(id));
     draft
         .pre()
         .open(context(replay, id), reserved, note, received, rows, report)
@@ -831,7 +809,7 @@ pub(crate) fn instant(ms: u64) -> Option<jiff::Timestamp> {
     jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()
 }
 
-fn timestamp(ms: u64) -> String {
+pub(super) fn timestamp(ms: u64) -> String {
     instant(ms).map_or_else(|| format!("Unix {ms}ms"), |t| t.to_string())
 }
 

@@ -352,7 +352,7 @@ fn a_notice_over_a_silent_link_is_taken_up_without_waiting_for_the_shell() {
 
 #[test]
 fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
-    let mut agent = Agent::for_test("system").unwrap();
+    let agent = Agent::for_test("system").unwrap();
     assert!(seen(&agent.fleet.log, agent.id()).is_some());
     let now = jiff::Timestamp::now();
     let mut booking = None;

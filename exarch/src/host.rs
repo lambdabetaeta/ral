@@ -269,8 +269,7 @@ impl Launch {
                      there is one"
                 ))
             })?;
-            let (prepared, outcomes) =
-                owners::preflight(cfg, system, engine, provider, &tree, options)?;
+            let (prepared, outcomes) = owners::preflight(cfg, system, engine, provider, &tree)?;
             let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());
             let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox, brief)?;
             check_stop(&stop)?;
@@ -323,9 +322,6 @@ impl Launch {
         let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed =
             |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
-        assembled
-            .restore_timers()
-            .map_err(|error| failed(&mut assembled, error))?;
         // The faced run hears no interrupt that came before it did: the launch's scope does.
         check_stop(fleet.log.scope())
             .and_then(|()| check_stop(&fleet.launch.policy.stop))

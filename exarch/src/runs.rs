@@ -353,9 +353,7 @@ pub(crate) fn admit_resume(
     tree: &mut recover::ValidatedTree,
     options: &recover::ResumeOptions,
 ) -> io::Result<recover::ResumeEvidence> {
-    recover::admit(tree, options, |id, replay| {
-        agent::recover::reopenable(id, replay, options).map(drop)
-    })
+    recover::admit(tree, options, agent::recover::reopenable)
 }
 
 #[derive(Debug)]

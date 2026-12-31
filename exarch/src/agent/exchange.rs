@@ -359,7 +359,6 @@ impl Agent {
         } else if !self.body.nudges.spend("no call could run", &self.body.log) {
             return Ok(ControlFlow::Break(Outcome::Unrun));
         }
-        self.fire_schedules()?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {
             return self.halted(String::new()).map(ControlFlow::Break);
@@ -375,7 +374,7 @@ impl Agent {
     }
 
     fn steer(&mut self, exchange: &Scope) -> Result<(), Fault> {
-        let mut offered = self.mailbox.drain();
+        let mut offered = self.mailbox.drain()?;
         while let Some(unit) = offered.front() {
             if let OfferedItem::Input { .. } = unit {
                 let taken = offered.take_steering(self.body.log.context_mut(), |unit| {

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 58f68d0da
+generated_at_commit: e2342bcc9
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
@@ -11,7 +11,7 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 - `agent/tools.rs`: `dispatch` selects an advertised tool from `LaunchConfig::tools`; `required_str` and `input_error` handle malformed arguments. The `Toolset` request definitions are on [[map/exarch/provider|provider]].
 - `agent/tools/ral.rs`: `parse_args` and `dispatch`, the call boundary through `AgentLog::{begin_tool_call, complete_tool_call}` and `Agent::ral` ([[map/exarch/shell-eval|shell-eval]], [[internals/agent-lifecycle|agent-lifecycle]]).
 - `agent/tools/thinking.rs`: the optional thinking relay, recorded as `ViewEvent::Thinking`.
-- `agent/spawn.rs`: `park` and `PendingAgent::{restore_timers, attach, admit, activate, abort}` hold thread and birth preparation; `helper`, `child` (which events start one through too) and `human_child` boot a child through `prepare` and launch it through `birth`; `live` and `finish` bound attendance and terminal notification ([[map/exarch/agent|agent]]).
+- `agent/spawn.rs`: `park` and `PendingAgent::{attach, admit, activate, abort}` hold thread and birth preparation; `helper`, `child` (which events start one through too) and `human_child` boot a child through `prepare` and launch it through `birth`; `live` and `finish` bound attendance and terminal notification ([[map/exarch/agent|agent]]).
 
 ## Enquiry handling
 

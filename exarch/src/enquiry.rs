@@ -8,7 +8,7 @@ use crate::record::posting::Said;
 use crate::record::{
     ConfigFile, Entry, GrepHits, Hit, Memory, NonEmpty, RecordedGist, Span, TranscriptTurn,
 };
-use crate::schedule::{CronSchedule, RequestedTrigger, ScheduleInfo, fmt_duration, parse_duration};
+use crate::schedule::{Cron, ScheduleInfo, Trigger, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::datum::{
     self, Datum, UnsignedInt, bare, exact_keys, field, record_map, tag, tagged, unknown_tag, untag,
@@ -354,15 +354,15 @@ impl Family for SchedulesRequest {
 
 #[derive(Datum)]
 pub(crate) struct Add {
-    pub(crate) trigger: RequestedTrigger,
+    pub(crate) trigger: Trigger,
     pub(crate) label: String,
     pub(crate) prompt: String,
 }
 
-impl Datum for RequestedTrigger {
+impl Datum for Trigger {
     fn encode(self) -> FOValue {
         match self {
-            Self::Cron { expr, .. } => tag("cron", Some(expr.encode())),
+            Self::Cron(cron) => tag("cron", Some(String::from(cron).encode())),
             Self::After(delay) => tag("after", Some(fmt_duration(delay).encode())),
         }
     }
@@ -373,11 +373,10 @@ impl Datum for RequestedTrigger {
         match label {
             "cron" => {
                 let expr: String = datum::payload(label, payload)?;
-                let schedule = CronSchedule::parse(&expr).map_err(|cause| {
+                Cron::parse(&expr).map(Self::Cron).map_err(|cause| {
                     DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Cron(cause)))
                         .payload(label)
-                })?;
-                Ok(Self::Cron { schedule, expr })
+                })
             }
             "after" => {
                 let delay: String = datum::payload(label, payload)?;
@@ -703,10 +702,7 @@ mod tests {
             }))
         };
         let expr = "0 9 * * 1-5";
-        let cron = RequestedTrigger::Cron {
-            schedule: CronSchedule::parse(expr).unwrap(),
-            expr: expr.into(),
-        };
+        let cron = Trigger::Cron(Cron::parse(expr).unwrap());
         let body = Card(vec![crate::card::Mark::Text {
             spans: vec![crate::card::Span::plain("hi")],
         }]);
@@ -749,7 +745,7 @@ mod tests {
             Request::Agents(AgentsRequest::Reply(restriction())),
             Request::Agents(AgentsRequest::Await("scout".into())),
             Request::Schedules(SchedulesRequest::List),
-            add(RequestedTrigger::After(parse_duration("2h").unwrap())),
+            add(Trigger::After(parse_duration("2h").unwrap())),
             add(cron),
             Request::Schedules(SchedulesRequest::Remove("nightly".into())),
             Request::Pins(PinsRequest::Set(Pin { key: key(), body })),
@@ -772,7 +768,7 @@ mod tests {
         }
         // Only the harness arms toward an instant.
         let at = tag("at", Some(text(&jiff::Timestamp::now().to_string())));
-        assert!(RequestedTrigger::decode(&at).is_err());
+        assert!(Trigger::decode(&at).is_err());
     }
 
     /// A reply may be the unit value, so its payload alone may be left out; a
@@ -966,7 +962,7 @@ mod tests {
             ]);
             cause(SchedulesRequest::decode(&tag("add", Some(add))))
         };
-        let cron = CronSchedule::parse("* * * *").unwrap_err();
+        let cron = Cron::parse("* * * *").unwrap_err();
         let duration = parse_duration("0m").unwrap_err();
         for (label, given, refusal) in [
             ("cron", "* * * *", DecodeRefusal::Cron(cron)),

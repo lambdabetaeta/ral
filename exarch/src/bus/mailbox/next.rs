@@ -10,8 +10,10 @@ use crate::crash::Point;
 use crate::record::context::Context;
 use crate::record::{
     AgentCommand, AgentId, Authored, Cause, JobId, Life, LocalControl, LocalRow, LocalTranscript,
-    Mail, NonEmpty, Post, Sender, Status, Unavailable, grouped,
+    Mail, NonEmpty, Post, Schedule, Sender, Status, Unavailable, grouped,
 };
+use crate::schedule::{WALL_CHECK, unix_ms};
+use jiff::Timestamp;
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -28,8 +30,6 @@ pub(crate) enum Next<'a> {
         offered: OfferedItems<'a>,
         within: Lease,
     },
-    /// A timer rang.
-    Fired,
     /// The agent's wake deadline passed without new work.
     Rested,
     /// The exarchate asks what its shell still runs.
@@ -41,7 +41,8 @@ pub(crate) enum Next<'a> {
 enum Step {
     Ended,
     Offer(Box<OfferedItem>),
-    Fired,
+    /// A booking is due.
+    Fire,
     Settle {
         job: JobId,
         stopped: bool,
@@ -90,7 +91,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         !waits || working && matches!(post.sender, Sender::Report { .. })
     }))
     .next();
-    // A seed precedes a ring, and so does a join served ahead of it.
+    // A seed precedes a due booking, and so does a join served ahead of it.
     let seed = run
         .as_ref()
         .is_some_and(|run| matches!(run.first.1.sender, Sender::Seed(_)));
@@ -101,10 +102,14 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         .map(OfferedItem::Join)
         .or_else(|| run.map(|run| live.unit(run)));
     let queued = front.is_some();
-    // Held rings stay unrecorded, so the log stands still.
-    let fired = !live.held && !live.fired.is_empty();
+    let due = (state.first_booked(live)).map(|(_, booked)| {
+        booked
+            .next_unix_ms
+            .saturating_sub(unix_ms(Timestamp::now()))
+    });
+    let fire = due == Some(0);
     if let Some(front) = front
-        && (seed || !fired)
+        && (seed || !fire)
         && !state.barred()
     {
         return if live.attached {
@@ -113,8 +118,8 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
             Step::Ended
         };
     }
-    if fired {
-        return Step::Fired;
+    if fire {
+        return Step::Fire;
     }
     // Nothing is queued behind a bar, and no helper is owed.
     let idle = !queued && !state.log.waits(me.id);
@@ -161,11 +166,20 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     } else if rested {
         Step::Rested
     } else {
-        Step::Park(timeout)
+        let booked = due.map(|ms| Duration::from_millis(ms).min(WALL_CHECK));
+        Step::Park([timeout, booked].into_iter().flatten().min())
     }
 }
 
 impl State {
+    /// The booking of `live` that comes first; a blown fuse holds them back.
+    pub(super) fn first_booked(&self, live: &LiveAgent) -> Option<(&str, &Schedule)> {
+        let bookings = self.log.control(live.who.id)?.schedules().iter();
+        bookings
+            .filter(|_| !live.held)
+            .min_by_key(|(_, booked)| booked.next_unix_ms)
+    }
+
     /// Check for current work, a next step, or a booked wakeup.
     pub(in crate::bus) fn is_busy(&self, live: &LiveAgent) -> bool {
         let booked = (self.log.control(live.who.id)).is_some_and(|control| {
@@ -212,6 +226,24 @@ impl Guard<'_> {
     }
 }
 
+#[cfg(test)]
+impl super::AgentAddress {
+    /// How long the owner would park now, `MAX` if without limit; `None` where it has something
+    /// to do.
+    pub(super) fn park_for(&self) -> Option<Duration> {
+        let guard = self.run().lock().ok()?;
+        match poll(&guard, self.who(), guard.live_agent(self.id()).ok()) {
+            Step::Park(timeout) => Some(timeout.unwrap_or(Duration::MAX)),
+            Step::Certify(line) => {
+                drop(guard);
+                self.run().certify(line).ok()?;
+                self.park_for()
+            }
+            _ => None,
+        }
+    }
+}
+
 impl AgentMailbox {
     /// Wait for what the owner does next; `last` is what a job pays after its last exchange.
     pub(crate) fn wait(&mut self, last: &Status<FOValue>) -> Next<'_> {
@@ -245,7 +277,11 @@ impl AgentMailbox {
                         }
                     };
                 }
-                Step::Fired => return Next::Fired,
+                Step::Fire => {
+                    if guard.fire_due(me.id, Timestamp::now()).is_err() {
+                        return Next::Ended;
+                    }
+                }
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
@@ -333,20 +369,22 @@ impl AgentMailbox {
         Ok(Some(exchange))
     }
 
-    /// Offer every waiting item that does not rewrite the context.
-    pub(crate) fn drain(&mut self) -> OfferedItems<'_> {
+    /// Fire what is due, then offer every waiting item that does not rewrite the context.
+    pub(crate) fn drain(&mut self) -> Result<OfferedItems<'_>, Unavailable> {
         let address = self.address();
         let id = address.id();
-        let units = address.run().lock().ok().and_then(|mut guard| {
-            guard
-                .live_agent(id)
-                .ok()?
-                .attached
-                .then(|| guard.offer_prefix(id))
-        });
-        OfferedItems {
+        let mut guard = address.run().lock()?;
+        guard.fire_due(id, Timestamp::now())?;
+        let attached = guard.live_agent(id).is_ok_and(|live| live.attached);
+        let units = if attached {
+            guard.offer_prefix(id)
+        } else {
+            VecDeque::new()
+        };
+        drop(guard);
+        Ok(OfferedItems {
             mailbox: self,
-            units: units.unwrap_or_default(),
-        }
+            units,
+        })
     }
 }

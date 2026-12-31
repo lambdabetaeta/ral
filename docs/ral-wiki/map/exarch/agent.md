@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 58f68d0da
+generated_at_commit: e2342bcc9
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/living_grant.rs, exarch/src/agent/living_grant/, exarch/src/agent/listen.rs, exarch/src/agent/listen/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/live_agent.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -21,7 +21,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{wait, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
-- `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`, `hear`; on `Actor`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
+- `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`, `hear`; on `Actor`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the run's guard, `fire_due`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`. `bus/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
 - `bus/name.rs`: `NameReservation`, an agent's hold on its name and `Run::{reserve, hold_name}`.
 - `bus/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
@@ -43,7 +43,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/build.rs`: `LaunchConfig`, `LaunchEngine::{home, remote}` (a factory, and the session each engine begins with), `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
 - `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
 - `agent/listen.rs`: `listen`, the thread that brings a listener what its MCP server says, as mail ([[design/mcp|mcp]]).
-- `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{restore_timers, activate, abort}` ([[internals/resume|resume]]).
+- `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].
 
 ## Engines, fleet, host
@@ -56,7 +56,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 ## Schedules
 
-- `schedule.rs`: `CronSchedule`, `Trigger`, `RequestedTrigger`, `parse_duration`, `ScheduleRegistry::{fire, restore}`, `ScheduleInfo`, `RESUME_LABEL`, `WALL_CHECK` (one minute).
+- `schedule.rs`: `Cron` (written as its text), `Trigger`, `parse_duration`, `IdleLimit`, `ScheduleInfo`, `RESUME_LABEL`, `WALL_CHECK` (one minute). Bookings are `record/schedules.rs`; `State::first_booked` (`bus/mailbox/next.rs`) finds the one that falls due first.
 
 ## See also
 

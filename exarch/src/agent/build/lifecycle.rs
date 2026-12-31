@@ -30,7 +30,6 @@ impl Agent {
         }
         self.mailbox.retire();
         let released = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.body.schedules.clear();
             self.join_helpers();
             let displaced = mem::replace(&mut self.state, EngineState::Absent);
             self.retire(displaced);
@@ -324,7 +323,6 @@ impl Agent {
         within: &Scope,
     ) -> Result<(), String> {
         self.join_helpers();
-        self.body.schedules.clear();
         self.body.gauges = gauge::Gauges::default();
         self.body.nudges = self.body.nudges.reborn();
         self.losses = 0;

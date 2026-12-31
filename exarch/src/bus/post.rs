@@ -2,25 +2,8 @@
 
 use crate::record::{AgentCommand, Sender};
 use ral_core::shell::runtime::DoneEvent;
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
-/// Monotonic and never reused, including across `/clear`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct ScheduleId(u64);
-impl ScheduleId {
-    pub(crate) const fn new(id: u64) -> Self {
-        Self(id)
-    }
-    #[must_use]
-    pub fn get(self) -> u64 {
-        self.0
-    }
-}
-impl fmt::Display for ScheduleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq, Debug, strum::Display, strum::VariantArray)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum Source {

@@ -16,7 +16,6 @@ use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, Forensic, Record, Sender, Survivors,
     Transcript, ViewEvent, Voice,
 };
-use ral_core::process::SessionScope;
 use ral_core::test_helper::eventually;
 use std::sync::{Barrier, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -328,17 +327,8 @@ fn a_due_wakeup_opens_a_job_at_rest() {
         scripted("test-model", Script::new().then(Reply::text("awake"))),
     );
     let soon = crate::schedule::Trigger::After(Duration::from_millis(10));
-    root.body
-        .schedules
-        .schedule(
-            (&root.mailbox, &SessionScope::default()),
-            soon,
-            "stir".into(),
-            "soon".into(),
-            crate::record::ScheduleOrigin::Agent,
-            Vec::new(),
-        )
-        .unwrap();
+    let origin = crate::record::ScheduleOrigin::Agent;
+    testkit::book(&root.mailbox, &soon, "stir".into(), "soon", origin).unwrap();
     let host = testkit::host(root);
     let records = until_settled(&host, begun(&host));
     let opened = |r: &&Record| matches!(r, Record::Control(Control::JobOpened));

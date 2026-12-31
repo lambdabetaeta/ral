@@ -50,7 +50,6 @@ use crate::agent::fleet::Fleet;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
 use crate::provider::Provider;
 use crate::record::AgentId;
-use crate::schedule::ScheduleRegistry;
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 use std::sync::Arc;
@@ -116,7 +115,6 @@ pub(crate) struct Body {
     pub(crate) log: AgentLog,
     pub(crate) client: Arc<Provider>,
     pub(crate) failures: Vec<String>,
-    pub(crate) schedules: ScheduleRegistry,
     pub(crate) gauges: gauge::Gauges,
     pub(crate) nudges: nudge::Nudges,
 }

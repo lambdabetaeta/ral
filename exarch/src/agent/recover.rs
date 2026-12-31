@@ -9,11 +9,8 @@ use crate::bus::{AgentLog, AgentMailbox, Run};
 use crate::failure::{check_name, describe_invalid_agent_name};
 use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
-use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
-use crate::record::{
-    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, ShellLocation, Unavailable,
-};
-use crate::schedule::{CronSchedule, Trigger};
+use crate::record::recover::{Outcome, ValidatedTree};
+use crate::record::{AgentId, Cause, Decision, Replay, Resumed, ShellLocation, Unavailable};
 use ral_core::process::{RootCause, SessionScope};
 use std::collections::BTreeMap;
 use std::io;
@@ -36,8 +33,8 @@ impl PreparedRun {
     }
 }
 
-/// Whether `agent` can be reopened, and which of its bookings are due.
-pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) -> io::Result<Due> {
+/// Whether `agent` can be reopened.
+pub(crate) fn reopenable(id: AgentId, replay: &Replay) -> io::Result<()> {
     let started = &replay.head(id).started;
     let control = replay.control(id);
     let unusable = |what: String| {
@@ -64,59 +61,13 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
             "has a recorded selection without an account, service or model".into(),
         ));
     }
-    let now =
-        instant(options.now).ok_or_else(|| io::Error::other("resume time is out of range"))?;
-    let mut due = Due::new();
-    for (label, schedule) in control.schedules().iter() {
-        if instant(schedule.next_unix_ms).is_none() {
-            return Err(unusable(format!(
-                "has booking {label:?} with an out-of-range due time"
-            )));
-        }
-        let trigger = schedule
-            .cron
-            .as_ref()
-            .map(|expr| {
-                CronSchedule::parse(expr)
-                    .map(|schedule| Trigger::Cron {
-                        schedule,
-                        expr: expr.clone(),
-                    })
-                    .map_err(|why| {
-                        unusable(format!(
-                            "has booking {label:?} with invalid cron {expr:?}: {:?}",
-                            why.cause
-                        ))
-                    })
-            })
-            .transpose()?;
-        if schedule.next_unix_ms > options.now
-            || (schedule.origin == ScheduleOrigin::ProviderReset && !options.resume_on_reset)
-        {
-            continue;
-        }
-        let next = trigger
-            .map(|trigger| {
-                trigger
-                    .next_after(now)
-                    .and_then(|at| u64::try_from(at.as_millisecond()).ok())
-                    .filter(|&next| next > options.now)
-                    .ok_or_else(|| {
-                        unusable(format!(
-                            "has booking {label:?} with no successor after the resume time"
-                        ))
-                    })
-            })
-            .transpose()?;
-        due.push((label.into(), next));
-    }
     check_name(&started.name).map_err(|name| {
         unusable(format!(
             "cannot be reopened: {}",
             describe_invalid_agent_name(&name)
         ))
     })?;
-    Ok(due)
+    Ok(())
 }
 
 /// Acquire what every open agent needs, writing nothing. A root takes `provider`
@@ -129,7 +80,6 @@ pub(crate) fn preflight(
     engine: LaunchEngine,
     provider: Option<&Arc<Provider>>,
     tree: &ValidatedTree,
-    options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
     let replay = &tree.replay;
     if location(&*engine.factory, &cfg.tools) != *replay.location() {
@@ -159,9 +109,9 @@ pub(crate) fn preflight(
             },
         };
         let started = &replay.head(id).started;
-        let opened = reopenable(id, replay, options)
+        let opened = reopenable(id, replay)
             .map_err(|why| why.to_string())
-            .and_then(|due| {
+            .and_then(|()| {
                 let saved = replay.control(id).model().selected();
                 let chosen = match provider {
                     Some(named) if above.is_none() || saved == named.selected() => named.clone(),
@@ -189,16 +139,15 @@ pub(crate) fn preflight(
                 };
                 let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants)
                     .map_err(|why| why.plain())?;
-                Ok((owner, due))
+                Ok(owner)
             });
         match opened {
-            Ok((mut owner, due)) => {
+            Ok(mut owner) => {
                 outcomes.insert(
                     id,
                     Outcome::Ready {
                         selected: Box::new(owner.started.selected.clone()),
                         system: owner.system.clone(),
-                        due,
                     },
                 );
                 let turn = replay.context(id).and_then(Context::current_turn);
@@ -330,12 +279,6 @@ impl Assembled {
     #[cfg(test)]
     pub(super) fn agent(&self, id: AgentId) -> &super::Agent {
         self.owners[&id].agent()
-    }
-
-    pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
-        self.owners
-            .values_mut()
-            .try_for_each(PendingAgent::restore_timers)
     }
 
     /// Attach parents first, then start children first.

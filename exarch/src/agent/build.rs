@@ -300,7 +300,6 @@ impl PreparedAgent {
                 log,
                 client: self.provider,
                 failures: Vec::new(),
-                schedules: crate::schedule::ScheduleRegistry::new(),
                 gauges: gauge::Gauges::after(self.before),
                 nudges: nudge::Nudges::new(!fleet.launch.policy.tools.is_empty()),
             },

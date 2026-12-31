@@ -13,6 +13,7 @@ use crate::record::{
     LocalTranscript, ModelSelection, PostingId, RecordedFolder, Schedule, ScheduleOrigin, SeedKind,
     Sender, SideRow, Started, Status, Survivors,
 };
+use crate::schedule::Cron;
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::deep::deep_list;
@@ -320,7 +321,6 @@ fn planned(dir: &OwnDir) -> Recovery {
     let ready = Outcome::Ready {
         selected: Box::new(ModelSelection::for_test("model")),
         system: String::new(),
-        due: Vec::new(),
     };
     plan(
         tree,
@@ -422,7 +422,7 @@ fn booking(agent: AgentId, label: &str, cron: Option<&str>, origin: ScheduleOrig
     let schedule = Schedule {
         prompt: "check".into(),
         trigger: "often".into(),
-        cron: cron.map(Into::into),
+        cron: cron.map(|expr| Cron::parse(expr).unwrap()),
         next_unix_ms: 1,
         fires: 0,
         origin,
@@ -572,7 +572,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
     let clear = pre.clear(ROOT, run.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
-    let fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
+    let fire = pre.fire(ROOT, "cron", false).unwrap();
     let open = pre
         .open(
             &run.context,
@@ -840,7 +840,7 @@ fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
 /// The root's cron fire as built today, its wakeup then changed by `edit`.
 fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)) -> Decision {
     let pre = run.log.pre(AT);
-    let mut fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
+    let mut fire = pre.fire(ROOT, "cron", false).unwrap();
     let Decision::Fire { wakeup, .. } = &mut fire else {
         unreachable!("a fire was built")
     };
@@ -1099,7 +1099,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     let from_child = append(Line::Decision(post_line(CHILD, vec![ROOT], Vec::new())));
     let mut fire = |agent| {
         let pre = run.log.pre(AT);
-        let fire = pre.fire(agent, "cron", Some(AT + 1), "wake".into());
+        let fire = pre.fire(agent, "cron", false);
         let line = Line::Decision(fire.unwrap());
         PostId::of(&run.log.append(line, None, AT).unwrap().commits[0])
     };

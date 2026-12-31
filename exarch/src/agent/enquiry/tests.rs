@@ -16,7 +16,7 @@ use crate::record::{Audience, Status};
 use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Line, Record, ViewEvent};
 use crate::record::{Post, Sender};
-use crate::schedule::{RequestedTrigger, parse_duration};
+use crate::schedule::{Trigger, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
@@ -336,7 +336,7 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
 
 fn add_req(after: &str, label: &str, prompt: &str) -> Request {
     Request::Schedules(SchedulesRequest::Add(Add {
-        trigger: RequestedTrigger::After(parse_duration(after).expect("a test duration parses")),
+        trigger: Trigger::After(parse_duration(after).expect("a test duration parses")),
         label: label.to_string(),
         prompt: prompt.to_string(),
     }))

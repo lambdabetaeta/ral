@@ -13,13 +13,12 @@ use crate::bus::{
     FollowUp, Lease, Next, OfferedItem, OfferedItems, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
-use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError};
 use crate::record::{
-    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
-    Transient, Unavailable,
+    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, Schedule, ScheduleOrigin,
+    Status, Transient, Unavailable,
 };
-use crate::schedule::{RESUME_LABEL, Trigger};
+use crate::schedule::{RESUME_LABEL, unix_ms};
 use ral_core::carrier::WaitError;
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
@@ -27,7 +26,6 @@ use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
 enum Work {
-    Fire,
     /// Ask an agent at rest for gists.
     Ask,
     Exchange(Lease),
@@ -115,7 +113,6 @@ impl Agent {
                         Err(Unavailable::Failed(_)) => break,
                     }
                 }
-                Next::Fired => Work::Fire,
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
                 Next::Look | Next::Settled => continue,
@@ -133,11 +130,6 @@ impl Agent {
                 Work::Command(Decision::Folder(post, change), within) => {
                     let goes_on = (self.change_folders(post, &change, &within)).unwrap_or(false);
                     if !goes_on && !matches!(self.state, EngineState::Lost(_)) {
-                        break;
-                    }
-                }
-                Work::Fire => {
-                    if self.fire_schedules().is_err() {
                         break;
                     }
                 }
@@ -235,7 +227,7 @@ impl Agent {
                         left, say so";
             let note = vec![Forensic::SystemNote { text: text.into() }.into()];
             // The emitter's fault tells of a failure.
-            let _ = (self.body.schedules).unschedule(&self.mailbox, RESUME_LABEL, note);
+            let _ = self.mailbox.unschedule(RESUME_LABEL, note);
         }
         self.body.nudges.rest = match ended {
             Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),
@@ -342,11 +334,7 @@ impl Agent {
             })
     }
 
-    fn record_failure(
-        &mut self,
-        error: &ProviderError,
-        exchange: &Scope,
-    ) -> Result<(), Unavailable> {
+    fn record_failure(&self, error: &ProviderError, exchange: &Scope) -> Result<(), Unavailable> {
         self.emitter().emit_or_end(Forensic::ProviderError {
             error: error.clone(),
         });
@@ -361,7 +349,7 @@ impl Agent {
     }
 
     fn resume_at(
-        &mut self,
+        &self,
         resets_at: jiff::Timestamp,
         limit: Limit,
         exchange: &Scope,
@@ -380,20 +368,16 @@ impl Agent {
                 clock::hms(clock::until(resets_at, now).as_secs())
             ),
         };
-        let scheduled = self.body.schedules.schedule(
-            (&self.mailbox, exchange),
-            Trigger::At(resets_at),
+        let schedule = Schedule {
             prompt,
-            RESUME_LABEL.into(),
-            ScheduleOrigin::ProviderReset,
-            vec![note.into()],
-        );
-        match scheduled {
-            Ok(_) => self.emitter().certify(),
-            Err(ScheduleFailure::Recording { .. }) => Err(self
-                .emitter()
-                .fault()
-                .map_or(Unavailable::Ended, Unavailable::Failed)),
+            trigger: format!("at {}", clock::local(resets_at)),
+            cron: None,
+            next_unix_ms: unix_ms(resets_at),
+            fires: 0,
+            origin: ScheduleOrigin::ProviderReset,
+        };
+        match (self.mailbox).schedule(RESUME_LABEL, schedule, vec![note.into()], exchange)? {
+            Ok(()) => self.emitter().certify(),
             Err(refusal) => {
                 self.note_error(&format!(
                     "{}: the resume could not be scheduled: {refusal}",
@@ -402,11 +386,6 @@ impl Agent {
                 Ok(())
             }
         }
-    }
-
-    /// Fire what is due.
-    pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
-        (self.body.schedules).fire(&self.mailbox, jiff::Timestamp::now())
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {

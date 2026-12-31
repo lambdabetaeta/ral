@@ -1,4 +1,4 @@
-//! Booked wakeups, independent of the timers made from them.
+//! Booked wakeups, which live in the log alone.
 
 use super::{LocalControl, Schedule};
 use std::collections::BTreeMap;
@@ -12,11 +12,6 @@ impl Schedules {
     }
     pub fn get(&self, label: &str) -> Option<&Schedule> {
         self.0.get(label).map(|(_, schedule)| schedule)
-    }
-    /// What `booking` of `label` stands at, while it is the current one.
-    pub fn booking(&self, label: &str, booking: u64) -> Option<&Schedule> {
-        let current = self.0.get(label).filter(|(booked, _)| *booked == booking);
-        current.map(|(_, schedule)| schedule)
     }
     /// The commit that opened the current booking under `label`.
     pub fn booked(&self, label: &str) -> Option<u64> {

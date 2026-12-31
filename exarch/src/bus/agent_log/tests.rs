@@ -8,9 +8,8 @@ use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     AgentCommand, Birth, BirthKind, BlockId, Cause, Control, Decision, Forensic, Hit, Life,
     Lineage, LocalControl, LocalPost, LocalSender, Memory, ModelSelection, NodeKind, Post, PostId,
-    QuiesceReason, Record, Recorded, RepairBudget, ScheduleOrigin, SeedKind, Sender, Span, Speaker,
-    Status, ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verdict, ViewEvent, Voice,
-    commit_line,
+    QuiesceReason, Record, Recorded, RepairBudget, SeedKind, Sender, Span, Speaker, Status,
+    ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verdict, ViewEvent, Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -82,32 +81,16 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
     }
 }
 
-/// Preflight's answer when every open agent reopens as recorded, a recurring
-/// booking moving one past the resume time.
-fn ready(tree: &ValidatedTree, options: &ResumeOptions) -> BTreeMap<AgentId, Outcome> {
+/// Preflight's answer when every open agent reopens as recorded.
+fn ready(tree: &ValidatedTree) -> BTreeMap<AgentId, Outcome> {
     tree.replay
         .forest()
         .iter()
         .filter(|(_, node)| node.is_open())
         .map(|(id, _)| {
-            let control = tree.replay.control(id);
-            let due = control
-                .schedules()
-                .iter()
-                .filter(|(_, schedule)| {
-                    schedule.next_unix_ms <= options.now
-                        && (schedule.origin != ScheduleOrigin::ProviderReset
-                            || options.resume_on_reset)
-                })
-                .map(|(label, schedule)| {
-                    let next = schedule.cron.as_ref().map(|_| options.now + 1);
-                    (label.to_owned(), next)
-                })
-                .collect();
             let outcome = Outcome::Ready {
-                selected: Box::new(control.model().selected().clone()),
+                selected: Box::new(tree.replay.control(id).model().selected().clone()),
                 system: tree.replay.context(id).unwrap().system().to_string(),
-                due,
             };
             (id, outcome)
         })
@@ -125,7 +108,7 @@ fn recover_with(
 ) -> Recovery {
     let mut tree = scanned(dir);
     let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
-    let mut outcomes = ready(&tree, options);
+    let mut outcomes = ready(&tree);
     adjust(&mut outcomes);
     let recovery = plan(tree, admitted, options, &outcomes, None, None).unwrap();
     let seeds = recovery.seeds().to_vec();

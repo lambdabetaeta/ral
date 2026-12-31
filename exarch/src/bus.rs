@@ -22,7 +22,6 @@ pub use agent_log::{AgentLog, Uncommitted};
 pub use emitter::Emitter;
 pub use live::{LogCursors, Vitals};
 pub use mailbox::{AgentAddress, IdleLimit};
-pub use post::ScheduleId;
 
 pub(crate) use action::{ActionId, Declined, UserAction};
 #[cfg(test)]
@@ -34,7 +33,7 @@ pub(crate) use live::{Live, LiveUpdate, SentStates, TextUpdate};
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
     Actor, AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,
-    PostDetail, ReportsTo, ScheduleBookError, StopAttempt,
+    PostDetail, ReportsTo, StopAttempt,
 };
 pub(crate) use name::NameReservation;
 pub(crate) use post::surface_notice;

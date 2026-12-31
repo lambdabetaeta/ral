@@ -33,15 +33,16 @@ fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
 #[test]
 fn pending_immediate_work_does_not_pay_a_park_boundary() {
     let (_dir, journal, mut root) = journaled("dirty-immediate");
-    let address = root.address().clone();
     let _ = journal
         .emit(Forensic::SystemNote {
             text: "dirty".into(),
         })
         .unwrap();
+    let now = crate::schedule::Trigger::After(Duration::ZERO);
+    let origin = crate::record::ScheduleOrigin::Agent;
+    crate::agent::testkit::book(&root, &now, "wake".into(), "ready", origin).unwrap();
     let before = journal.sync_count();
-    address.ring("ready".into(), ScheduleId::new(0));
-    assert!(matches!(root.next(), Next::Fired));
+    assert!(matches!(root.next(), Next::Take { .. }));
     assert_eq!(journal.sync_count(), before);
 }
 

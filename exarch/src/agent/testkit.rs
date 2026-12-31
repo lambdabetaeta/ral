@@ -211,7 +211,7 @@ pub(crate) fn test_agent(
                 name: Some(name.into()),
             }))
             .expect("fixture hatch posts");
-        let mut offered = fixture.drain();
+        let mut offered = fixture.drain().unwrap();
         assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == command));
         let born = offered.take_by(|actor, command| birth(actor, BirthKind::New { command }));
         drop(offered);
@@ -455,35 +455,44 @@ pub(crate) fn set_provider(session: &mut Agent, provider: Arc<Provider>) {
 }
 
 pub(crate) fn schedule(
-    session: &mut Agent,
-    trigger: crate::schedule::Trigger,
+    session: &Agent,
+    trigger: &crate::schedule::Trigger,
     prompt: String,
-    label: String,
+    label: &str,
 ) {
-    session
-        .body
-        .schedules
-        .schedule(
-            (&session.mailbox, &SessionScope::default()),
-            trigger,
-            prompt,
-            label,
-            crate::record::ScheduleOrigin::Agent,
-            Vec::new(),
-        )
-        .expect("a fixture's schedule records");
+    let origin = crate::record::ScheduleOrigin::Agent;
+    book(&session.mailbox, trigger, prompt, label, origin).expect("a fixture's schedule");
 }
 
-pub(crate) fn schedules(session: &Agent) -> Vec<crate::schedule::ScheduleInfo> {
+/// Book `trigger` from now, as an enquiry would.
+pub(crate) fn book(
+    mailbox: &AgentMailbox,
+    trigger: &crate::schedule::Trigger,
+    prompt: String,
+    label: &str,
+    origin: crate::record::ScheduleOrigin,
+) -> Result<(), crate::failure::ScheduleFailure> {
+    let next = trigger.next_after(jiff::Timestamp::now());
+    let schedule = crate::record::Schedule {
+        prompt,
+        trigger: trigger.describe(),
+        cron: trigger.cron().cloned(),
+        next_unix_ms: crate::schedule::unix_ms(next.expect("a fixture's next occurrence")),
+        fires: 0,
+        origin,
+    };
+    mailbox
+        .schedule(label, schedule, Vec::new(), &SessionScope::default())
+        .expect("a fixture's schedule records")
+}
+
+/// The labels booked.
+pub(crate) fn schedules(session: &Agent) -> Vec<String> {
     session
         .address()
         .inspect(|view| {
-            view.schedules()
-                .iter()
-                .map(|(label, schedule)| {
-                    crate::schedule::ScheduleInfo::of(label, schedule, jiff::Timestamp::now())
-                })
-                .collect()
+            let bookings = view.schedules().iter();
+            bookings.map(|(label, _)| label.to_owned()).collect()
         })
         .expect("a fixture's available run")
 }
@@ -752,7 +761,7 @@ pub(crate) fn human_child(
     let post = actor
         .act(UserAction::Command(open))
         .map_err(|why| why.to_string())?;
-    let mut offered = session.mailbox.drain();
+    let mut offered = session.mailbox.drain().unwrap();
     assert!(matches!(offered.front(), Some(OfferedItem::Command(id, _)) if *id == post));
     let provider = session.body.client.clone();
     let owner = prepare_fixture(&fleet, name, engine, None, provider, false)?;
@@ -1069,7 +1078,7 @@ pub(crate) fn single_input(unit: OfferedItem) -> (Post, Option<PostDetail>) {
 /// Take the one queued input of `mailbox` without opening a job, and assert
 /// nothing else is queued.
 pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<PostDetail>) {
-    let mut offered = mailbox.drain();
+    let mut offered = mailbox.drain().unwrap();
     let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)
         .expect("fixture take-up records")
@@ -1080,7 +1089,7 @@ pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<PostDetail>
 
 /// Take up the parent's opening task without opening a job.
 pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
-    let mut offered = mailbox.drain();
+    let mut offered = mailbox.drain().unwrap();
     let (_, unit) = offered
         .take(FollowUp::Nothing, vec![], None)
         .expect("fixture task records")
