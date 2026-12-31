@@ -11,7 +11,7 @@
 ## Where
 
 - `recover::{admit, plan}` and `Recovery::commit` (`exarch/src/record/recover.rs`); `Draft::push` (`exarch/src/record/log.rs`), which accepts each planned line as the live append would.
-- Witnesses: `every_prefix_of_the_recovery_batch_converges` (`exarch/src/bus/agent_log/tests/repeat.rs`), `retries_at_truncation_and_after_the_sync_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`).
+- Witnesses: `every_prefix_of_the_recovery_batch_converges` (`exarch/src/exarchate/agent_log/tests/repeat.rs`), `retries_at_truncation_and_after_the_sync_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`).
 
 ## See also
 

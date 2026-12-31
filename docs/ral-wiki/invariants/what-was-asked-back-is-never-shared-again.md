@@ -4,7 +4,7 @@
 
 ## Why
 
-The user has said to stop sharing. A run can be cut between the asking and its answer, when nothing yet says what became of the folder, so whoever shares folders anew must read the asking and not only the last list.
+The user has said to stop sharing. An exarchate can be cut between the asking and its answer, when nothing yet says what became of the folder, so whoever shares folders anew must read the asking and not only the last list.
 
 ## Where
 

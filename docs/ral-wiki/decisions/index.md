@@ -52,4 +52,4 @@ Chronological within a topic.
 - [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]] — In the guest `apt install NAME…` is the engine's: root in the jail, by package name alone, writing only where packages do; the office machine keeps no list of programs.
 - [[decisions/261225_a-bare-word-is-text|a-bare-word-is-text]] — A plain word is its own text, and a number is written in `$[…]`.
 - [[decisions/261230_a-board-for-what-agents-say|a-board-for-what-agents-say]] — An exarchate has one message board, a SQLite file beside its log: the board holds what was said, the log who was told and what was paid.
-- [[decisions/261221_one-log-per-run|one-log-per-run]] — One log and judge preserve cross-agent decisions at every surviving prefix and permit recovery without replaying work.
+- [[decisions/261221_one-log-per-exarchate|one-log-per-exarchate]] — One log and judge preserve cross-agent decisions at every surviving prefix and permit recovery without replaying work.

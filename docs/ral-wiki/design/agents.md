@@ -1,17 +1,17 @@
 # Agents
 
-**An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.** The mechanism is [[internals/agent-lifecycle|agent lifecycle]].
+**An agent owns a conversation and a shell on one joined thread; agents in an exarchate share a record, not an execution.** The mechanism is [[internals/agent-lifecycle|agent lifecycle]].
 
 ## What an agent is
 
-- A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
+- A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of an exarchate live at one location; at a [[design/places|place]] a helper is born beside its parent.
 - An address admits posts and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
 - A human root answers to the human, not to another agent; a helper answers to the agent that launched it; a listener has a parent too, but returns nothing and rests without limit, its events being its own mail ([[design/mcp|mcp]]). Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
 ## Enduring facts
 
-- Each agent's durable state is a projection of the run record. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
+- Each agent's durable state is a projection of the log. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
 - A fresh engine takes the ceiling that the exarchate now has, and on it the narrowings recorded at the agent's birth. Replacement preserves the conversation; an epoch discards the old helpers, and `/clear` also withdraws the old context. `/new` and `/branch` start independent human roots under the launch ceiling; only `/branch` inherits conversation, not shell state ([[invariants/a-grant-is-decoded-where-it-lands|grants are decoded where they land]]).
 - Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Mail, schedules, pins and the model are restored; bindings and workers are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
 

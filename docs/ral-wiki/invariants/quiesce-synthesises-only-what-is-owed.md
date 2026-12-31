@@ -11,7 +11,7 @@
 ## Where
 
 - `quiesce_rows` (`exarch/src/record/context/fold.rs`) builds the owed answers for live quiescence and recovery. `inflight::evidence` (`exarch/src/record/inflight.rs`) supplies the bounded, actor-specific evidence for a dispatched call. `QuiesceReason::Cancelled` carries the prose said, and writes the message, the notice and the marker on one line, or the marker alone if the prose is blank. The empty message is only for `QuiesceReason::Replied` when not `ReadyForUser`.
-- Tests: `batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record` and `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/bus/agent_log/tests/dispatch.rs`); `a_reply_closes_its_turn_with_an_answer_that_says_nothing` (`exarch/src/bus/agent_log/tests.rs`).
+- Tests: `batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record` and `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/exarchate/agent_log/tests/dispatch.rs`); `a_reply_closes_its_turn_with_an_answer_that_says_nothing` (`exarch/src/exarchate/agent_log/tests.rs`).
 
 ## See also
 

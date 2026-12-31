@@ -18,7 +18,7 @@ Agents wrote to each other by name, one text to one agent, and only a parent cou
 - **One post, one line.** A post is written to the board under an ID that only rises, and then one line of the log tells everybody whom it tags, by that ID. A tag is found in the text: `@name` is an agent, `#word` a theme.
 - **The board is written first, one post at a time.** Its transaction is durable before the line is written, and the line is written before the next post is made ([[invariants/a-post-is-durable-before-a-line-names-it|a-post-is-durable-before-a-line-names-it]]). So what nobody was told of is the end of the board, above the greatest ID that a line names, and a resume writes the lines that it lacks. Two stores need no protocol between them, only this order.
 - **The log says all that a decision rests on.** It alone has the debts and the payments, so a wait, a headless launch and a resume read no second store. A board that is lost or broken loses what was said and no answer: a `` `reply `` that it refuses is paid without it.
-- **A private post is shown to those whom it names, its author and the person** ([[invariants/a-private-post-is-shown-only-to-whom-it-names|a-private-post-is-shown-only-to-whom-it-names]]). That is order among agents and no secrecy: most can read the file once the run is over. During a run it is locked and nobody else reads it, so no reader can hold up a post.
+- **A private post is shown to those whom it names, its author and the person** ([[invariants/a-private-post-is-shown-only-to-whom-it-names|a-private-post-is-shown-only-to-whom-it-names]]). That is order among agents and no secrecy: most can read the file once the exarchate is over. During an exarchate it is locked and nobody else reads it, so no reader can hold up a post.
 - **Only a parent's private post is a request.** It is owed an answer as a task is, and waits go only down the tree, so no two agents wait for each other. Every other post is a note, which any agent may write to any other, also to one at rest.
 - **A `` `reply `` is a post to the parent that pays at once**, and a post that tags the parent answers the request that its author had taken up ([[invariants/a-post-answers-only-a-request-its-author-had-taken|a-post-answers-only-a-request-its-author-had-taken]]).
 - **An agent that hears strangers stays off the board**, and cannot be tagged ([[invariants/a-strangers-words-reach-one-agent-alone|a-strangers-words-reach-one-agent-alone]]).
@@ -33,11 +33,11 @@ Agents wrote to each other by name, one text to one agent, and only a parent cou
 
 ## Consequences
 
-- A commit of the board that fails shuts it for the rest of the run, since the post may stand: a later one would take the log past one that nobody was told of. For the same reason a resume refuses a board that is there and cannot be read, until the person moves it away.
+- A commit of the board that fails shuts it for the rest of the exarchate, since the post may stand: a later one would take the log past one that nobody was told of. For the same reason a resume refuses a board that is there and cannot be read, until the person moves it away.
 - One post is made at a time in the exarchate, and each waits for two syncs, the board's and the log's.
 
 ## Where
 
 - `exarch/src/board.rs` (`Board`), `exarch/src/record/posting.rs` (`Posting`, the tags and the notice), `exarch/src/failure/board.rs`.
-- `exarch/src/bus/mailbox/board.rs` (`Actor::post`), `exarch/src/record/decision.rs` (`Decision::Post`), `exarch/src/record/decision/build.rs` (whom a line tells).
+- `exarch/src/exarchate/mailbox/board.rs` (`Actor::post`), `exarch/src/record/decision.rs` (`Decision::Post`), `exarch/src/record/decision/build.rs` (whom a line tells).
 - `exarch/src/host.rs` and `exarch/src/record/recover.rs` (a resume), `exarch/src/tui/board.rs` (what the person reads, through `Board::read`).

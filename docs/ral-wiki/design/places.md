@@ -1,6 +1,6 @@
 # A place: an agent here, its engine elsewhere
 
-**A place is an argv that runs exarch on another machine or in a container; the agent keeps the record and the keys, the place keeps the shell and the files, and only first-order values and source text cross between them.** `exarch --at NAME` launches every engine of a run at one place.
+**A place is an argv that runs exarch on another machine or in a container; the agent keeps the record and the keys, the place keeps the shell and the files, and only first-order values and source text cross between them.** `exarch --at NAME` launches every engine of an exarchate at one place.
 
 ## What crosses
 
@@ -15,10 +15,10 @@ exarch sends no variable of its environment but the scratch directory's, and tho
 
 ## The link and the keeper
 
-- **The agent dials.** A config file declares a place: `run`, its argv, since it names a program to run; `cwd`, where the agent starts there; and optionally `replica: true`, by which a window on an exarchate there keeps a file of its log on this disk, all that its agents read, which goes into backups ([[design/window|window]]). exarch adds `place`, a verb and ids of hexadecimal digits, that of the run and up to 256 of engines, which no shell on the way need quote. The link's process leads a session without a terminal, so that ssh cannot ask a question over the window.
+- **The agent dials.** A config file declares a place: `run`, its argv, since it names a program to run; `cwd`, where the agent starts there; and optionally `replica: true`, by which a window on an exarchate there keeps a file of its log on this disk, all that its agents read, which goes into backups ([[design/window|window]]). exarch adds `place`, a verb and ids of hexadecimal digits, that of the exarchate and up to 256 of engines, which no shell on the way need quote. The link's process leads a session without a terminal, so that ssh cannot ask a question over the window.
 - **The keeper** is `exarch place run`, one process beside each engine. It starts the engine, carries the link's bytes without reading a frame, and sweeps when the link, the engine or a signal ends it, or when no byte of the agent's follows the greeting within ten seconds. An engine is asked for once: one that fails is given up with its id. Its first line carries the protocol version ahead of everything else, so two exarchs of different versions refuse each other by both numbers.
 - **It is a child subreaper**, so an orphan under the engine becomes its child, whatever session or group it moved to. It reaps them as they end, and at the sweep it kills children until `waitpid` knows of none ([[related/process-lifetime-domains|process-lifetime-domains]]). What another service started on request is not covered. `detach` is not offered at a place, since the sweep would end its process too.
-- **The run's engines share a machine and a scratch**, which lies in the place's cache home beside a mark for each engine. A name that leads to another machine or home for a later engine is refused, since a helper is born from its parent's image. The scratch outlives each engine. When the run ends the agent asks for `place clear`, and waits at most five seconds for the answer; the place then clears the scratch once no keeper of the run is left. What a killed agent leaves, or one whose place could not be reached, goes after thirty days, at another run's visit.
+- **The exarchate's engines share a machine and a scratch**, which lies in the place's cache home beside a mark for each engine. A name that leads to another machine or home for a later engine is refused, since a helper is born from its parent's image. The scratch outlives each engine. When the exarchate ends the agent asks for `place clear`, and waits at most five seconds for the answer; the place then clears the scratch once no keeper of the exarchate is left. What a killed agent leaves, or one whose place could not be reached, goes after thirty days, at another exarchate's visit.
 
 ## A silent link
 
@@ -32,9 +32,9 @@ exarch sends no variable of its environment but the scratch directory's, and tho
 
 ## Resume
 
-A run at a place is resumed there, by the same `--at NAME`; its first log line has the name. The agent certifies a line for each engine before the engine is sent a command of its own: its run and id there, the digest of its secret, its machine and life. So the log, cut anywhere, names every engine that was sent one. (Only exarch's reading of the place for the prompt goes ahead of the line.)
+An exarchate at a place is resumed there, by the same `--at NAME`; its first log line has the name. The agent certifies a line for each engine before the engine is sent a command of its own: its exarchate and id there, the digest of its secret, its machine and life. So the log, cut anywhere, names every engine that was sent one. (Only exarch's reading of the place for the prompt goes ahead of the line.)
 
-- `--resume` first has the engines of the run's last life ended, up to 256 in one dial, and judges each as below. If all are gone, or if the place *cannot say*, it goes on in a fresh shell with a fresh scratch; an interrupted agent reads which it was, and the user is told if the place could not say. If the place is not reached, or an engine lives, it refuses and writes nothing. Resuming is the user's own act, so it needs no certificate; within a run a successor does.
+- `--resume` first has the engines of the exarchate's last life ended, up to 256 in one dial, and judges each as below. If all are gone, or if the place *cannot say*, it goes on in a fresh shell with a fresh scratch; an interrupted agent reads which it was, and the user is told if the place could not say. If the place is not reached, or an engine lives, it refuses and writes nothing. Resuming is the user's own act, so it needs no certificate; within an exarchate a successor does.
 - The recorded grants are judged by the place's engine, since home cannot open them.
 
 ## Is it gone?

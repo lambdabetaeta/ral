@@ -11,8 +11,8 @@
 
 ## Where
 
-- `Mail::answering` (`exarch/src/record/mail.rs`), `Posting::answers` (`exarch/src/record/posting.rs`), `Agent::answered` and `carry` (`exarch/src/agent/main_loop.rs`), `Outcome::Answered` (`exarch/src/agent/outcome.rs`), `AgentMailbox::reply` (`exarch/src/bus/mailbox/decision.rs`).
-- Tests: `a_post_answers_the_request_that_its_authors_own_turn_had_taken` (`exarch/src/bus/mailbox/tests/posts.rs`), `what_comes_between_a_replys_post_and_its_line_may_leave_a_mere_post` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_post_to_the_parent_quiets_the_nudge_and_pays_unless_the_job_failed` (`exarch/src/agent/main_loop/tests.rs`).
+- `Mail::answering` (`exarch/src/record/mail.rs`), `Posting::answers` (`exarch/src/record/posting.rs`), `Agent::answered` and `carry` (`exarch/src/agent/main_loop.rs`), `Outcome::Answered` (`exarch/src/agent/outcome.rs`), `AgentMailbox::reply` (`exarch/src/exarchate/mailbox/decision.rs`).
+- Tests: `a_post_answers_the_request_that_its_authors_own_turn_had_taken` (`exarch/src/exarchate/mailbox/tests/posts.rs`), `what_comes_between_a_replys_post_and_its_line_may_leave_a_mere_post` (`exarch/src/exarchate/mailbox/tests/reports.rs`), `a_post_to_the_parent_quiets_the_nudge_and_pays_unless_the_job_failed` (`exarch/src/agent/main_loop/tests.rs`).
 
 ## See also
 

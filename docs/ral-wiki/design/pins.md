@@ -34,7 +34,7 @@
 
 ## Lifetime and placement
 
-- **The register is a fold of the run's log**, as mail and schedules are ([[internals/session-record|session-record]]). A pin's line carries its whole card, or none to empty the slot; the agent, the nudge and the TUI read the one register, and nobody keeps a second.
+- **The register is a fold of the exarchate's log**, as mail and schedules are ([[internals/session-record|session-record]]). A pin's line carries its whole card, or none to empty the slot; the agent, the nudge and the TUI read the one register, and nobody keeps a second.
 - So a pin outlives exchanges, an engine and a restart: a resumed agent has the list it was working from, and its opening note names the keys. `/clear` and the agent's end empty the register. An agent starts with none, a `/branch` too, since a pin says what its own agent is doing.
 - The TUI draws the register as a flat column on the right edge of the focused agent's tab, in that agent's hue and in the order of the keys, never as an overlay over scrollback. It takes only the margin the reading cap leaves free, so the transcript never narrows. Below a minimum margin the register is omitted; no reduced form replaces it.
 - Headless draws nothing for a pin; `` `read `` and `` `list `` answer the same.

@@ -8,7 +8,7 @@
 - One clause (`VISIBLE`) stands in every question of `find`, so no view can forget it. An ID that is hidden, unknown or lost has one refusal.
 - A name is resolved to an `AgentId` as the post is made, and the board keeps that. A later agent of the same name reads nothing that was private to the first.
 - A helper that a `/clear` of its parent has ended can say nothing into the new conversation: a line does not tell an ancestor whose epoch began after the author's birth, live or at a resume.
-- It is order and no secrecy: the file lies in the run's folder, which most grants let an agent read once the run has let go of its lock, and the agents are told to post no secrets.
+- It is order and no secrecy: the file lies in the exarchate's folder, which most grants let an agent read once the exarchate has let go of its lock, and the agents are told to post no secrets.
 
 ## Where
 

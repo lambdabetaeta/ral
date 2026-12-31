@@ -9,8 +9,8 @@
 
 ## Where
 
-- `State::first_booked` and `poll` (`exarch/src/bus/mailbox/next.rs`), `Guard::fire_due` (`exarch/src/bus/mailbox/ops.rs`), `PreState::fire` (`exarch/src/record/decision/build.rs`), and `fire_due` for a resume (`exarch/src/record/recover.rs`).
-- Witnesses: `a_booking_long_past_fires_once_and_a_clock_set_back_fires_nothing` and `a_booking_bounds_the_park_and_a_held_one_does_not` (`exarch/src/bus/mailbox/tests/wakeups.rs`).
+- `State::first_booked` and `poll` (`exarch/src/exarchate/mailbox/next.rs`), `Guard::fire_due` (`exarch/src/exarchate/mailbox/ops.rs`), `PreState::fire` (`exarch/src/record/decision/build.rs`), and `fire_due` for a resume (`exarch/src/record/recover.rs`).
+- Witnesses: `a_booking_long_past_fires_once_and_a_clock_set_back_fires_nothing` and `a_booking_bounds_the_park_and_a_held_one_does_not` (`exarch/src/exarchate/mailbox/tests/wakeups.rs`).
 
 ## See also
 

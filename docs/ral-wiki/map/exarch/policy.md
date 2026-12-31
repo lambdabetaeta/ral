@@ -1,5 +1,5 @@
 ---
-generated_at_commit: aa65c3b6c
+generated_at_commit: 15bf21b56
 generated_at_date: 2026-12-30
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
@@ -16,7 +16,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Composition: `policy.rs`
 
-- `Sandbox { cwd, base, extend, restrict }` is what was typed of an exarchate's sandbox, each file by value (`CapabilityFile`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). What the config files grant is kept in `AccountStore::stated` alone. `for_invocation(scratch, sandbox, config, own)` resolves the grants of both, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_places()` and returns the stack. `launch.rs` passes `sandbox::pinned_arg0()` as `own`.
+- `Sandbox { cwd, base, extend, restrict }` is what was typed of an exarchate's sandbox, each file by value (`CapabilityFile`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). What the config files grant is kept in `AccountStore::stated` alone. `for_invocation(scratch, sandbox, config, own)` resolves the grants of both, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier exarchates ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_places()` and returns the stack. `launch.rs` passes `sandbox::pinned_arg0()` as `own`.
 - `for_workspace(profile, folders, scratch, config)` is exarch-gui's host stack and cwd. Below `dangerous` it extends each peer of the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each resolved from typed `Grant`; `config` is the global file and what was approved of each folder (`folders::config_over`, `SharedFolder::approved`), which `CapabilityFile::moored` holds to that folder. `policy/machine.rs`: `machine_ceiling` takes over the denials that a machine can hold, and `folders::holds_in_a_machine` refuses the others. So no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
 - **Ceiling.** `ceiling` gives a `Ceiling`, one or two bases each with what extends it, and `peers` resolves each through `Grant::resolve_extended` ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]); it crosses to a place in `FreshSession.host_config`. `offline` asks the network's fate without resolving paths, and `machine_ceiling` is a machine's: the base, and the files' denials but those of files.
 - **Restricts.** The `--restrict` files are pushed as peers (`GrantStack::push_peers`), so their order says nothing ([[design/authority-tables|authority-tables]]).
@@ -25,7 +25,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 - Without a restrict or extension, `dangerous` pushes a neutral ceiling and imposes no confinement.
 - `deny_layer` and `self_layer` build a typed `Grant` that only denies, and resolve it ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
 - What these layers guarantee is [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]].
-- **One maker of a resolver**, `without_session(folder)`: what a config file's words mean outside a session, its `scratch` a folder beside those of all runs. `resolver` lays the session's scratch and the folders that an agent may have written over it.
+- **One maker of a resolver**, `without_session(folder)`: what a config file's words mean outside a session, its `scratch` a folder beside those of all exarchates. `resolver` lays the session's scratch and the folders that an agent may have written over it.
 
 ## Loading and profiles: `policy/`
 

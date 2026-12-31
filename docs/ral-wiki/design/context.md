@@ -6,7 +6,7 @@
 
 - The *record* is everything the lineage recorded; it is never rewritten. The *context* is what the next request carries; `exarch-context` shortens it and looks under it.
 - Nothing stores the context. Replaying the record yields the context the live session had.
-- **The system prompt holds what is true of the run, a message what was true at a moment.** The time an agent began is said once, in a message ahead of every turn, and the time of a resume in its note. So a resume finds the prompt it recorded, unless the build, the instructions or the grant have changed, and the provider's cache and the model's thoughts survive it.
+- **The system prompt holds what is true of the exarchate, a message what was true at a moment.** The time an agent began is said once, in a message ahead of every turn, and the time of a resume in its note. So a resume finds the prompt it recorded, unless the build, the instructions or the grant have changed, and the provider's cache and the model's thoughts survive it.
 - A turn under a gist is not deleted. Its records stay where they were written, and the context keeps their address.
 
 ## The turn is the atom

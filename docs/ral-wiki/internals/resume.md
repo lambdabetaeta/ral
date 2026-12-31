@@ -1,23 +1,23 @@
 ---
 verified_at_commit: 58f68d0da
 verified_at_date: 2026-12-30
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
+anchors: [ExarchateLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, exarchates::list, exarchates::claim, exarchates::select, exarchates::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
 
 # Resume
 
-**Resume validates a run without changing it, reopens or closes each open helper, plans what the file is owed as one batch, and restores open lives without replaying work.** Storage and certification are in [[internals/session-record|session record]]; threads and engines are in [[internals/agent-lifecycle|agent lifecycle]].
+**Resume validates an exarchate without changing it, reopens or closes each open helper, plans what the file is owed as one batch, and restores open lives without replaying work.** Storage and certification are in [[internals/session-record|session record]]; threads and engines are in [[internals/agent-lifecycle|agent lifecycle]].
 
 The order is scan, admit, preflight, plan, stop check, commit, assemble, activate. Nothing is written to the record before commit.
 
 ## List and claim
 
 - The list is every one of the project's that has a record, the last written first. It takes no lock and writes nothing, but makes the folder of the sockets where there is none. Each is read to the first words said to it, and no further. One lives if somebody answers at its socket.
-- An app lists those of all its projects (`runs::of_app`), since the row says whether to reopen it in a machine; only Synod, which works in its machine alone, finds unfit one that worked on this computer. In exarch's state it lists only those that an app began. It reopens one that lives over its socket and restores any other.
-- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `ShellLocation` than the launch.
+- An app lists those of all its projects (`exarchates::of_app`), since the row says whether to reopen it in a machine; only Synod, which works in its machine alone, finds unfit one that worked on this computer. In exarch's state it lists only those that an app began. It reopens one that lives over its socket and restores any other.
+- Left out: headless runs, and exarchates without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `ShellLocation` than the launch.
 - **The `ShellLocation` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's shell location, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
-- **A launch chooses its run once**, since without a target that scans whole logs. A window or `--detach` chooses, reads the folder of that run, waits for its lock, and hands the served process its path.
+- **A launch chooses its exarchate once**, since without a target that scans whole logs. A window or `--detach` chooses, reads the folder of that exarchate, waits for its lock, and hands the served process its path.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not start, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.
 
@@ -39,22 +39,22 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - Each is admitted anew under the product's sharing policy (`folders::share_again`). **One that is gone, that a link has replaced or that is no longer admitted is left out, and the person is told which and why;** the agent reads the list.
 - The line that begins the new life says the folders again, since a place in the list before may be another's now.
 - Agent and person are told that what was installed or saved outside the shared folders is gone (`OldShellStatus::NewMachine`).
-- **The run's lock is held until its machine has stopped** (`Guest::end`). Where that is not certain, the lock is held for as long as the process lives, so that no second machine has the folders meanwhile.
+- **The exarchate's lock is held until its machine has stopped** (`Guest::end`). Where that is not certain, the lock is held for as long as the process lives, so that no second machine has the folders meanwhile.
 - A log may have no such line. Then no folder is shared but those of `--folder`.
 
 ## Select and admit
 
-- A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, all-closed and wordless runs and those of another setting; an interactive launch also skips headless runs and apps', which have a brief and no recorded sandbox. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older run.
-- **One resume waits for locks one moment in all** (5 s), however many it asks for: the command takes one deadline (`RunLock::deadline`) and passes it on, and the lock alone says whether a run is held (`RunLock::by`). A process that starts another to take the run waits for it itself (`runs::released`) and refuses then, so that the other does not wait anew. A run that lives and lets a window in is attached to without a wait.
-- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the start line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
-- An admissible run is of the launch's setting, has an open human root and was said something. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
+- A target names a managed exarchate or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, all-closed and wordless exarchates and those of another setting; an interactive launch also skips headless runs and apps', which have a brief and no recorded sandbox. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older exarchate.
+- **One resume waits for locks one moment in all** (5 s), however many it asks for: the command takes one deadline (`ExarchateLock::deadline`) and passes it on, and the lock alone says whether an exarchate is held (`ExarchateLock::by`). A process that starts another to take the exarchate waits for it itself (`exarchates::released`) and refuses then, so that the other does not wait anew. An exarchate that lives and lets a window in is attached to without a wait.
+- With the existing exarchate's lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the start line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
+- An admissible exarchate is of the launch's setting, has an open human root and was said something. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
 ## Reopen or close
 
 **On resume each open helper is reopened if it can be, and otherwise closed with its descendants.**
 
-- At a place the engines of the run's last life are ended first, and the resume refuses if the place is not reached or one of them lives ([[design/places|places]]). Its scratch is a new one at another path.
-- Local scratch is first replaced at the same path by renaming the old directory away, not by emptying it. The run lock is held through scratch retirement. A lock is not evidence that prior host processes died: a surviving descriptor still reaches the retired object, while reopening the path reaches the new directory. A later start removes what was renamed away, opening each folder that keeps its owner out, as every one of Go's module cache does, while it empties it, and entering nothing that is mounted there; what it cannot remove, it names in the first window or on a headless launch's stderr, and tries again the next time.
+- At a place the engines of the exarchate's last life are ended first, and the resume refuses if the place is not reached or one of them lives ([[design/places|places]]). Its scratch is a new one at another path.
+- Local scratch is first replaced at the same path by renaming the old directory away, not by emptying it. The exarchate's lock is held through scratch retirement. A lock is not evidence that prior host processes died: a surviving descriptor still reaches the retired object, while reopening the path reaches the new directory. A later start removes what was renamed away, opening each folder that keeps its owner out, as every one of Go's module cache does, while it empties it, and entering nothing that is mounted there; what it cannot remove, it names in the first window or on a headless launch's stderr, and tries again the next time.
 - *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, takes its name, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
 - **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
 - **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
@@ -76,7 +76,7 @@ The planner does no I/O. Before any shell is booted the host asks the board for 
 - A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report, answer or abandoned prompt input suffices. A stopping job does not: the person ended it. Wakeups, commands and surfaces alone do not.
 - The pictures of the messages that an opening imports follow its note's row, in the order of the messages. In the note, a message's words end in their count, as `[2 pictures]`, so that the agent can tell whose they are.
 - An opening settles the open job, fails an owed request and posts that report to the parent on the same line. A listener's unread server post is reserved, so it is still to be read. The opening imports pending user, agent, report, answer and wakeup text in post order into one transcript turn, behind exarch's note of what was restored, and withdraws stale commands, surfaces and continuations. An import opens no job and takes no request to answer. The resulting life is idle or interrupted.
-- A supplied prompt is staged for the first open root, `--continue` for interrupted roots only. A headless continuation of a run that is not interrupted is refused here, since only the fold knows.
+- A supplied prompt is staged for the first open root, `--continue` for interrupted roots only. A headless continuation of an exarchate that is not interrupted is refused here, since only the fold knows.
 - **Every prefix of the batch is a valid log**, from which a later resume with the same outcomes converges on the same facts: each line consumes what caused it ([[invariants/retrying-recovery-preserves-its-decisions|retrying recovery]]). The resume notice distinguishes recovered facts (helpers, wakeups, pins) from lost shell bindings, working directory and workers.
 
 What a cut at each point leaves:
@@ -97,16 +97,16 @@ What a cut at each point leaves:
 
 ## Commit
 
-Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the run directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
+Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the exarchate directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
 
-Starting a run uses the same draft: the start line, any folders, the sandbox and any opening prompt are published as one file, whole or not at all.
+Starting an exarchate uses the same draft: the start line, any folders, the sandbox and any opening prompt are published as one file, whole or not at all.
 
 A launch that fails says what became of its submission:
 
 | Failure | Fate | Told to the submitter |
 |---|---|---|
 | before commit, or in commit before the batch write (the length check, a tear's truncation or its sync, the directory sync) | not staged | `submission not staged: send it again once the failure is fixed` |
-| the same, with a matching seed already in the file; or a failed write or sync of the batch | uncertain | `submission may already be in the run's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
+| the same, with a matching seed already in the file; or a failed write or sync of the batch | uncertain | `submission may already be in the exarchate's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
 | after commit | recorded, not run | `submission recorded but not run: do not send it as new (a resume with the same text runs it)` |
 
 A startup write is uncertain exactly when `record.jsonl` exists afterwards.

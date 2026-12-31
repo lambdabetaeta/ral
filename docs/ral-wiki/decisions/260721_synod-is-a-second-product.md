@@ -27,7 +27,7 @@ Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reu
 
 Synod owns its grant (a fixed ceiling over the guest's `/work` and scratch, each shared folder admitted on the host), its persona and toolbox, and its prompt assembly. It owns no turn loop, no provider code and no renderer.
 
-The window is the `desktop` crate, which synod shares with `exarch-gui`: a `DesktopApp` configures that shell ([[map/desktop|desktop]]) and carries the `Product` that exarch uses to start its runs ([[map/exarch|exarch]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy.
+The window is the `desktop` crate, which synod shares with `exarch-gui`: a `DesktopApp` configures that shell ([[map/desktop|desktop]]) and carries the `Product` that exarch uses to start its exarchates ([[map/exarch|exarch]]). The two products stay distinct thin crates with their own persona, editing scheme, profiles and policy.
 
 ## Rejected
 

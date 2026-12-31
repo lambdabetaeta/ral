@@ -1,24 +1,23 @@
 ---
-generated_at_commit: e2342bcc9
+generated_at_commit: 15bf21b56
 generated_at_date: 2026-12-30
-covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/action/, exarch/src/bus/emitter.rs, exarch/src/bus/emitter/, exarch/src/bus/live.rs, exarch/src/bus/live/, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/agent_log.rs, exarch/src/bus/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+covers_paths: [exarch/src/exarchate.rs, exarch/src/exarchate/action.rs, exarch/src/exarchate/action/, exarch/src/exarchate/emitter.rs, exarch/src/exarchate/emitter/, exarch/src/exarchate/live.rs, exarch/src/exarchate/live/, exarch/src/exarchate/post.rs, exarch/src/exarchate/agent_log.rs, exarch/src/exarchate/agent_log/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the exarchate and never holds one; these files are the exarchate, the record and the headless frontend.** Headless holds an `AgentDirectory`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
 
-## Bus
+## Exarchate
 
 The flow is [[internals/session-record|session-record]].
 
-- `bus.rs`: the agent/frontend boundary, inbound posts, and outbound the log and `Live`; `WORKER_PANIC_PREFIX` and `panic_msg`.
-- `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope, `Live` and the `Board` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, exit_run}`.
-- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Run::admits` makes void what a window had sent before it came back; `Run::answered` says what came of a yes.
-- `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
-- `bus/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
-- `bus/live.rs`: `Live`, how far the run is and what its agents do that no line says: where the log stood when the run began, its cursors (`LogCursors`), `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.
-- `bus/post.rs`: inbound vocabulary: `Source` and `Heard`.
+- `exarchate.rs`: `Exarchate`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope, `Live` and the `Board` beside it; `Guard::{append, decide, local, live_agent, cut}` and `Exarchate::{certify, attach, record, usage, with_admission, address, named, survey, cut_open, end}`. It is the agent/frontend boundary: posts in, the log and `Live` out.
+- `exarchate/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`, among them pictures for a model that cannot see and more than four waiting. `Exarchate::admits` makes void what a window had sent before it came back; `Exarchate::answered` says what came of a yes.
+- `exarchate/emitter.rs`: `Emitter`, the handle on the `Exarchate` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
+- `exarchate/agent_log.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
+- `exarchate/live.rs`: `Live`, how far the exarchate is and what its agents do that no line says: where the log stood when the exarchate began, its cursors (`LogCursors`), `LiveStates` and the troubles, under one lock and one condvar (`wait`, `look`, `wake`). `LiveStates` keeps each agent's unfinished text, vitals and the cause of its death; `SentStates` is how far one reader has been told, and `LiveUpdate`, `TextUpdate` and `Vitals` are what it is told.
+- `exarchate/post.rs`: inbound vocabulary: `Source` and `Heard`.
 
 ## Record
 
@@ -27,7 +26,7 @@ The flow is [[internals/session-record|session-record]].
 - `record/decision/build.rs`: the builders on `PreState` and the opening policy, `opening_mail` and `opens`.
 - `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/remote.rs`: `RemoteEngine`, `MachineBoot` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
-- `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
+- `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the exarchate's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also has `UserMessage`, and groups pending posts into items, a run of human posts without pictures being one), and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and the `/context` card (`Context::card`); `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
@@ -38,7 +37,7 @@ The flow is [[internals/session-record|session-record]].
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker and `OutputFormat` for ral text or JSON; a reply goes to stdout whole, a string or bytes as they are. It waits on `Live` and reads from the log the root's lines since the run began (`Live::begun`). Each look takes the lines first and then the states, so an answer committed before its last words were seen is completed from its line. The seed's fate ends the wait, and nothing that the root does after it is shown or is part of the verdict. What came and went between two looks, a silence of the shell or the last words of an attempt that broke, is not told. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
+- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker and `OutputFormat` for ral text or JSON; a reply goes to stdout whole, a string or bytes as they are. It waits on `Live` and reads from the log the root's lines since the exarchate began (`Live::begun`). Each look takes the lines first and then the states, so an answer committed before its last words were seen is completed from its line. The seed's fate ends the wait, and nothing that the root does after it is shown or is part of the verdict. What came and went between two looks, a silence of the shell or the last words of an attempt that broke, is not told. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
 
 ## See also
 

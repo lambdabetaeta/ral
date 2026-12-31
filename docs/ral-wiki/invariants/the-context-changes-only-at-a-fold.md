@@ -12,7 +12,7 @@
 
 - `Transcript::Folded`, `Transcript::System` and a birth call `Tree::fold` (`exarch/src/record/context/fold.rs`, `exarch/src/record/context/tree.rs`); nothing else changes what is shown but a withdrawal.
 - `Context::rendered_for` (`exarch/src/record/context/render.rs`) reads only what folds have shown. A gist's message says nothing of the gists under it, which a later fold may show.
-- Tests: `a_request_only_grows_between_folds_and_the_file_folds_to_the_same` (`exarch/src/bus/agent_log/tests/laws.rs`), `random_runs_keep_the_laws` (`exarch/src/record/context/tree/tests.rs`).
+- Tests: `a_request_only_grows_between_folds_and_the_file_folds_to_the_same` (`exarch/src/exarchate/agent_log/tests/laws.rs`), `random_runs_keep_the_laws` (`exarch/src/record/context/tree/tests.rs`).
 
 ## See also
 

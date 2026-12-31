@@ -3,7 +3,7 @@
 **Two config files, the global one and a project's `.exarch/config.ral`, are written in the same words, and both hold: the global one because no restrictive profile lets an agent write it, a project's only as far as the user approved its value.**
 
 - **What makes a file trusted is the user's yes to its value, not the folder it lies in.** So there is nothing that a project's file may not say. `$XDG_CONFIG_HOME/exarch/` holds only what the user writes: `config.ral`, the global `AGENTS.md` and a skills root, so a config folder kept in a dotfiles repository collects no key, token or history.
-- **State and cache are exarch's.** The state home keeps per-project provider selection and run records, the credentials exarch holds (`credentials/`), the sockets of the runs that live ([[design/window|window]]), the disks and sockets of machines that run ([[design/guest-machine|guest-machine]]), the network audit ledger, the model listings and the price catalog (no confined agent may write state). The cache home keeps the per-session scratch directory.
+- **State and cache are exarch's.** The state home keeps per-project provider selection and exarchate records, the credentials exarch holds (`credentials/`), the sockets of the exarchates that live ([[design/window|window]]), the disks and sockets of machines that run ([[design/guest-machine|guest-machine]]), the network audit ledger, the model listings and the price catalog (no confined agent may write state). The cache home keeps the per-session scratch directory.
 - **Resolution is shared.** Every XDG directory resolves through one function ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]), and exarch writes only through held own-directories. The code is on [[map/exarch|exarch]]. Only `ral_core::own` mints ungoverned write authority, so a program's own files are written one way, and no temp directory stands in for a missing home, being a name anyone can squat.
 
 ## The words and their join
@@ -54,7 +54,7 @@
 ## What exarch keeps
 
 - What is typed into `/providers`, the apps' idle setting and the MCP servers that have a token lie in the state, and join the files as a third set of statements. So exarch writes no config file, and computed values and comments stay as written.
-- What an agent gives the user lies in the folder of its run, whole or not at all, and goes with it.
+- What an agent gives the user lies in the folder of its exarchate, whole or not at all, and goes with it.
 - **In a folder of the user's, an app writes only at Save**: into Downloads, whose place the system tells, under a name that nothing has. On macOS and Windows it is marked as come from elsewhere, where the disk holds such marks. There is no dialog: the place chosen could lie in a folder that an agent may change, and a dialog has to replace files.
 - The files are read when a process begins; an edit counts from the next start. A window alone reads them again, whenever it opens `/login` or `/providers`, so that a provider that a yes has added can be given its key there. An exarchate that lives, or a window, reads a file or a proposed text for five seconds at most; at a start nothing but the person's own interrupt stops one that has no end, since a timer is a thread, and there may be none before the keys are out of the environment. Its memory has no bound.
 

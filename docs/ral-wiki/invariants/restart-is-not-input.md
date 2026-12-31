@@ -5,7 +5,7 @@
 ## Why
 
 - Imported mail, the answer to a question included, becomes transcript evidence, not a new prompt or job. An explicitly submitted seed, including `--continue`, or later live input can open work; restarting alone cannot.
-- Dispatch does not establish completion, and neither the record nor the run lock proves that old host processes have stopped.
+- Dispatch does not establish completion, and neither the record nor the exarchate's lock proves that old host processes have stopped.
 
 ## Where
 
