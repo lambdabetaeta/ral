@@ -9,6 +9,7 @@ use crate::agent::testkit::{
 use crate::failure::AgentFailure;
 use crate::record::Control;
 use ral_core::data::datum::UnsignedInt;
+use ral_core::fact::ProtocolFailure;
 use ral_core::process::{CancelCause, SessionScope};
 use std::collections::BTreeMap;
 

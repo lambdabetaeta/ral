@@ -17,7 +17,7 @@ use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Line, Record, ViewEvent};
 use crate::record::{Post, Sender};
 use crate::schedule::{Trigger, parse_duration};
-use ral_core::data::datum::tag;
+use ral_core::data::datum::{Datum, tag};
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
 use ral_core::shell::runtime::SurfaceSink;

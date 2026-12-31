@@ -2,8 +2,8 @@
 
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
-use crate::bus::{Actor, AgentIdentity, AgentLog, AgentMailbox};
-use crate::enquiry::{AgentsRequest, Ask, ContextRequest, PinsRequest, Request, SchedulesRequest};
+use crate::bus::{Actor, AgentLog, AgentMailbox};
+use crate::enquiry::{AgentsRequest, ContextRequest, PinsRequest, Request, SchedulesRequest};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     AgentId, Authored, EnquiryAction, NonEmpty, SideRow, Unavailable, ViewEvent, act_line,
@@ -11,9 +11,8 @@ use crate::record::{
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
+use ral_core::fact::Reason;
 use ral_core::process::Scope;
 use ral_core::shell::runtime::{SurfaceSink, no_enquiry_handler};
 use std::{collections::HashSet, sync::Arc};
@@ -126,7 +125,7 @@ impl Host for Dispatch<'_> {
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         // What a `guard`'s release asks is over with the call.
         let scope = &scope.unshielded();
-        let Allowed(request) = decode(&req, self.owner.who())?;
+        let request = decode(&req, self.owner.who())?.into_request();
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
         }
@@ -139,7 +138,7 @@ impl Host for Dispatch<'_> {
                     turn: Some(self.body),
                     within: scope,
                 };
-                let (answer, act) = answer(by, Allowed(request));
+                let (answer, act) = answer_either(by, request);
                 self.acts.extend(act);
                 answer
             }
@@ -165,6 +164,7 @@ impl Host for Dispatch<'_> {
 }
 
 pub(crate) mod agents;
+mod allowed;
 mod board;
 mod config;
 mod context;
@@ -174,43 +174,18 @@ mod mcp;
 mod pins;
 mod schedules;
 
-/// Why `who` is refused `asked`, if it is; its prompt then does not name it.
-pub(super) fn refusal(who: &AgentIdentity, asked: Ask) -> Option<AgentFailure> {
-    match asked {
-        Ask::Give | Ask::Config if !who.listens() => {
-            who.parent().map(|_| AgentFailure::PersonsAgent)
-        }
-        // What strangers wrote reaches no other agent; a wakeup reaches only whoever booked it.
-        Ask::Agents | Ask::Board | Ask::Pins | Ask::Give | Ask::Config => {
-            who.listens().then_some(AgentFailure::Listener)
-        }
-        Ask::Schedules | Ask::Context | Ask::Look | Ask::McpList | Ask::McpCall => None,
-    }
-}
-
-/// A request that [`refusal`] let pass: outside this module, only [`decode`] makes one.
-pub(crate) struct Allowed(Request);
-
-/// What the shell of `who` asks, if such an agent may.
-pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Allowed, Error> {
-    let request = Request::decode(req).map_err(|cause| {
-        Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
-            kind: ProtocolData::Request,
-            operation: "exarch enquiry".into(),
-            cause,
-        })))
-    })?;
-    match refusal(who, Ask::from(&request)) {
-        Some(why) => Err(failure(&ExarchFailure::Agent(why))),
-        None => Ok(Allowed(request)),
-    }
-}
+pub(super) use allowed::refusal;
+pub(crate) use allowed::{Allowed, decode};
 
 /// Answer what a worker may ask too; the act is what stands, though the answer be an error.
 pub(crate) fn answer(
     by: Asker<'_>,
-    Allowed(asked): Allowed,
+    asked: Allowed,
 ) -> (Result<FOValue, Error>, Option<agents::Act>) {
+    answer_either(by, asked.into_request())
+}
+
+fn answer_either(by: Asker<'_>, asked: Request) -> (Result<FOValue, Error>, Option<agents::Act>) {
     match asked {
         Request::Agents(asked) => agents::answer(by, asked),
         Request::Board(asked) => board::answer(by, asked),
