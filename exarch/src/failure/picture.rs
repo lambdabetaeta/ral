@@ -17,7 +17,9 @@ pub(crate) enum PictureFailure {
     Heavy(Count),
     #[error("the picture has a side of more than {0} pixels")]
     Wide(Count),
-    #[error("the picture has a side of fewer than {side} pixels, or fewer than {pixels} in all")]
+    #[error(
+        "as sent, the picture has a side of fewer than {side} pixels, or fewer than {pixels} in all"
+    )]
     Small { side: Count, pixels: Count },
     #[error("this turn has looked at {0} pictures already")]
     Many(Count),

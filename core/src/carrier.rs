@@ -172,7 +172,7 @@ pub trait Transport: Send + Sync {
     /// This carrier's front-end state.
     fn endpoint(&self) -> &ClientEndpoint;
 
-    /// Run a dispatch to its report, telling `host` every surface value ahead of it and asking
+    /// Run a dispatch to its report, telling the listener of `host` every surface value ahead of it and asking
     /// it every enquiry. Call it through [`dispatch_to_report`]. `within` stops the run, and
     /// the wait for it: at once before it is sent, and then if the engine is silent, or takes too
     /// long to stop. The report is still due, and the next dispatch or probe waits for it.

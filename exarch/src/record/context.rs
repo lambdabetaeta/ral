@@ -13,7 +13,7 @@
 //!
 //! A gist replaces covered turns in requests; the original turns can still be read.
 //! Rewound turns leave the tree; only the run log keeps them, for people.
-//! Ids stay monotone down the lineage.
+//! A `mnemon` helper's ids go on from its actor's.
 
 mod copied;
 mod fold;
@@ -68,7 +68,7 @@ pub struct Row {
 pub struct Context {
     agent: AgentId,
     /// Reading a range of the `record.jsonl` still being appended to is safe: a
-    /// [`Locus`] exists only once its whole record is written.
+    /// reader gets a [`Locus`] only once its whole record is written.
     run_dir: OwnDir,
     tree: Tree,
     /// The highest turn id given out, one left behind at a birth included.

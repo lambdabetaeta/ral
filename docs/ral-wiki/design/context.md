@@ -15,7 +15,7 @@
 - Every tool call is answered at a turn boundary. A cut inside a turn would strand a call or its result, so no gist ends inside one.
 - The context is weighed at every turn boundary, not once per prompt. An agentic run is one prompt followed by hundreds of turns; weighed per prompt, the work in hand could be neither shortened nor afforded.
 - The turn being written is refused to every gist and read ([[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]]).
-- Turns take ids from one sequence minted by the log, monotone down the lineage: a rewind never reuses an id and a child's first id lies above its parent's. Every tool result ends with `TURN: N`, so the model addresses the past without a listing.
+- Turns take ids from one sequence minted by the log, rising: a rewind never reuses an id, and the first id of a `mnemon` helper lies above its parent's, while an `amnemon` helper, a listener and a `/new` begin at 1. The result of every `ral` call that ran ends with `TURN: N`, so the model addresses the past without a listing.
 
 ## A picture is a row of its turn
 
@@ -51,7 +51,7 @@
 
 - The provider caches the longest unchanged prefix of a request, and a Claude refuses its thoughts behind a changed one ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]). An edit at turn *k* therefore rewrites everything from *k* on.
 - So a gist *waits*: it is recorded and can be opened at once, but the context goes on showing what it covers. A *fold* from a turn shows those that begin there or later, all together ([[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]]). A model can write its gists ahead, as a piece of work is finished, at the price of the words.
-- **exarch folds from the oldest waiting gist from which on that at least halves what stands.** The newest turn counts on neither side, for no request has carried it; nor do thoughts, for a Claude loses them by a fold, which is no reason to make one, and not every maker is sent them all. So a long call gisted in the very next one is gone from the request after it, and a small gist far back waits. Where the whole context must be sent anew, everything that waits is shown.
+- **exarch folds from the oldest outermost waiting gist from which on that at least halves what stands.** The newest turn counts on neither side, for no request has carried it; nor do thoughts, for a Claude loses them by a fold, which is no reason to make one, and not every maker is sent them all. So a long call gisted in the very next one is gone from the request after it, and a small gist far back waits. Where the whole context must be sent anew, everything that waits is shown.
 - **Why half.** A fold writes again what it leaves behind its place, at the price of a write *w* and not of a cached read *r*, and saves *r* on what it takes, at every later request. If it takes at least as much as it leaves, it is paid for within *w/r − 1* requests: 24 where a read costs a twentieth and a write a quarter more than plain input, 3 where a read costs a quarter and a write nothing extra. A rule that knew the prices would gain under a hundredth.
 - A long context costs at every request, however large the window. So an agent is asked for gists past 200K tokens, or past half of a window that is smaller.
 - The model chooses the stretches and the words, because only it knows what the turns were for. exarch says when, and checks facts.

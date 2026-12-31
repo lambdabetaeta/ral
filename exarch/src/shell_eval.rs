@@ -122,8 +122,8 @@ const VALUE_PRINT_PARAMS: PrintParams = PrintParams {
 };
 
 /// Render a first-order value as the text the `VALUE` section carries.  A top-level
-/// string or byte string is a payload and passes through raw, so file windows,
-/// markdown reports, and captured byte text keep their exact lines.
+/// string or byte string is a payload, neither quoted nor elided, so file windows,
+/// markdown reports, and captured byte text keep their lines.
 pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
     let text = payload(value, &VALUE_PRINT_PARAMS)?;
     Some(String::from_utf8_lossy(&text).into_owned())

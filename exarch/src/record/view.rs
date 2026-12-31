@@ -74,8 +74,8 @@ pub struct Burst {
 pub enum Member {
     Thinking(String),
     Call(Call),
-    /// A turn boundary interior to the burst: each call is its own provider
-    /// round-trip.  Drawn as nothing, but a rewind may cut here.
+    /// A turn boundary interior to the burst: a provider round-trip ends here.
+    /// Drawn as nothing, but a rewind may cut here.
     Turn(u64),
 }
 

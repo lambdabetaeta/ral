@@ -411,7 +411,7 @@ static HARNESS_BUILTINS_ARR: [BuiltinEntry; 8] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
-        r"exarch-agents <tag>  — start helper agents, steer them and await their replies. Every tag works in the foreground. In a worker (inside spawn { … }, watch, par, or a stage of a pipeline) list, start (`amnemon), stop, dismiss and await work too; the rest fail with `this host answers no enquiries`. `skill exarch-agents` says how to do a job with helpers. Every tag but list and await answers [live: Int, replied: Int]: the other live agents in your tree, and your helpers that hold a reply, read or not.
+        r"exarch-agents <tag>  — start helper agents, steer them and await their replies. Every tag works in the foreground. In a worker (inside spawn { … }, watch, par, or a stage of a pipeline) list, start (`amnemon), stop, dismiss and await work too; the rest fail with `this host answers no enquiries`. `skill exarch-agents` says how to do a job with helpers. Every tag but list and await answers [live: Int, replied: Int]: the other live agents in your tree, and your helpers that rest with a reply, read or not.
 
 exarch-agents `start [prompt: Str, name: Str, type: `amnemon|`mnemon, grant: G, model: M]
   Start a helper and return at once; a notice comes when it replies, fails or stops, and `await fetches the reply. All five fields are required. name is 1–24 ASCII letters, digits, - or _, the last a letter or a digit, unique among live agents. Agents nest three deep below the one that answers to the person; their number is not limited. `amnemon has not your conversation; `mnemon has it up to this turn, then gets prompt. Both get a copy of your top-level bindings (not a block's parameters or `let`s), and of your cwd and environment as they are at the call, without live job handles; files are shared. G adds a restriction to your authority: `inherit (none), `confined, `read-only, `edit-only, `reasonable, or `restrict R, R being a record as grant R { … } takes (`explain grant`). M is `inherit, your own model, or `role <Str>, a role named in your prompt.
@@ -487,8 +487,8 @@ foreground; inside spawn { … } every tag errors.
 Turns and stretches
 
 A turn is a prompt, or one message of yours with its tool results and whatever
-was said before your next request. Ids rise and are never reused; every tool
-result ends with TURN: <id>. A stretch [from: Int, to: Int] names its first and
+was said before your next request. Ids rise and are never reused; every `ral`
+call that ran ends with TURN: <id>. A stretch [from: Int, to: Int] names its first and
 last turn, both inclusive.
 
 Gist

@@ -150,7 +150,7 @@ impl WindowLog {
     }
 
     /// No open job, nothing pending but changes of folders, no reply awaited, and no helper's
-    /// booking. What a listener is yet to read or ring is no work of its own.
+    /// booking. What a listener is yet to read or be woken by is no work of its own.
     #[must_use]
     pub fn at_rest(&self, agent: AgentId) -> bool {
         let node = self.ledger.forest().get(agent);

@@ -1,5 +1,5 @@
 //! `thinking` — a relay: the model's thought, recorded on the deliberation
-//! lane and answered with nothing, so it may narrate between calls without
+//! lane and answered only `relayed`, so it may narrate between calls without
 //! ending its turn.
 
 use super::{input_error, reject, required_str};

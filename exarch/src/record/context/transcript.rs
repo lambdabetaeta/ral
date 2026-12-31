@@ -114,7 +114,7 @@ impl From<&ChatRole> for Speaker {
     }
 }
 
-/// One [`genai::chat::ChatMessage`] as the model actually saw it, narrowed
+/// One [`genai::chat::ChatMessage`] as it was recorded, narrowed
 /// to [`TranscriptPart`]s rather than the provider's raw content parts.
 #[derive(Clone, Debug, Datum)]
 pub struct TranscriptMessage {
@@ -133,7 +133,7 @@ pub enum TranscriptPart {
         content: String,
     },
     /// The ral tool call itself: `tool` is always `"ral"` and `source` the
-    /// script that ran, when the call is exarch's one tool; for any other
+    /// script of the call, when the call is exarch's one tool; for any other
     /// tool, `source` is empty and `keys` names its arguments instead of
     /// their values.
     Program {
@@ -412,7 +412,7 @@ fn transcript_part(part: &ContentPart) -> Option<TranscriptPart> {
     }
 }
 
-/// The tool call IS the ral program the agent ran, so for exarch's one tool
+/// The tool call IS the ral program the agent wrote, so for exarch's one tool
 /// this carries the script source rather than the raw arguments JSON; any
 /// other tool carries its name and argument keys instead of their values.
 fn transcript_program(call: &ToolCall) -> TranscriptPart {

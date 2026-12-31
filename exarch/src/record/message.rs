@@ -1,5 +1,5 @@
-//! A model's message as the log writes it: unlike `genai`'s own serde, it
-//! refuses a field it does not know.
+//! A model's message as the log writes it: unlike `genai`'s own serde, its
+//! own layers refuse a field they do not know.
 
 use genai::ModelIden;
 use genai::adapter::AdapterKind;

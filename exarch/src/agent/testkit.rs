@@ -90,7 +90,7 @@ static DRESSED: EngineDefinition = EngineDefinition {
 };
 
 /// The engine definition for the next boot on this thread, with a customized runtime.
-/// Spent on that boot, so a `/clear` reboots undressed.
+/// A `/clear` keeps the runtime so fitted, and boots a bare shell.
 pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static EngineDefinition {
     dressed_over(runtime, |_| {})
 }

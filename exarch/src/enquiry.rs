@@ -261,7 +261,7 @@ pub(crate) struct Deposit {
 pub struct Summary {
     /// Other live agents in the caller's tree.
     pub live: UnsignedInt<usize>,
-    /// Direct children holding a reply; reading does not consume it.
+    /// Direct children at rest with a reply; reading does not consume it.
     pub replied: UnsignedInt<usize>,
 }
 
@@ -292,7 +292,7 @@ pub enum RosterState {
     WaitingOnAgents,
     /// Parked, having replied.
     Replied,
-    /// Parked with no reply — a child a human is talking to.
+    /// Parked with no reply.
     Waiting,
 }
 

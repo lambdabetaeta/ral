@@ -71,7 +71,7 @@ impl MachineBoot {
 }
 
 /// An engine at a place, as the run's log names it before it is sent a command: by this a resume
-/// has it ended.
+/// has it ended, or learns that nobody can say so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteEngine {

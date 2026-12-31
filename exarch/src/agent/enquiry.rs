@@ -28,7 +28,7 @@ pub(crate) struct Asker<'a> {
     pub(crate) within: &'a Scope,
 }
 
-/// Handles enquiries and renders surface events for one shell run.
+/// Handles the enquiries of one shell run, and names who hears what it surfaces.
 pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
     pub(crate) owner: &'a AgentMailbox,

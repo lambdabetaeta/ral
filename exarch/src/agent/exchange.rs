@@ -306,7 +306,7 @@ impl Agent {
             Some(stop_reason.raw().to_string()),
             reply_author,
         )?;
-        // Before a ring or mail is taken up in this exchange.
+        // Before a wakeup or mail is taken up in this exchange.
         self.fuse();
         let ends = match stop_reason {
             // The caller's `Forensic::ProviderError` is the cut's one record.

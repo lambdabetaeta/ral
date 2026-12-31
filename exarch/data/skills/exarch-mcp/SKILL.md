@@ -71,9 +71,9 @@ exarch-agents `listen [
 - It starts at rest, without your bindings or conversation, on a model and under a grant settled then. What the server tells of is its mail: it wakes for it, remembers what was said, and reads at its next step what comes while it works.
 - Nothing that it writes reaches the server by itself: it answers only with the server's tools.
 - Strangers may write what it reads: give it the least grant that does. What it hears in one place it may repeat in another, so start one for each.
-- It can call tools and set timers of its own (`exarch-schedules`), but it starts no agent, and no agent hears from it or writes to it.
+- It can call tools and set wakeups of its own (`exarch-schedules`), but it starts no agent, and no agent hears from it or writes to it.
 - After 50,000 answers of the model in a day, counted from the first of them, it stops until a person writes to it or clears it. Nothing else bounds what it spends.
 - It listens until it is dismissed or closed, you end or `/clear`, or the server or its grant refuses it.
-- It has a tab, which shows what it hears. The person may type to it there. `/clear` typed there makes it forget what was said and ends its timers, and it goes on listening. `/close` ends it. `/branch` is refused. `/quit` interrupts it until the exarchate is resumed.
+- It has a tab, which shows what it hears. The person may type to it there. `/clear` typed there makes it forget what was said and ends its wakeups, and it goes on listening. `/close` ends it. `/branch` is refused. `/quit` interrupts it until the exarchate is resumed.
 
 exarch's source has two such servers, for Zulip and Discord. The person sets one up by https://github.com/lambdabetaeta/ral/tree/main/chat-servers. Both tell of the messages that mention the agent; with `every_message: true` in `arguments`, of all the others' messages. It answers with their `send` and sees the rest of what was written with `read`.

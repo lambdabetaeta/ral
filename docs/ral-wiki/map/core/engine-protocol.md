@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 752a7818d
+generated_at_commit: a007cfbd6
 generated_at_date: 2026-12-30
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -26,7 +26,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 - `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds the `FirstFailure<Disconnect>` latch and the session host. `ProbeError::{Rejected, Unanswered}` distinguishes refusal from no answer, and `WaitError::{Disconnected, GivenUp}` an ended connection from an ended wait; `dispatch_to_report` runs `within` a scope, borrows `&mut dyn Host` for surface and enquiry callbacks, each given a scope, and yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. `Stoppable` is a transport whose probes one scope stops. See `forbid_reentry` ([[invariants/an-enquiry-handler-never-reenters-its-transport|transport re-entry]]).
 - `Disconnect` (`carrier.rs`) is `Refused(protocol::Fault)` or `Lost(ConnectionFailure)`; `ConnectionFailure::{Closed, Silent, Faulted}` lives in `fact/error/protocol.rs`.
-- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock, booted under a `SessionScope` and ended by `end`, whose `lay` puts another ceiling under the living shell; `IdentityHost<'a>` adapts the borrowed `Host` to the engine's `EnquiryHandler`.
+- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock, booted under a `SessionScope` and ended by `end`, whose `lay` puts another ceiling under the living shell.
 - `carrier/socket/front.rs` — `SocketTransport::{adopt, attach, await_attached, end, watch_silence}`.
 - `carrier/socket/line.rs` — `Line`, the state that the reader, the writer and every wait share: `heard`, `deliver`, `write_to`, `wait`, `ask`. A stop of a run's `within` goes as `Frame::Strike`. A `Request` dropped before its last event is given up.
 - `carrier/socket/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `Enquiries` is borrowed by one run and waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.
