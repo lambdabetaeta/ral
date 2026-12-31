@@ -1,5 +1,5 @@
 //! A window's actions: numbered, sent, and settled by the lines that bear them or
-//! by the run's refusal; and the words that come back.
+//! by the exarchate's refusal; and the words that come back.
 
 use super::WindowEvent;
 use super::messages::{FromWindow, NumberedAction, Rejoin, send};
@@ -16,7 +16,7 @@ const LOST: &str = "the window has lost the exarchate; nothing was sent";
 pub(super) struct ActionSender {
     window: Token,
     last: u64,
-    /// `None` before there is a run, and once the window has hung up.
+    /// `None` before there is an exarchate, and once the window has hung up.
     out: Option<Box<dyn Write + Send>>,
     /// By their numbers.
     unsettled: BTreeMap<u64, Unsettled>,
@@ -102,7 +102,7 @@ impl ActionSender {
         }
     }
 
-    /// What it says of itself when it comes back, having hung up. The run then takes nothing
+    /// What it says of itself when it comes back, having hung up. The exarchate then takes nothing
     /// more of what was sent until now.
     pub(super) fn rejoin(&self, read_to: u64, troubles: usize) -> (Token, Rejoin) {
         let rejoin = Rejoin {
@@ -117,8 +117,8 @@ impl ActionSender {
         self.out = Some(out);
     }
 
-    /// All being read that the log held when the run greeted this window again: what no line of
-    /// it bears was not taken, and is given back or named.
+    /// All being read that the log held when the exarchate greeted this window again: what no line
+    /// of it bears was not taken, and is given back or named.
     pub(super) fn untaken(&mut self) -> Vec<WindowEvent> {
         let untaken = (self.unsettled).extract_if(.., |_, sent| sent.line.is_none());
         // The latest first, since each is put before what is in the box.

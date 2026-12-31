@@ -175,7 +175,7 @@ impl WindowLog {
         })
     }
 
-    /// Since its latest line, at the run's time `now`.
+    /// Since its latest line, at the exarchate's time `now`.
     pub(crate) fn idle(&self, agent: AgentId, now: u64) -> Duration {
         self.heads.get(&agent).map_or(Duration::ZERO, |head| {
             Duration::from_millis(now.saturating_sub(head.last))

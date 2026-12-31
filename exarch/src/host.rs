@@ -52,7 +52,7 @@ impl Host {
         Launch::starting(cfg, system, engine, provider, recorded, stage)?.activate()
     }
 
-    /// Reopen and launch the human's open children in a recorded run. `provider`
+    /// Reopen and launch the human's open children in a recorded exarchate. `provider`
     /// is the model that the launch names for them; without it each keeps its own.
     ///
     /// # Errors
@@ -80,7 +80,7 @@ impl Host {
         }
     }
 
-    /// Recovery state for each reopened agent; empty for a new run.
+    /// Recovery state for each reopened agent; empty for a new exarchate.
     pub(crate) fn resumed(&self) -> &BTreeMap<AgentId, Resumed> {
         &self.resumed
     }
@@ -149,16 +149,16 @@ impl Host {
     /// Inject a failure at the next log sync.
     #[cfg(any(test, feature = "test-util"))]
     pub fn sync_breaker(&self) -> impl Fn() + Send + 'static {
-        let run = Arc::clone(&self.fleet.exarchate);
-        move || run.before_sync(|| Err(io::Error::other("the disk is full")))
+        let exarchate = Arc::clone(&self.fleet.exarchate);
+        move || exarchate.before_sync(|| Err(io::Error::other("the disk is full")))
     }
 
     /// Hold the next log sync, once it has begun, until the function given returns.
     #[cfg(any(test, feature = "test-util"))]
     pub fn sync_holder(&self) -> impl Fn(Box<dyn FnOnce() + Send>) + Send + 'static {
-        let run = Arc::clone(&self.fleet.exarchate);
+        let exarchate = Arc::clone(&self.fleet.exarchate);
         move |hold| {
-            run.before_sync(move || {
+            exarchate.before_sync(move || {
                 hold();
                 Ok(())
             });
@@ -178,13 +178,13 @@ impl Drop for Host {
     }
 }
 
-/// A run written and assembled, none of whose owners has started.
+/// An exarchate written and assembled, none of whose owners has started.
 struct Launch {
     assembled: Assembled,
     signals: AmbientForward,
     resumed: BTreeMap<AgentId, Resumed>,
     system_size: usize,
-    /// The submissions the run records.
+    /// The submissions the exarchate records.
     staged: Vec<(AgentId, PostId)>,
 }
 
@@ -285,7 +285,7 @@ impl Launch {
         Self::assemble(prepared, recovered, seeds)
     }
 
-    /// Start a run over the written log, and assemble its owners.
+    /// Start an exarchate over the written log, and assemble its owners.
     fn assemble(
         prepared: PreparedExarchate,
         Recovered { log, contexts }: Recovered,
@@ -293,13 +293,13 @@ impl Launch {
     ) -> io::Result<Self> {
         let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed = |error| launch_error(error, fate, Vec::new());
-        let run = Exarchate::new(log, prepared.root_scope());
+        let exarchate = Exarchate::new(log, prepared.root_scope());
         // Faced before any owner exists. A shutdown already raised is replayed.
-        let signals = crate::signals::face(&run).map_err(failed)?;
+        let signals = crate::signals::face(&exarchate).map_err(failed)?;
         let resumed = prepared.resumed();
         // The lowest open id is a root's.
         let system_size = contexts.values().next().map_or(0, |c| c.system().len());
-        let assembled = prepared.assemble(run, contexts);
+        let assembled = prepared.assemble(exarchate, contexts);
         Ok(Self {
             assembled,
             signals,
@@ -322,7 +322,7 @@ impl Launch {
         let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed =
             |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
-        // The faced run hears no interrupt that came before it did: the launch's scope does.
+        // The faced exarchate hears no interrupt that came before it did: the launch's scope does.
         check_stop(fleet.exarchate.scope())
             .and_then(|()| check_stop(&fleet.launch.policy.stop))
             .map_err(|error| failed(&mut assembled, error))?;

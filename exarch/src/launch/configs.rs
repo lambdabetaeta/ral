@@ -105,7 +105,7 @@ impl Configs {
     /// `None` if the answer is void.
     ///
     /// # Errors
-    /// It waits no longer, or the run could not record it.
+    /// It waits no longer, or the exarchate could not record it.
     pub(super) fn answer(
         &self,
         fleet: &Fleet,
@@ -135,7 +135,7 @@ impl Configs {
                 format!("yes to your change of {of}, but it does not hold: {why}")
             }
         };
-        // A run that has failed says so itself.
+        // An exarchate that has failed says so itself.
         Ok(fleet.exarchate.answered(agent, said, &told).or(Some(said)))
     }
 

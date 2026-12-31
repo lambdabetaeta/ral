@@ -1,5 +1,5 @@
-//! The hub sends each window the log's lines, and what [`crate::exarchate::Live`] holds beside them.
-//! It never holds its lock while reading the log or writing to a window, so a
+//! The hub sends each window the log's lines, and what [`crate::exarchate::Live`] holds beside
+//! them. It never holds its lock while reading the log or writing to a window, so a
 //! window that does not read delays only itself.
 
 use super::accounts::{Answer, Question, answer};
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use std::{mem, thread};
 
-/// How long a run that is over waits for its windows to hang up.
+/// How long an exarchate that is over waits for its windows to hang up.
 const PARTING: Duration = Duration::from_secs(5);
 /// How long a window is told nothing before it is sent [`ToWindow::Beat`].
 const BEAT: Duration = Duration::from_secs(5);
@@ -40,7 +40,7 @@ pub(crate) struct Hub {
     directory: AgentDirectory,
     reread: Reread,
     provider_source: Arc<ProviderSource>,
-    run_info: ExarchateInfo,
+    info: ExarchateInfo,
     /// Taken under [`crate::exarchate::Live`]'s lock, and never held while that one is taken.
     state: Mutex<State>,
 }
@@ -109,7 +109,7 @@ impl Hub {
     pub(crate) fn new(
         directory: AgentDirectory,
         provider_source: Arc<ProviderSource>,
-        run_info: ExarchateInfo,
+        info: ExarchateInfo,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
@@ -121,7 +121,7 @@ impl Hub {
             directory,
             reread,
             provider_source,
-            run_info,
+            info,
             state: Mutex::new(state),
         })
     }
@@ -149,7 +149,7 @@ impl Hub {
         }
         let done = body(&handle);
         drop(handle);
-        // The hub holds the run's folder, and Windows removes no folder that is held.
+        // The hub holds the exarchate's folder, and Windows removes no folder that is held.
         let _ = all_back.recv_timeout(PARTING);
         listening
             .map_err(|why| format!("the exarchate cannot listen for windows: {why}"))
@@ -223,8 +223,8 @@ impl Hub {
         certified.err().map(|why| why.to_string())
     }
 
-    /// Serve one window over `input` and `output`, until the run is over or
-    /// the window has gone. One that comes to a run that is ending finds it
+    /// Serve one window over `input` and `output`, until the exarchate is over or
+    /// the window has gone. One that comes to an exarchate that is ending finds it
     /// gone, unless it is the `starter`'s. One that comes back is told what it has missed.
     ///
     /// # Errors
@@ -245,7 +245,7 @@ impl Hub {
                 window,
                 past,
             }) => (window, past),
-            // The greeting bears this run's number, and the window says both.
+            // The greeting bears this exarchate's number, and the window says both.
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => {
                 let Ok(greeting) = self.greeting(0) else {
                     return Ok(());
@@ -306,7 +306,7 @@ impl Hub {
             // The certifier first: a reader left alone would hold the scope open.
             thread::Builder::new().spawn_scoped(scope, move || {
                 for line in certify {
-                    // A failed sync fails the run, and each root's fault says why.
+                    // A failed sync fails the exarchate, and each root's fault says why.
                     drop(self.directory.certify(line));
                 }
             })?;
@@ -333,7 +333,7 @@ impl Hub {
         Ok(Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
-            run_info: self.run_info.clone(),
+            run_info: self.info.clone(),
             session,
             written: reach.written,
             certified: reach.certified.commit,
@@ -404,7 +404,7 @@ impl Hub {
 
     /// Read the stores anew, or answer what a window `asked` under a number. The stores, the
     /// services and the board may hang, so that is done on a thread that nobody joins, and which
-    /// holds the hub, and so the run's folder, only to say something or to read the board.
+    /// holds the hub, and so the exarchate's folder, only to say something or to read the board.
     fn answer_aside(self: &Arc<Self>, asked: Option<(u64, u64, Question)>) {
         let stores = self.provider_source.stores().cloned();
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
@@ -581,13 +581,13 @@ mod tests {
                     self.directory.live().wake();
                 });
                 body(&|| -> io::Result<Ends> {
-                    let (from_window, to_run) = io::pipe()?;
-                    let (from_run, to_window) = io::pipe()?;
+                    let (from_window, to_exarchate) = io::pipe()?;
+                    let (from_exarchate, to_window) = io::pipe()?;
                     // A window learns of a failure here by the end of its stream.
                     let _window = thread::Builder::new().spawn_scoped(scope, move || {
                         drop(self.serve(from_window, to_window, true));
                     })?;
-                    Ok((Box::new(from_run), Box::new(to_run)))
+                    Ok((Box::new(from_exarchate), Box::new(to_exarchate)))
                 })
             })
         }
@@ -598,29 +598,29 @@ mod tests {
     }
 
     #[test]
-    fn a_window_comes_by_the_socket_and_hears_the_end_of_the_run() {
+    fn a_window_comes_by_the_socket_and_hears_the_end_of_the_exarchate() {
         ral_core::isolated!(
-            a_window_comes_by_the_socket_and_hears_the_end_of_the_run,
+            a_window_comes_by_the_socket_and_hears_the_end_of_the_exarchate,
             || {
                 use crate::window::{WindowEvent, attach};
-                const RUN: &str = "2026-12-24-101502-4711";
+                const NAME: &str = "2026-12-24-101502-4711";
                 let state = tempfile::tempdir().unwrap();
                 // SAFETY: the test has a process of its own.
                 unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
                 let host = testkit::host(testkit::trunk(false));
                 let provider_source = Arc::new(ProviderSource::scripted([]));
-                let run_info = ExarchateInfo::for_test(BTreeMap::new());
-                let hub = Hub::new(host.directory(), provider_source, run_info, unread());
+                let info = ExarchateInfo::for_test(BTreeMap::new());
+                let hub = Hub::new(host.directory(), provider_source, info, unread());
                 host.directory()
                     .live()
                     .trouble("said before any window came".into());
-                let socket = Socket::bind(EXARCH, RUN).unwrap();
+                let socket = Socket::bind(EXARCH, NAME).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
                     let mut window = thread::scope(|scope| {
                         let _following = scope.spawn(|| hub.await_roots(IdleLimit::Never));
                         let _end = Finally(|| hub.end());
-                        let mut window = attach::living(EXARCH, RUN)?.expect("it lives");
+                        let mut window = attach::living(EXARCH, NAME)?.expect("it lives");
                         assert!(matches!(window.within(WAIT), Some(WindowEvent::Born(_))));
                         Ok::<_, String>(window)
                     })?;
@@ -633,7 +633,7 @@ mod tests {
                         }
                     }
                     assert_eq!(early, ["said before any window came"]);
-                    let another = attach::living(EXARCH, RUN)?;
+                    let another = attach::living(EXARCH, NAME)?;
                     assert!(another.is_none(), "it is ending, and is to be waited for");
                     let _ = hub.ended(None, vec!["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
@@ -645,7 +645,7 @@ mod tests {
                     Ok(())
                 };
                 hub.open_to(Some(&socket), come).unwrap();
-                // The listening thread lives on, and must not hold the run's folder.
+                // The listening thread lives on, and must not hold the exarchate's folder.
                 assert!(Arc::into_inner(hub).is_some());
                 let end = hearing.expect("it came").join().unwrap();
                 let [Some(WindowEvent::Trouble(why)), Some(WindowEvent::Ended)] = end else {
@@ -671,12 +671,12 @@ mod tests {
         });
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::Live(stores));
-        let run_info = ExarchateInfo::for_test(BTreeMap::new());
-        let hub = Hub::new(host.directory(), provider_source, run_info, reread);
+        let info = ExarchateInfo::for_test(BTreeMap::new());
+        let hub = Hub::new(host.directory(), provider_source, info, reread);
         let began = Instant::now();
         hub.host(|_| {
-            let (from_window, mut to_run) = io::pipe().unwrap();
-            let (from_run, to_window) = io::pipe().unwrap();
+            let (from_window, mut to_exarchate) = io::pipe().unwrap();
+            let (from_exarchate, to_window) = io::pipe().unwrap();
             let served = Arc::clone(&hub);
             let serving = thread::spawn(move || served.serve(from_window, to_window, true));
             let words = [
@@ -691,21 +691,21 @@ mod tests {
                 FromWindow::Quit {},
             ];
             for word in &words {
-                send(&mut to_run, word).unwrap();
+                send(&mut to_exarchate, word).unwrap();
             }
-            let mut from_run = BufReader::new(from_run);
+            let mut from_exarchate = BufReader::new(from_exarchate);
             let mut told = Vec::new();
             while !told.ends_with(b"{\"ended\":{}}\n") {
-                told.extend(next_line(&mut from_run).unwrap().expect("a word"));
+                told.extend(next_line(&mut from_exarchate).unwrap().expect("a word"));
             }
             assert!(account.credential().is_none());
             assert!(!String::from_utf8(told).unwrap().contains(KEY));
             // Nor does the store hold up the end of the serving.
-            drop(to_run);
+            drop(to_exarchate);
             serving.join().unwrap().unwrap();
             assert!(began.elapsed() < WAIT, "the stores held up the words");
         });
-        // The reading still hangs, and must not hold the run's folder.
+        // The reading still hangs, and must not hold the exarchate's folder.
         assert!(Arc::into_inner(hub).is_some());
         drop(release);
     }
@@ -714,9 +714,9 @@ mod tests {
     fn a_delta_and_its_line_in_one_round_leave_nothing_but_a_beat_to_tell() {
         let mut agent = testkit::trunk(false);
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = ExarchateInfo::for_test(BTreeMap::new());
+        let info = ExarchateInfo::for_test(BTreeMap::new());
         let directory = AgentDirectory::new(Arc::clone(&agent.fleet.exarchate));
-        let hub = Hub::new(directory.clone(), provider_source, run_info, unread());
+        let hub = Hub::new(directory.clone(), provider_source, info, unread());
         let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let log = &mut agent.body.log;
         log.append_user("go".into(), Voice::Human).unwrap();
@@ -740,14 +740,14 @@ mod tests {
     #[test]
     fn the_last_certification_is_told_before_the_end() {
         let agent = testkit::trunk(false);
-        let run = &agent.fleet.exarchate;
+        let exarchate = &agent.fleet.exarchate;
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = ExarchateInfo::for_test(BTreeMap::new());
-        let directory = AgentDirectory::new(Arc::clone(run));
-        let hub = Hub::new(directory, provider_source, run_info, unread());
+        let info = ExarchateInfo::for_test(BTreeMap::new());
+        let directory = AgentDirectory::new(Arc::clone(exarchate));
+        let hub = Hub::new(directory, provider_source, info, unread());
         let _ = hub.change(|state| state.replies.insert(1, Vec::new()));
         let last = testkit::end_uncertified(&agent);
-        run.before_sync(|| {
+        exarchate.before_sync(|| {
             thread::sleep(Duration::from_millis(300));
             Ok(())
         });
@@ -770,8 +770,8 @@ mod tests {
     fn an_idle_exarchate_is_ended_by_whoever_waits_for_it() {
         let host = testkit::host(testkit::trunk(false));
         let provider_source = Arc::new(ProviderSource::scripted([]));
-        let run_info = ExarchateInfo::for_test(BTreeMap::new());
-        let hub = Hub::new(host.directory(), provider_source, run_info, unread());
+        let info = ExarchateInfo::for_test(BTreeMap::new());
+        let hub = Hub::new(host.directory(), provider_source, info, unread());
         let idle = IdleLimit::After(Duration::from_millis(30));
         assert_eq!(hub.await_roots(idle), None);
         drop(host.end());

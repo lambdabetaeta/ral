@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ACTION: &str = "EXARCH_CRASH_CHILD";
-const RUN: &str = "EXARCH_CRASH_RUN";
+const NAME: &str = "EXARCH_CRASH_NAME";
 const DONE: u8 = 255;
 const TERMINATED: u8 = 254;
 const POLL: Duration = Duration::from_millis(5);
@@ -61,25 +61,25 @@ pub(super) enum Action {
 
 pub(super) struct Fixture {
     root: TestDir,
-    runs: OwnDir,
+    project: OwnDir,
 }
 
 impl Fixture {
     pub(super) fn new() -> Self {
         let root = OwnDir::for_test("crash").unwrap();
         root.create_dir("work").unwrap();
-        let runs = root
+        let project = root
             .create_dir("state")
             .unwrap()
             .create_dir(EXARCH.name())
             .unwrap()
             .create_dir("project")
             .unwrap();
-        Self { root, runs }
+        Self { root, project }
     }
 
-    pub(super) fn make_run(&self, name: &str) -> OwnDir {
-        self.runs.create_dir(name).unwrap()
+    pub(super) fn make_dir(&self, name: &str) -> OwnDir {
+        self.project.create_dir(name).unwrap()
     }
 
     pub(super) fn scratch_cache(&self) -> OwnDir {
@@ -103,7 +103,7 @@ pub(super) struct Child {
 impl Child {
     pub(super) fn start(
         fixture: &Fixture,
-        run: &str,
+        name: &str,
         action: Action,
         point: Option<Point>,
         power_loss: bool,
@@ -125,7 +125,7 @@ impl Child {
             .env("XDG_CONFIG_HOME", fixture.root.path().join("config"))
             .env("XDG_DATA_HOME", fixture.root.path().join("data"))
             .env(ACTION, action.as_ref())
-            .env(RUN, run)
+            .env(NAME, name)
             .env(POWER_LOSS, if power_loss { "1" } else { "0" });
         if let Some(point) = point {
             command.env(AT, point.as_ref());
@@ -240,8 +240,8 @@ pub(super) fn scripted_child() {
     let action = action.parse().unwrap();
     let mut stream = crash::control().expect("the dedicated inherited socket");
     stream.set_write_timeout(Some(WAIT)).unwrap();
-    let name = ral_core::host::var(RUN).unwrap();
-    let run = EXARCH
+    let name = ral_core::host::var(NAME).unwrap();
+    let dir = EXARCH
         .own(XdgKind::State)
         .unwrap()
         .dir("project")
@@ -252,16 +252,16 @@ pub(super) fn scripted_child() {
     // Barred, a root takes no seed; set before any owner starts, the bar is
     // there first. It lasts until the child ends.
     let (host, _bar) = match action {
-        Action::Rest | Action::Resume => held(resume(&run, matches!(action, Action::Resume))),
-        Action::Post | Action::RetrySource => held(start(&run, action)),
-        Action::DressedBatch => (dressed_batch(&run, MARKER), None),
+        Action::Rest | Action::Resume => held(resume(&dir, matches!(action, Action::Resume))),
+        Action::Post | Action::RetrySource => held(start(&dir, action)),
+        Action::DressedBatch => (dressed_batch(&dir, MARKER), None),
         Action::Effects => {
             let second = format!("to-string 'x' > wrote.txt; /usr/bin/env true; {MARKER}");
-            (dressed_batch(&run, &second), None)
+            (dressed_batch(&dir, &second), None)
         }
-        Action::Tree => (tree(&run), None),
-        Action::Timer => (timer(&run), None),
-        _ => (released(start(&run, action)), None),
+        Action::Tree => (tree(&dir), None),
+        Action::Timer => (timer(&dir), None),
+        _ => (released(start(&dir, action)), None),
     };
     match action {
         Action::Post | Action::RetrySource => {
@@ -350,10 +350,10 @@ fn withhold_certification(host: &Host) {
     });
 }
 
-fn config(run: &OwnDir) -> LaunchConfig {
+fn config(dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
         tools: Toolset::offered(false),
-        ..LaunchConfig::for_test(run)
+        ..LaunchConfig::for_test(dir)
     }
 }
 
@@ -391,8 +391,8 @@ fn held(launch: Launch) -> (Host, Option<impl Drop>) {
     (released(launch), Some(bar))
 }
 
-fn start(run: &OwnDir, action: Action) -> Launch {
-    let scratch = Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap();
+fn start(dir: &OwnDir, action: Action) -> Launch {
+    let scratch = Scratch::start(EXARCH, dir, ExarchateLock::try_acquire(dir).unwrap()).unwrap();
     let idle = || testkit::scripted("test-model", Script::new());
     let (provider, stage) = match action {
         Action::Batch | Action::Term => (
@@ -407,13 +407,13 @@ fn start(run: &OwnDir, action: Action) -> Launch {
         // The root's one `start` needs fuel.
         Action::Spawn => LaunchConfig {
             fuel: 1,
-            ..config(run)
+            ..config(dir)
         },
         Action::Withdraw => LaunchConfig {
             folder_host: testkit::plain_folder_host().0,
-            ..config(run)
+            ..config(dir)
         },
-        _ => config(run),
+        _ => config(dir),
     };
     Launch::starting(
         policy,
@@ -426,9 +426,9 @@ fn start(run: &OwnDir, action: Action) -> Launch {
     .unwrap()
 }
 
-fn resume(run: &OwnDir, seed: bool) -> Launch {
-    let lock = ExarchateLock::try_existing(run).unwrap();
-    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
+fn resume(dir: &OwnDir, seed: bool) -> Launch {
+    let lock = ExarchateLock::try_existing(dir).unwrap();
+    let mut tree = recover::scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
     let stage = Stage::Prompt(SEED.into());
     let options = recover::ResumeOptions {
         now: RESUME_TIME,
@@ -441,9 +441,9 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
         shells: recover::OldShellStatus::Here,
     };
     let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
-    let scratch = Scratch::resumed(EXARCH, run, lock).unwrap();
+    let scratch = Scratch::resumed(EXARCH, dir, lock).unwrap();
     Launch::resumption(
-        config(run),
+        config(dir),
         SYSTEM.into(),
         LaunchEngine::for_test(Arc::new(scratch)),
         Some(&testkit::scripted("test-model", Script::new())),
@@ -456,12 +456,12 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
 
 const MARKER: &str = "crash-shell-entry";
 
-fn dressed_owner(run: &OwnDir) -> Agent {
-    let scratch = Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap();
+fn dressed_owner(dir: &OwnDir) -> Agent {
+    let scratch = Scratch::start(EXARCH, dir, ExarchateLock::try_acquire(dir).unwrap()).unwrap();
     Agent::for_test_with(TestLaunch {
         policy: LaunchConfig {
             provider_source: Arc::new(ProviderSource::scripted([Script::new()])),
-            ..config(run)
+            ..config(dir)
         },
         system: SYSTEM.into(),
         grants: ral_core::authority::policy::GrantStack::default(),
@@ -471,15 +471,15 @@ fn dressed_owner(run: &OwnDir) -> Agent {
     .unwrap()
 }
 
-fn dressed_batch(run: &OwnDir, second: &str) -> Host {
-    let mut owner = dressed_owner(run);
+fn dressed_batch(dir: &OwnDir, second: &str) -> Host {
+    let mut owner = dressed_owner(dir);
     testkit::set_provider(&mut owner, batch(second));
     owner.seed(BATCH_PROMPT.into());
     testkit::host(owner)
 }
 
-fn tree(run: &OwnDir) -> Host {
-    let root = dressed_owner(run);
+fn tree(dir: &OwnDir) -> Host {
+    let root = dressed_owner(dir);
     let first = testkit::marshalled_child(&root, "first", "`inherit");
     first
         .mailbox
@@ -497,8 +497,8 @@ fn tree(run: &OwnDir) -> Host {
     testkit::host(root)
 }
 
-fn timer(run: &OwnDir) -> Host {
-    let owner = dressed_owner(run);
+fn timer(dir: &OwnDir) -> Host {
+    let owner = dressed_owner(dir);
     let soon = crate::schedule::Trigger::After(Duration::from_millis(20));
     let prompt = "from the timer".into();
     testkit::book(

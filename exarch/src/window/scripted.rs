@@ -95,7 +95,7 @@ pub fn scripted_elsewhere(
 fn served(
     begin: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
 ) -> io::Result<Ends> {
-    let (from_window, to_run) = io::pipe()?;
+    let (from_window, to_exarchate) = io::pipe()?;
     let (stream, to_window) = io::pipe()?;
     let why = Arc::<Mutex<String>>::default();
     let said = Arc::clone(&why);
@@ -106,7 +106,7 @@ fn served(
             Ok(begun) => begun,
             Err(why) => return *said.lock_ignore_poison() = why,
         };
-        let run_info = ExarchateInfo {
+        let info = ExarchateInfo {
             folder: String::new(),
             run: ral_core::path::shown(host.dir().path()),
             card: Card(Vec::new()),
@@ -117,7 +117,7 @@ fn served(
         let provider_source = Arc::clone(host.provider_source());
         let reread = Arc::new(|_: &_| StoreErrors::new());
         host.save_models_in(project);
-        let hub = Hub::new(host.directory(), provider_source, run_info, reread);
+        let hub = Hub::new(host.directory(), provider_source, info, reread);
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
                 drop(hub.serve(from_window, to_window, true));
@@ -127,5 +127,8 @@ fn served(
             let _ = hub.ended(uncertified, host.end());
         });
     })?;
-    Ok((Box::new(ChildOutput { stream, why }), Box::new(to_run)))
+    Ok((
+        Box::new(ChildOutput { stream, why }),
+        Box::new(to_exarchate),
+    ))
 }

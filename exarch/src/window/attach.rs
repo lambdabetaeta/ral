@@ -1,5 +1,5 @@
-//! Windows on runs that live in processes of their own: on this machine over their sockets, at a
-//! place over a link that ends in `exarch window` there.
+//! Windows on exarchates that live in processes of their own: on this machine over their sockets,
+//! at a place over a link that ends in `exarch window` there.
 
 use super::away::Redial;
 use super::messages::{Greeting, Past, ToWindow, send};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Terminator for the run list printed by `exarch window`.
+/// Terminator for the exarchate list printed by `exarch window`.
 const END: &str = ".";
 /// How long `exarch dissolve` waits for the end.
 const ENDING: Duration = Duration::from_secs(30);
@@ -28,20 +28,21 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// greeted yet: it may still be beginning, or be reading a long log.
 const BLANKS: (Duration, usize) = (Duration::from_secs(5), 12);
 
-/// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
-pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
+/// `exarch window`: carry a window's bytes to `exarchate`'s socket and back, or list what runs
+/// here.
+pub(crate) fn window(exarchate: Option<&str>) -> Result<(), String> {
     // JSON begins with any blank. Once a link has spoken, ssh asks for no password any more, and
     // the window waits no longer than its `DEADLINE`.
     let blank = || write!(io::stdout(), " ").and_then(|()| io::stdout().flush());
     blank().map_err(|why| why.to_string())?;
-    let Some(run) = run else {
-        for (run, greeting) in socket::survey(EXARCH).map_err(|why| why.to_string())? {
-            ral_core::outln!("{run} {}", greeting.unwrap_or_default());
+    let Some(exarchate) = exarchate else {
+        for (exarchate, greeting) in socket::survey(EXARCH).map_err(|why| why.to_string())? {
+            ral_core::outln!("{exarchate} {}", greeting.unwrap_or_default());
         }
         ral_core::outln!("{END}");
         return Ok(());
     };
-    let to_window = match socket::reach(EXARCH, run) {
+    let to_window = match socket::reach(EXARCH, exarchate) {
         Ok(reached) => Arc::new(reached),
         // Said in the stream, so that a window does not take it for a cut link.
         Err(why) => {
@@ -49,18 +50,18 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
             return send(&mut io::stdout(), &refused).map_err(|why| why.to_string());
         }
     };
-    let to_run = Arc::clone(&to_window);
+    let to_exarchate = Arc::clone(&to_window);
     let _upward = thread::Builder::new()
         .spawn(move || {
-            carry(io::stdin(), &*to_run);
-            let _ = to_run.shutdown(Shutdown::Write);
+            carry(io::stdin(), &*to_exarchate);
+            let _ = to_exarchate.shutdown(Shutdown::Write);
         })
         .map_err(|why| why.to_string())?;
     let (every, times) = BLANKS;
-    let mut from_run = BufReader::new(Reading(&to_window));
+    let mut from_exarchate = BufReader::new(Reading(&to_window));
     let _ = to_window.set_read_timeout(Some(every));
     for _ in 0..times {
-        if !from_run
+        if !from_exarchate
             .fill_buf()
             .is_err_and(|why| socket::outlasted(&why))
         {
@@ -69,18 +70,18 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
         blank().map_err(|why| why.to_string())?;
     }
     let _ = to_window.set_read_timeout(None);
-    carry(from_run, io::stdout());
+    carry(from_exarchate, io::stdout());
     Ok(())
 }
 
-/// The host application or remote place where runs live.
+/// The host application or remote place where exarchates live.
 #[derive(Clone)]
 pub(crate) enum Machine {
     Here(App),
     At { name: String, place: Place },
 }
 
-/// A run that lives, and what it says of itself, or why that is not known.
+/// An exarchate that lives, and what it says of itself, or why that is not known.
 pub struct LiveExarchate {
     /// Its name where it lives.
     pub name: String,
@@ -107,35 +108,40 @@ impl Machine {
         Ok(Self::At { name, place })
     }
 
-    /// For an app, which has taken the keys out of the environment at its start, and has no project.
+    /// For an app, which has taken the keys out of the environment at its start, and has no
+    /// project.
     fn at(name: &str) -> Result<Self, String> {
         let place = crate::product::EXARCH_PRODUCT.account_store().place(name)?;
         let name = name.to_owned();
         Ok(Self::At { name, place })
     }
 
-    fn stream(&self, run: &str) -> io::Result<SocketStream> {
+    fn stream(&self, exarchate: &str) -> io::Result<SocketStream> {
         match self {
-            Self::Here(app) => Ok(SocketStream::new(socket::reach(*app, run)?, None)),
-            Self::At { place, .. } => linked(place, &["window", run]),
+            Self::Here(app) => Ok(SocketStream::new(socket::reach(*app, exarchate)?, None)),
+            Self::At { place, .. } => linked(place, &["window", exarchate]),
         }
     }
 
-    /// A stream to `run` where nobody can be asked for a password, so that a link is given up when
-    /// it is silent, from the start.
-    pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
-        let stream = self.stream(run)?;
+    /// A stream to `exarchate` where nobody can be asked for a password, so that a link is given up
+    /// when it is silent, from the start.
+    pub(crate) fn dial(&self, exarchate: &str) -> io::Result<Ends> {
+        let stream = self.stream(exarchate)?;
         stream.limit();
         Ok(stream.ends())
     }
 
-    /// How a window on `run` finds it again, unless it is on this machine.
-    pub(crate) fn redial(&self, run: &str, notify: Arc<dyn Fn() + Send + Sync>) -> Option<Redial> {
+    /// How a window on `exarchate` finds it again, unless it is on this machine.
+    pub(crate) fn redial(
+        &self,
+        exarchate: &str,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Redial> {
         let Self::At { name, .. } = self else {
             return None;
         };
-        let (place, machine, run) = (name.clone(), self.clone(), run.to_owned());
-        let dial = Arc::new(move || machine.dial(&run));
+        let (place, machine, exarchate) = (name.clone(), self.clone(), exarchate.to_owned());
+        let dial = Arc::new(move || machine.dial(&exarchate));
         Some(Redial {
             place,
             dial,
@@ -143,45 +149,45 @@ impl Machine {
         })
     }
 
-    /// The log of `run` to be kept here, if the place says so and no other window does.
-    fn replica(&self, run: &str) -> Option<(Replica, Past)> {
+    /// The log of `exarchate` to be kept here, if the place says so and no other window does.
+    fn replica(&self, exarchate: &str) -> Option<(Replica, Past)> {
         let kept = matches!(self, Self::At { place, .. } if place.replica == Some(true));
-        let replica = || Replica::open(&EXARCH.windows().ok()?, run).ok();
+        let replica = || Replica::open(&EXARCH.windows().ok()?, exarchate).ok();
         kept.then(replica).flatten()
     }
 
-    /// A window on `run`, which keeps its [`Self::replica`].
-    pub(crate) fn open(&self, run: &str) -> io::Result<Window> {
-        Window::on(self.stream(run)?.ends(), self.replica(run))
+    /// A window on `exarchate`, which keeps its [`Self::replica`].
+    pub(crate) fn open(&self, exarchate: &str) -> io::Result<Window> {
+        Window::on(self.stream(exarchate)?.ends(), self.replica(exarchate))
     }
 
     /// Those that live there; `asks` if ssh may ask for a password first.
     fn living(&self, asks: bool) -> Result<Vec<LiveExarchate>, String> {
-        let runs = match self {
+        let found = match self {
             Self::Here(app) => (socket::survey(*app).map_err(|why| why.to_string())?).collect(),
             Self::At { name, place } => {
                 listed(place, asks).map_err(|why| format!("the place '{name}': {why}"))?
             }
         };
-        let living = |(run, greeting): (String, Option<String>)| LiveExarchate {
-            name: run,
+        let living = |(exarchate, greeting): (String, Option<String>)| LiveExarchate {
+            name: exarchate,
             greeting: greeting
                 .ok_or_else(|| "it does not answer".into())
                 .and_then(|line| greeted(line.into_bytes()).map_err(|why| why.to_string())),
         };
-        Ok(runs.into_iter().map(living).collect())
+        Ok(found.into_iter().map(living).collect())
     }
 
-    /// The one run that `wanted` means, or the only one there is.
+    /// The one exarchate that `wanted` means, or the only one there is.
     pub(crate) fn chosen(&self, wanted: Option<&str>) -> Result<String, String> {
-        if let Some(run) = wanted
-            && parse_dir_name(run).is_some()
+        if let Some(exarchate) = wanted
+            && parse_dir_name(exarchate).is_some()
         {
-            return Ok(run.to_owned());
+            return Ok(exarchate.to_owned());
         }
-        let mut runs = self.living(true)?;
+        let mut living = self.living(true)?;
         let there = self.there();
-        if runs.is_empty() {
+        if living.is_empty() {
             return Err(format!("no exarchate lives {there}"));
         }
         let list = |runs: &[LiveExarchate]| {
@@ -189,20 +195,20 @@ impl Machine {
             lines.join("\n")
         };
         if let Some(wanted) = wanted {
-            let all = list(&runs);
-            runs.retain(|run| run.answers_to(wanted));
-            if runs.is_empty() {
+            let all = list(&living);
+            living.retain(|exarchate| exarchate.answers_to(wanted));
+            if living.is_empty() {
                 return Err(format!(
                     "no exarchate {there} answers to {wanted:?}:\n{all}"
                 ));
             }
         }
-        if let [one] = &runs[..] {
+        if let [one] = &living[..] {
             return Ok(one.name.clone());
         }
         Err(format!(
             "which of these? Give a folder's name, or the beginning of an exarchate's own:\n{}",
-            list(&runs)
+            list(&living)
         ))
     }
 
@@ -214,11 +220,11 @@ impl Machine {
         }
     }
 
-    /// The notice when `run` has not confirmed that it stopped.
-    pub(crate) fn unanswered(&self, run: &str) -> String {
+    /// The notice when `exarchate` has not confirmed that it stopped.
+    pub(crate) fn unanswered(&self, exarchate: &str) -> String {
         let list = self.typed("list");
         format!(
-            "{run} was told to end and has not said that it has: `{list}` says whether it lives."
+            "{exarchate} was told to end and has not said that it has: `{list}` says whether it lives."
         )
     }
 
@@ -230,54 +236,57 @@ impl Machine {
     }
 }
 
-/// A window on `run` of `app`, if it is to be reached here.
-pub(crate) fn living(app: App, run: &str) -> Result<Option<Window>, String> {
-    let Ok(ends) = Machine::Here(app).dial(run) else {
+/// A window on `exarchate` of `app`, if it is to be reached here.
+pub(crate) fn living(app: App, exarchate: &str) -> Result<Option<Window>, String> {
+    let Ok(ends) = Machine::Here(app).dial(exarchate) else {
         return Ok(None);
     };
     Opening::on(ends, None, || {})
         .and_then(|opening| opening.within(socket::PATIENCE))
         .map(Some)
-        .or_else(|why| match socket::reach(app, run) {
+        .or_else(|why| match socket::reach(app, exarchate) {
             // It was just ending.
             Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
             // It ends, and lets no more windows in.
             _ if why.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-            _ => Err(format!("{run} lives, but no window opens on it: {why}")),
+            _ => Err(format!(
+                "{exarchate} lives, but no window opens on it: {why}"
+            )),
         })
 }
 
-/// A stream to the exarchate of the folder `run`: to the one that lives, or else to it restored,
+/// A stream to the exarchate of the folder `dir`: to the one that lives, or else to it restored,
 /// in a `machine` if its shells were in one.
 ///
 /// # Errors
-/// `run` is no exarchate's folder, or this program cannot be started again.
+/// `dir` is no exarchate's folder, or this program cannot be started again.
 pub fn reopen(
-    run: &str,
+    dir: &str,
     machine: bool,
     store: &Mutex<CredentialStore>,
     notify: impl Fn() + Send + 'static,
 ) -> Result<Opening, String> {
-    let found = ExarchateDir::named(run.as_ref())?;
-    let opening = if let Ok(ends) = Machine::Here(found.app).dial(&named(run)) {
+    let found = ExarchateDir::named(dir.as_ref())?;
+    let opening = if let Ok(ends) = Machine::Here(found.app).dial(&named(dir)) {
         Opening::on(ends, None, notify)
     } else {
-        let mut flags = vec![format!("--resume={run}").into()];
+        let mut flags = vec![format!("--resume={dir}").into()];
         flags.extend(machine.then(|| "--vm".into()));
         begin(&flags, store, notify)
     };
     opening.map_err(|why| format!("It could not be opened: {why}"))
 }
 
-/// End the exarchate `run` of `app` on this machine, given by its folder or the name of that, as
-/// `/quit` in a window of it does; what went wrong in that, and what there is to say once it is over.
+/// End `dir`'s exarchate of `app` on this machine, given by its folder or the name of that, as
+/// `/quit` in a window of it does; what went wrong in that, and what there is to say once it is
+/// over.
 ///
 /// # Errors
 /// It does not live, or has not said that it ended.
-pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
+pub fn dissolve(app: App, dir: &str) -> Result<(String, String), String> {
     const UNSAID: &str = "it was told to end and has not said that it has: if it is listed still, \
                           try again";
-    let name = named(run);
+    let name = named(dir);
     let deadline = Instant::now() + ENDING;
     let Some(mut window) = living(app, &name)? else {
         let reached = || socket::reach(app, &name);
@@ -328,26 +337,26 @@ pub fn elsewhere(place: &str) -> Result<Vec<LiveExarchate>, String> {
     Machine::at(place)?.living(false)
 }
 
-/// A stream to the exarchate `run` at `place`, for an app, whose window heals from the start.
+/// A stream to `exarchate` at `place`, for an app, whose window heals from the start.
 ///
 /// # Errors
-/// There is no such place, or `run` is no exarchate's name.
+/// There is no such place, or `exarchate` is no exarchate's name.
 pub fn reach(
     place: &str,
-    run: &str,
+    exarchate: &str,
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Result<Opening, String> {
     // It becomes a word of a command line there.
-    if parse_dir_name(run).is_none() {
-        return Err(format!("{run:?} is no exarchate's name"));
+    if parse_dir_name(exarchate).is_none() {
+        return Err(format!("{exarchate:?} is no exarchate's name"));
     }
     let machine = Machine::at(place)?;
     let notify = Arc::new(notify);
     let told = Arc::clone(&notify);
-    let opening = (machine.dial(run))
-        .and_then(|ends| Opening::on(ends, machine.replica(run), move || told()))
+    let opening = (machine.dial(exarchate))
+        .and_then(|ends| Opening::on(ends, machine.replica(exarchate), move || told()))
         .map_err(|why| format!("It could not be opened: {why}"))?;
-    let redial = machine.redial(run, notify);
+    let redial = machine.redial(exarchate, notify);
     Ok(Opening { redial, ..opening })
 }
 
@@ -357,20 +366,21 @@ fn listed(place: &Place, asks: bool) -> io::Result<Vec<(String, Option<String>)>
     if !asks {
         link.limit();
     }
-    let mut runs = Vec::new();
+    let mut found = Vec::new();
     for line in BufReader::new(link).lines() {
         let line = line?;
         let line = line.trim_start();
         if line == END {
-            return Ok(runs);
+            return Ok(found);
         }
-        let run = (line.split_once(' ')).filter(|(run, _)| parse_dir_name(run).is_some());
-        let Some((run, greeting)) = run else {
+        let exarchate =
+            (line.split_once(' ')).filter(|(exarchate, _)| parse_dir_name(exarchate).is_some());
+        let Some((exarchate, greeting)) = exarchate else {
             let said = one_line(line);
             return Err(io::Error::other(format!("it answers with {said:?}")));
         };
         let greeting = (!greeting.is_empty()).then(|| greeting.to_owned());
-        runs.push((run.to_owned(), greeting));
+        found.push((exarchate.to_owned(), greeting));
     }
     Err(io::Error::other(
         "the link ended before the list of its exarchates did",
@@ -425,12 +435,12 @@ impl LiveExarchate {
 /// `exarch list`.
 pub(crate) fn list(at: Option<String>) -> Result<(), String> {
     let machine = Machine::named(at)?;
-    let runs = machine.living(true)?;
-    if runs.is_empty() {
+    let living = machine.living(true)?;
+    if living.is_empty() {
         ral_core::errln!("no exarchate lives {}", machine.there());
     }
-    for run in &runs {
-        ral_core::outln!("{}", run.line());
+    for exarchate in &living {
+        ral_core::outln!("{}", exarchate.line());
     }
     Ok(())
 }
@@ -443,12 +453,12 @@ pub(crate) fn restored(log: &WindowLog) -> &'static str {
     }
 }
 
-/// What to say of the dissolved run. Where it can be resumed, returns once its lock
+/// What to say of the dissolved exarchate. Where it can be resumed, returns once its lock
 /// has had a chance to come free.
-pub(crate) fn dissolved(run: &str, log: &WindowLog) -> String {
+pub(crate) fn dissolved(dir: &str, log: &WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if log.said() {
-        let _ = ExarchateDir::named(run.as_ref())
+        let _ = ExarchateDir::named(dir.as_ref())
             .map(|it| ExarchateLock::by(&it.dir, ExarchateLock::deadline()));
     }
     format!("The exarchate is dissolved{}.", restored(log))

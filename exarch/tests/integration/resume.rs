@@ -29,8 +29,8 @@ impl ScriptedHome {
 
     /// The folder of the one whose log says `words`.
     fn saying(&self, words: &str) -> PathBuf {
-        let says = |run: &PathBuf| {
-            std::fs::read_to_string(run.join("record.jsonl")).is_ok_and(|log| log.contains(words))
+        let says = |dir: &PathBuf| {
+            std::fs::read_to_string(dir.join("record.jsonl")).is_ok_and(|log| log.contains(words))
         };
         self.home.folders().into_iter().find(says).expect("a log")
     }
@@ -264,8 +264,8 @@ fn no_confined_agent_changes_a_log() {
 fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone_or_a_link() {
     let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
-    let run = here.saying("marmalade");
-    let resume = ["--resume", run.to_str().unwrap()];
+    let dir = here.saying("marmalade");
+    let resume = ["--resume", dir.to_str().unwrap()];
     let (work, moved) = (
         here.home.path().join("work"),
         here.home.path().join("moved"),
@@ -276,7 +276,7 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
     quit(window);
 
     std::fs::rename(&work, &moved).unwrap();
-    let typed = format!("exarch --resume '{}' --base dangerous", run.display());
+    let typed = format!("exarch --resume '{}' --base dangerous", dir.display());
     let refused = |from: &Path| {
         let (well, told) = Pane::open(here.exarch(&resume).current_dir(from)).ended();
         assert!(!well && told.contains(&typed), "{told}");
@@ -454,8 +454,8 @@ fn one_that_lives_at_a_place_is_resumed_by_the_flags_that_a_dead_one_needs() {
     declare(here.home.path(), &[EXARCH.to_owned()], "/", &here.model);
     let at = ["--at", "there"];
     said(here.done(&[&at[..], &FAKE, &["--detach", "--prompt", "marmalade"]].concat()));
-    let run = here.saying("marmalade");
-    let window = &["--resume", run.to_str().unwrap()];
+    let dir = here.saying("marmalade");
+    let window = &["--resume", dir.to_str().unwrap()];
     let window = Pane::open(&mut here.exarch(&[&at[..], window].concat()));
     window.shows("marmalade");
     quit(window);
@@ -465,13 +465,13 @@ fn one_that_lives_at_a_place_is_resumed_by_the_flags_that_a_dead_one_needs() {
 fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
     let here = ScriptedHome::new();
     let mut window = here.talk("marmalade");
-    let run = here.saying("marmalade");
-    let pid = run.to_str().unwrap().rsplit('-').next().unwrap();
+    let dir = here.saying("marmalade");
+    let pid = dir.to_str().unwrap().rsplit('-').next().unwrap();
     kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     let (well, told) = window.ended();
-    let restore = format!("exarch --resume '{}'", run.display());
+    let restore = format!("exarch --resume '{}'", dir.display());
     assert!(!well && told.contains(&restore), "{told}");
-    let window = Pane::open(&mut here.exarch(&["--resume", run.to_str().unwrap()]));
+    let window = Pane::open(&mut here.exarch(&["--resume", dir.to_str().unwrap()]));
     window.shows("marmalade");
     quit(window);
 }
@@ -521,8 +521,8 @@ fn a_chat_is_resumed_as_a_chat_by_its_flag_and_from_the_menu_of_another() {
     window.shows("answer0");
     quit(window);
 
-    let run = here.saying("marmalade");
-    let refused = here.done(&["--resume", run.to_str().unwrap(), "--detach"]);
+    let dir = here.saying("marmalade");
+    let refused = here.done(&["--resume", dir.to_str().unwrap(), "--detach"]);
     let told = String::from_utf8_lossy(&refused.stderr);
     assert!(told.contains("it is a chat"), "{told}");
     assert!(told.contains("resume it with --chat"), "{told}");

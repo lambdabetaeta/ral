@@ -240,15 +240,15 @@ impl Stream {
         }
     }
 
-    /// Read the fixed run information from the greeting.
-    fn run_info(&mut self) -> Value {
+    /// Read the fixed information from the greeting.
+    fn info(&mut self) -> Value {
         let mut greeting: Value = serde_json::from_str(&self.until(r#"{"greeting""#)).unwrap();
         greeting["greeting"]["run_info"].take()
     }
 
     /// Its folder.
     fn greeted(&mut self) -> PathBuf {
-        self.run_info()["run"].as_str().unwrap().into()
+        self.info()["run"].as_str().unwrap().into()
     }
 
     fn close(&mut self) {
@@ -267,8 +267,8 @@ impl Drop for Stream {
     }
 }
 
-fn name(run: &Path) -> String {
-    run.file_name().unwrap().to_str().unwrap().to_owned()
+fn name(dir: &Path) -> String {
+    dir.file_name().unwrap().to_str().unwrap().to_owned()
 }
 
 fn model(home: &Home) -> Model {
@@ -297,16 +297,16 @@ fn an_exarchate_with_words_outlives_its_starter_and_is_quit_from_another_window(
     });
     declare(home.path(), &["none".into()], "/", &model);
     let mut starter = Stream::serve(&home);
-    let run = name(&starter.greeted());
+    let name = name(&starter.greeted());
     starter.post("marmalade");
     starter.until("parsnip");
     starter.close();
     std::thread::sleep(Duration::from_millis(500));
     assert!(starter.child.try_wait().unwrap().is_none());
-    assert!(home.listed().contains(&run));
-    let mut other = Stream::open(&mut home.exarch(&["window", &run]));
+    assert!(home.listed().contains(&name));
+    let mut other = Stream::open(&mut home.exarch(&["window", &name]));
     other.greeted();
-    // Interrupting the starter leaves the established run working.
+    // Interrupting the starter leaves the established exarchate working.
     other.post("again");
     other.until("turnip");
     other.send(r#"{"quit":{}}"#);
@@ -405,7 +405,7 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
         .env("GONE_API_KEY", GONE)
         .env("EXARCH_KEYS", "FAKE_API_KEY,GONE_API_KEY");
     let mut starter = Stream::open(&mut command);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     #[cfg(target_os = "linux")]
     match std::fs::read(format!("/proc/{}/environ", starter.child.id())) {
         Ok(environ) => {
@@ -418,7 +418,7 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
     starter.post("print the environment");
     starter.until("parsnip");
     // Its account, whose key is in no store, is there for whoever asks.
-    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&dir)]));
     other.greeted();
     for window in [&mut starter, &mut other] {
         window.send(r#"{"ask":{"number":1,"question":"models"}}"#);
@@ -432,7 +432,7 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
         window.send(r#"{"ask":{"number":3,"question":"limits"}}"#);
         window.until(r#"["fake",{"Ok":[]}]"#);
     }
-    let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    let log = std::fs::read_to_string(dir.join("record.jsonl")).unwrap();
     // The agent's command has printed its environment there.
     assert!(
         model.heard().contains("XDG_STATE_HOME"),
@@ -454,13 +454,13 @@ fn a_link_speaks_before_the_exarchate_greets_and_while_that_takes_long() {
     let home = Home::new();
     // It is asked for nothing, and only makes the folder.
     home.listed();
-    let run = "2026-12-24-101502-4711";
+    let name = "2026-12-24-101502-4711";
     let socket = home
         .at(".local/state/exarch/windows")
-        .join(format!("{run}.sock"));
+        .join(format!("{name}.sock"));
     let _mute = std::os::unix::net::UnixListener::bind(socket).unwrap();
     let mut link = home
-        .exarch(&["window", run])
+        .exarch(&["window", name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -488,16 +488,19 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
     let told = String::from_utf8_lossy(&done.stderr);
     assert_eq!(told.matches("AGENTS.md").count(), 1, "{told}");
     let said = String::from_utf8(done.stdout).unwrap();
-    let run = said.trim_end().strip_prefix("work ").expect("its folder");
+    let name = said.trim_end().strip_prefix("work ").expect("its folder");
     let folders = home.folders();
-    let folder = folders.iter().find(|folder| name(folder) == run).unwrap();
+    let folder = folders
+        .iter()
+        .find(|folder| self::name(folder) == name)
+        .unwrap();
     let log = std::fs::read_to_string(folder.join("record.jsonl")).unwrap();
     assert!(log.contains("quince-7c1d"), "{log}");
-    assert!(home.listed().contains(run));
+    assert!(home.listed().contains(name));
     #[cfg(target_os = "linux")]
     {
         // A fresh exarchate's folder is named after its own process.
-        let pid = run.split('-').nth(4).expect("a pid in the name");
+        let pid = name.split('-').nth(4).expect("a pid in the name");
         let lines: Vec<_> = (std::iter::once(pid))
             .filter_map(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
             .map(|line| String::from_utf8_lossy(&line).into_owned())
@@ -590,8 +593,8 @@ fn without_a_socket_an_exarchate_is_its_starters_alone() {
     };
 
     let mut starter = Stream::open(&mut exarch(&["--serve"]));
-    let run_info = starter.run_info();
-    let why = run_info["alone"].as_str().expect("it is told");
+    let info = starter.info();
+    let why = info["alone"].as_str().expect("it is told");
     assert!(why.contains("XDG_STATE_HOME"), "{why}");
     starter.post("marmalade");
     starter.until("parsnip");
@@ -626,7 +629,7 @@ fn an_exarchate_whose_first_words_never_came_ends_with_its_starter() {
         (home
             .folders()
             .iter()
-            .any(|run| run.join("record.jsonl").exists()))
+            .any(|dir| dir.join("record.jsonl").exists()))
         .then_some(())
     });
     starter.kill().unwrap();
@@ -642,7 +645,7 @@ fn a_resumed_exarchate_whose_words_never_came_ends_with_its_starter() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
     starter.send(r#"{"quit":{}}"#);
@@ -651,12 +654,12 @@ fn a_resumed_exarchate_whose_words_never_came_ends_with_its_starter() {
     assert!(starter.ended());
     let mut woken = Stream::open(
         home.exarch(&["--serve", "--detach", "--words-follow", "--resume"])
-            .arg(&run),
+            .arg(&dir),
     );
     woken.greeted();
     woken.close();
     assert!(woken.ended());
-    assert!(!held(&run));
+    assert!(!held(&dir));
 }
 
 #[test]
@@ -704,12 +707,12 @@ fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
         exarch
     };
     let mut starter = Stream::open(exarch(&["--serve"]).args(FLAGS));
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("sleep 60");
     starter.child.kill().unwrap();
     starter.child.wait().unwrap();
-    let log = || std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    let log = || std::fs::read_to_string(dir.join("record.jsonl")).unwrap();
     let before = log();
     let scratch = std::fs::read_dir(home.at(".cache/exarch/scratch")).unwrap();
     let scratch = (scratch.flatten().map(|entry| entry.path()))
@@ -735,7 +738,7 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
     starter.send(
@@ -750,12 +753,12 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     assert!(starter.ended());
     let done = home
         .exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"])
-        .arg(&run)
+        .arg(&dir)
         .args(["--base", "dangerous"])
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
-    let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    let log = std::fs::read_to_string(dir.join("record.jsonl")).unwrap();
     assert!(log.contains("quince-7c1d"), "{log}");
 }
 
@@ -844,18 +847,18 @@ fn an_exarchate_left_alone_dissolves_itself_and_being_listed_does_not_keep_it() 
         home.exarch(&["--serve", "--exarchate-idle", "2s"])
             .args(FLAGS),
     );
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
     std::thread::sleep(PAST_IDLE);
-    assert!(held(&run), "a window holds it");
+    assert!(held(&dir), "a window holds it");
     starter.close();
-    assert!(home.listed().contains(&name(&run)));
+    assert!(home.listed().contains(&name(&dir)));
     soon("end of an exarchate that is only listed", || {
-        (!home.listed().contains(&name(&run))).then_some(())
+        (!home.listed().contains(&name(&dir))).then_some(())
     });
     assert!(starter.ended());
-    assert!(run.join("record.jsonl").exists(), "it can be restored");
+    assert!(dir.join("record.jsonl").exists(), "it can be restored");
 }
 
 #[test]
@@ -868,11 +871,11 @@ fn how_long_one_lives_is_read_from_config_ral_which_the_flag_overrides() {
     std::fs::write(&config, source).unwrap();
     let begin = |flags: &[&str]| {
         let mut starter = Stream::open(home.exarch(&["--serve"]).args(FLAGS).args(flags));
-        let run = starter.greeted();
+        let dir = starter.greeted();
         starter.post("marmalade");
         starter.until("parsnip");
         starter.close();
-        (starter, run)
+        (starter, dir)
     };
     let (_stays, never) = begin(&["--exarchate-idle", "never"]);
     let (mut goes, by_file) = begin(&[]);
@@ -897,12 +900,12 @@ fn a_command_in_the_background_keeps_an_exarchate_until_it_ends() {
         home.exarch(&["--serve", "--exarchate-idle", "2s"])
             .args(FLAGS),
     );
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
     starter.close();
     std::thread::sleep(PAST_IDLE);
-    assert!(held(&run), "the command still runs");
+    assert!(held(&dir), "the command still runs");
     assert!(starter.ended());
 }
 
@@ -924,10 +927,10 @@ fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
-    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&dir)]));
     other.greeted();
     // An empty variable of a script does not mean the only one there is.
     dissolve(&home, "").unwrap_err();
@@ -935,18 +938,18 @@ fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
     for mut window in [starter, other] {
         window.until(r#"{"ended""#);
     }
-    let told = dissolve(&home, &name(&run)).unwrap_err();
+    let told = dissolve(&home, &name(&dir)).unwrap_err();
     assert!(told.contains("`--resume` restores"), "{told}");
 
     let done = home
         .exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"])
-        .arg(&run)
+        .arg(&dir)
         .args(["--base", "dangerous"])
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
-    assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
-    assert!(!held(&run));
+    assert_eq!(dissolve(&home, &name(&dir)).as_deref(), Ok(DISSOLVED));
+    assert!(!held(&dir));
 }
 
 #[test]
@@ -955,12 +958,12 @@ fn dissolve_stops_one_at_work() {
     let model = Model::new(|_, _| "sleep 60".into());
     declare(home.path(), &["none".into()], "/", &model);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("sleep 60");
     // It would wait for a window that does not leave.
     starter.close();
-    assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
+    assert_eq!(dissolve(&home, &name(&dir)).as_deref(), Ok(DISSOLVED));
     assert!(starter.ended());
 }
 
@@ -972,13 +975,13 @@ fn dissolve_of_one_that_is_ending_already_waits_for_that() {
     let model = Model::new(|_, _| "sh -c 'trap \"\" TERM; echo ready; sleep 60'".into());
     declare(home.path(), &["none".into()], "/", &model);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("sleep 60");
     std::thread::sleep(Duration::from_secs(1));
     starter.send(r#"{"quit":{}}"#);
     std::thread::sleep(Duration::from_millis(50));
-    dissolve(&home, &name(&run)).unwrap();
+    dissolve(&home, &name(&dir)).unwrap();
     assert!(starter.ended());
 }
 
@@ -989,7 +992,7 @@ fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
     let pid = i32::try_from(starter.child.id()).unwrap();
@@ -998,9 +1001,9 @@ fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
     };
     signal(libc::SIGSTOP);
-    let told = dissolve(&home, &name(&run));
+    let told = dissolve(&home, &name(&dir));
     signal(libc::SIGCONT);
     let told = told.unwrap_err();
     assert!(told.contains("no greeting"), "{told}");
-    assert!(held(&run));
+    assert!(held(&dir));
 }

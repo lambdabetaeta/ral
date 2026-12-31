@@ -1,4 +1,4 @@
-//! The per-run host scratch, its binding, and its two locks.
+//! The per-exarchate host scratch, its binding, and its two locks.
 
 use super::{App, ExarchateLock};
 use crate::file_lock::FileLock;
@@ -21,7 +21,7 @@ use std::time::Instant;
 pub(crate) const BINDING: &str = "scratch";
 const NAMESPACE_LOCK: &str = ".scratch.lock";
 const LOCK_SUFFIX: &str = ".lock";
-const RUN_PREFIX: &str = "run-";
+const PREFIX: &str = "run-";
 const RETIRED_PREFIX: &str = "retired-";
 
 /// The engine reads this environment variable by name.
@@ -35,11 +35,11 @@ pub struct Scratch {
 }
 
 enum Hold {
-    Run {
+    Exarchate {
         root: OwnDir,
         item: String,
         lock: Option<FileLock>,
-        _run: ExarchateLock,
+        _exarchate_lock: ExarchateLock,
     },
     #[cfg(any(test, feature = "test-util"))]
     Test(TestDir),
@@ -49,11 +49,11 @@ enum Hold {
 impl Drop for Scratch {
     fn drop(&mut self) {
         match &mut self.hold {
-            Hold::Run {
+            Hold::Exarchate {
                 root,
                 item,
                 lock,
-                _run: _,
+                _exarchate_lock: _,
             } => {
                 let Ok(_namespace) = lock_namespace(root) else {
                     return;
@@ -99,11 +99,11 @@ struct Binding {
 }
 
 impl Scratch {
-    /// Make private scratch for `run` and publish its stable binding before starting.
+    /// Make private scratch for `dir` and publish its stable binding before starting.
     ///
     /// # Errors
     /// If the cache, scratch, binding or their locks cannot be prepared.
-    pub(crate) fn start(app: App, run: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
+    pub(crate) fn start(app: App, dir: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
         let root = cache(app)?.make_dir(BINDING)?;
         let (scratch, stem) = {
             let _namespace = lock_namespace(&root)?;
@@ -115,7 +115,7 @@ impl Scratch {
             root: root.path().to_owned(),
             stem,
         };
-        run.write_new(BINDING, &to_datum_vec(binding), Visibility::Private)?;
+        dir.write_new(BINDING, &to_datum_vec(binding), Visibility::Private)?;
         crate::crash::hit(crate::crash::Point::ScratchBound);
         Ok(scratch)
     }
@@ -126,18 +126,23 @@ impl Scratch {
     /// # Errors
     /// If the binding is invalid, the scratch is in use, or the old directory
     /// cannot be retired.
-    pub(crate) fn resumed(app: App, run: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
-        Self::check_resume(app, run)?.open(lock)
+    pub(crate) fn resumed(app: App, dir: &OwnDir, lock: ExarchateLock) -> io::Result<Self> {
+        Self::check_resume(app, dir)?.open(lock)
     }
 
     /// Validate the binding before provider setup, without creating anything.
-    pub(crate) fn check_resume(app: App, run: &OwnDir) -> io::Result<CheckedScratch> {
-        let Binding { stem, .. } = read_binding(app, run)?;
+    pub(crate) fn check_resume(app: App, dir: &OwnDir) -> io::Result<CheckedScratch> {
+        let Binding { stem, .. } = read_binding(app, dir)?;
         Ok(CheckedScratch { app, stem })
     }
 
-    fn bind(root: &OwnDir, run: ExarchateLock, stem: &str, replace: bool) -> io::Result<Self> {
-        let item = format!("{RUN_PREFIX}{stem}");
+    fn bind(
+        root: &OwnDir,
+        exarchate_lock: ExarchateLock,
+        stem: &str,
+        replace: bool,
+    ) -> io::Result<Self> {
+        let item = format!("{PREFIX}{stem}");
         let path = root.path().join(&item);
         let spelling = ral_core::path::utf8(&path).map_err(non_unicode)?.to_owned();
         let env = scratch_env(&path).map_err(non_unicode)?;
@@ -166,7 +171,7 @@ impl Scratch {
                 )
             })?;
         }
-        // Before anything is made, so that a full disk is cleared first, of this run's old one too.
+        // Before anything is made, so that a full disk is cleared first, of this one's old one too.
         if let Err(why) = sweep(root, &item) {
             ral_core::errln!("exarch: {why}");
         }
@@ -185,11 +190,11 @@ impl Scratch {
         Ok(Self {
             spelling,
             env,
-            hold: Hold::Run {
+            hold: Hold::Exarchate {
                 root: root.clone(),
                 item,
                 lock: Some(lock),
-                _run: run,
+                _exarchate_lock: exarchate_lock,
             },
         })
     }
@@ -257,7 +262,7 @@ impl Scratch {
     }
 }
 
-/// A run's shared scratch and engine marks at a place.
+/// An exarchate's shared scratch and engine marks at a place.
 /// Each keeper shares `lock` and locks its own mark.
 #[cfg(target_os = "linux")]
 pub(crate) struct SharedScratch {
@@ -271,11 +276,11 @@ impl SharedScratch {
     /// Scratch and marks expire after this long without a keeper.
     const STALE: Duration = Duration::from_hours(30 * 24);
 
-    /// Open or create the shared scratch for `run`.
-    pub(crate) fn enter(run: &str) -> io::Result<Self> {
+    /// Open or create the shared scratch for `name`.
+    pub(crate) fn enter(name: &str) -> io::Result<Self> {
         let root = cache(super::EXARCH)?.make_dir("places")?;
         let _namespace = lock_namespace(&root)?;
-        let item = format!("{RUN_PREFIX}{run}");
+        let item = format!("{PREFIX}{name}");
         for Entry { name, stat } in root.list()? {
             if let Some(old) = name.strip_suffix(LOCK_SUFFIX)
                 && old != item
@@ -298,7 +303,7 @@ impl SharedScratch {
         Ok(shared_scratch)
     }
 
-    /// The run's scratch, made if there is none, and whether this call made it.
+    /// The exarchate's scratch, made if there is none, and whether this call made it.
     pub(crate) fn scratch(&self) -> io::Result<(String, bool)> {
         let (scratch, made) = match self.dir.create_dir(BINDING) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (self.dir.dir(BINDING)?, false),
@@ -309,7 +314,8 @@ impl SharedScratch {
         Ok((path.to_owned(), made))
     }
 
-    /// A new mark for the engine `id`, locked for as long as this process lives. An id is used once.
+    /// A new mark for the engine `id`, locked for as long as this process lives. An id is used
+    /// once.
     pub(crate) fn claim(&self, id: &str) -> io::Result<File> {
         self.dir.write_new(id, b"", Visibility::Secret)?;
         let mark = self.dir.open_update(id)?;
@@ -327,8 +333,8 @@ impl SharedScratch {
         let _ = self.lock.set_modified(std::time::SystemTime::now());
     }
 
-    /// Clear the scratch as soon as no keeper of the run is here, and not at all if that takes
-    /// longer than `patience`. The marks stay.
+    /// Clear the scratch as soon as no keeper of the exarchate is here, and not at all if that
+    /// takes longer than `patience`. The marks stay.
     pub(crate) fn clear(self, patience: Duration) {
         let deadline = Instant::now() + patience;
         loop {
@@ -354,15 +360,15 @@ fn non_unicode(error: NotUtf8) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-fn read_binding(app: App, run: &OwnDir) -> io::Result<Binding> {
+fn read_binding(app: App, dir: &OwnDir) -> io::Result<Binding> {
     let invalid = |why| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{run}/{BINDING}: {why}"),
+            format!("{dir}/{BINDING}: {why}"),
         )
     };
     let binding: Binding =
-        from_datum_slice(&run.read(BINDING)?).map_err(|error| invalid(error.to_string()))?;
+        from_datum_slice(&dir.read(BINDING)?).map_err(|error| invalid(error.to_string()))?;
     if !valid_stem(&binding.stem) {
         return Err(invalid(
             "expected a scratch stem of 32 lowercase hex digits".into(),
@@ -374,7 +380,7 @@ fn read_binding(app: App, run: &OwnDir) -> io::Result<Binding> {
     let root = cache_path.join(BINDING);
     if root.as_os_str() != binding.root.as_os_str() {
         return Err(io::Error::other(format!(
-            "scratch for {run} was bound under {}, not {}; restore the original XDG cache setting",
+            "scratch for {dir} was bound under {}, not {}; restore the original XDG cache setting",
             shown(&binding.root),
             shown(&root)
         )));
@@ -391,7 +397,7 @@ fn lock_name(item: &str) -> String {
 }
 
 fn lock_namespace(root: &OwnDir) -> io::Result<FileLock> {
-    // Its holder may be deleting gigabytes of a dead run's caches.
+    // Its holder may be deleting gigabytes of a dead exarchate's caches.
     let limit = Duration::from_mins(1);
     FileLock::within(limit, root.open_write(NAMESPACE_LOCK)?).map_err(|error| match error {
         TryLockError::WouldBlock => io::Error::new(
@@ -438,7 +444,7 @@ pub(crate) fn random_stem() -> io::Result<String> {
 fn vacant_stem(root: &OwnDir) -> io::Result<String> {
     loop {
         let stem = random_stem()?;
-        let item = format!("{RUN_PREFIX}{stem}");
+        let item = format!("{PREFIX}{stem}");
         if root.try_stat(&item)?.is_none() && root.try_stat(&lock_name(&item))?.is_none() {
             return Ok(stem);
         }
@@ -455,14 +461,15 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Remove what `app`'s dead runs left in their scratch, or say why some of it is still there.
+/// Remove what `app`'s dead exarchates left in their scratch, or say why some of it is still there.
 pub(crate) fn sweep_dead(app: App) -> io::Result<Result<(), String>> {
     let root = cache(app)?.make_dir(BINDING)?;
     let _namespace = lock_namespace(&root)?;
     Ok(sweep(&root, ""))
 }
 
-/// Remove all that no run holds, but for `mine`, or say what the first of the rest is, and why.
+/// Remove all that no exarchate holds, but for `mine`, or say what the first of the rest is, and
+/// why.
 fn sweep(root: &OwnDir, mine: &str) -> Result<(), String> {
     let mut swept = Ok(());
     for Entry { name, stat } in root.list().map_err(|why| why.to_string())? {
@@ -492,10 +499,10 @@ fn sweep(root: &OwnDir, mine: &str) -> Result<(), String> {
 }
 
 fn is_item(name: &str) -> bool {
-    name.strip_prefix(RUN_PREFIX).is_some_and(valid_stem)
+    name.strip_prefix(PREFIX).is_some_and(valid_stem)
 }
 
-/// Remove `item`, unless a run holds it, and then its lock.
+/// Remove `item`, unless an exarchate holds it, and then its lock.
 fn sweep_item(root: &OwnDir, item: &str) -> io::Result<()> {
     let name = lock_name(item);
     let lock = match root.open_update(&name) {
@@ -614,14 +621,14 @@ mod tests {
         crate::tests::with_xdg_home(
             "app::scratch::tests::resume_refuses_a_held_item_then_replaces_only_its_stale_scratch",
             |home| {
-                let run = EXARCH.new_dir(home).unwrap().0;
+                let dir = EXARCH.new_dir(home).unwrap().0;
                 let other = EXARCH.new_dir(home).unwrap().0;
-                let start = |run| {
-                    Scratch::start(EXARCH, run, ExarchateLock::try_acquire(run).unwrap()).unwrap()
+                let start = |dir| {
+                    Scratch::start(EXARCH, dir, ExarchateLock::try_acquire(dir).unwrap()).unwrap()
                 };
-                let scratch = start(&run);
+                let scratch = start(&dir);
                 let neighbor = start(&other);
-                let binding = run.read(BINDING).unwrap();
+                let binding = dir.read(BINDING).unwrap();
                 let path = scratch.path().to_owned();
                 let item = path.file_name().unwrap().to_str().unwrap();
                 let root = cache(EXARCH).unwrap().dir(BINDING).unwrap();
@@ -632,7 +639,7 @@ mod tests {
                     .write_new("marker", b"crashed owner", Visibility::Private)
                     .unwrap();
                 let resume =
-                    || Scratch::resumed(EXARCH, &run, ExarchateLock::try_existing(&run).unwrap());
+                    || Scratch::resumed(EXARCH, &dir, ExarchateLock::try_existing(&dir).unwrap());
                 let held = lock_item(&root, item).unwrap();
                 let error = resume().err().expect("resume cannot steal an item lock");
                 assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -642,7 +649,7 @@ mod tests {
                 #[cfg(windows)]
                 drop((marker, stale));
 
-                let changed = Scratch::check_resume(crate::app::SYNOD, &run)
+                let changed = Scratch::check_resume(crate::app::SYNOD, &dir)
                     .err()
                     .expect("another app's cache is not this binding's");
                 assert!(
@@ -653,7 +660,7 @@ mod tests {
                 );
                 let resumed = resume().unwrap();
                 assert_eq!(resumed.path(), path);
-                assert_eq!(run.read(BINDING).unwrap(), binding);
+                assert_eq!(dir.read(BINDING).unwrap(), binding);
                 let fresh = root.dir(item).unwrap();
                 #[cfg(unix)]
                 {
@@ -676,7 +683,7 @@ mod tests {
                     "sweep must not disturb a held neighbor"
                 );
                 assert_eq!(
-                    ExarchateLock::try_existing(&run).err().unwrap().kind(),
+                    ExarchateLock::try_existing(&dir).err().unwrap().kind(),
                     io::ErrorKind::WouldBlock
                 );
             },
@@ -685,12 +692,12 @@ mod tests {
 
     #[test]
     fn drop_retires_under_both_locks_and_sweep_preserves_a_held_item() {
-        let run = OwnDir::for_test("scratch-run").unwrap();
+        let dir = OwnDir::for_test("scratch-exarchate").unwrap();
         let root = OwnDir::for_test("scratch-root").unwrap();
-        let lock = ExarchateLock::try_acquire(&run).unwrap();
+        let lock = ExarchateLock::try_acquire(&dir).unwrap();
         let ns = lock_namespace(&root).unwrap();
         let stem = vacant_stem(&root).unwrap();
-        let item = format!("{RUN_PREFIX}{stem}");
+        let item = format!("{PREFIX}{stem}");
         let scratch = Scratch::bind(&root, lock, &stem, false).unwrap();
         sweep(&root, "").unwrap();
         assert!(root.try_stat(&item).unwrap().is_some());
@@ -702,7 +709,7 @@ mod tests {
         drop(scratch);
         assert!(root.try_stat(&item).unwrap().is_none());
         assert!(root.try_stat(&lock_name(&item)).unwrap().is_none());
-        ExarchateLock::try_existing(&run).unwrap();
+        ExarchateLock::try_existing(&dir).unwrap();
         let _ns = lock_namespace(&root).unwrap();
         sweep(&root, "").unwrap();
         assert_eq!(root.list().unwrap().len(), 1);

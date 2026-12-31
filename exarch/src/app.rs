@@ -1,4 +1,4 @@
-//! The apps and their managed run directories.
+//! The apps and their managed exarchate directories.
 
 mod scratch;
 mod slug;
@@ -25,16 +25,16 @@ pub(crate) const WINDOWS: &str = "windows";
 /// The folder of an app's virtual machines, in its state directory.
 pub(crate) const MACHINES: &str = "machines";
 
-/// The one published record of a run.
+/// The one published record of an exarchate.
 pub const RECORD: &str = "record.jsonl";
 
 /// The board's file, beside [`RECORD`].
 pub(crate) const BOARD: &str = "board.sqlite";
-/// Log of engine links and consoles in the run directory.
+/// Log of engine links and consoles in the exarchate directory.
 pub(crate) const ENGINE_LOG: &str = "engine.log";
-/// The folder, in the run directory, of the files given to the user.
+/// The folder, in the exarchate directory, of the files given to the user.
 pub(crate) const FILES: &str = "files";
-/// Stderr log in the run directory or attached window's cache.
+/// Stderr log in the exarchate directory or attached window's cache.
 pub(crate) const STDERR_LOG: &str = "stderr.log";
 /// Console log for a served exarchate's stdout.
 pub(crate) const STDOUT_LOG: &str = "stdout.log";
@@ -52,14 +52,14 @@ impl ExarchateLock {
     ///
     /// # Errors
     /// `WouldBlock` while another exarch holds it, or a file error.
-    pub(crate) fn try_acquire(run: &OwnDir) -> io::Result<Self> {
-        Self::taken(run, FileLock::attempt(run.open_write(LOCK)?))
+    pub(crate) fn try_acquire(dir: &OwnDir) -> io::Result<Self> {
+        Self::taken(dir, FileLock::attempt(dir.open_write(LOCK)?))
     }
 
     /// As [`Self::by`], but at once.
     #[cfg(test)]
-    pub(crate) fn try_existing(run: &OwnDir) -> io::Result<Self> {
-        Self::taken(run, FileLock::attempt(run.open_update(LOCK)?))
+    pub(crate) fn try_existing(dir: &OwnDir) -> io::Result<Self> {
+        Self::taken(dir, FileLock::attempt(dir.open_update(LOCK)?))
     }
 
     /// By when an exarch that is ending now has let its lock go. A command takes this once and
@@ -68,20 +68,20 @@ impl ExarchateLock {
         Instant::now() + MOMENT
     }
 
-    /// Lock an existing run without creating its lock file; its holder has until `deadline` to
-    /// let go.
-    pub(crate) fn by(run: &OwnDir, deadline: Instant) -> io::Result<Self> {
-        let lock = run.open_update(LOCK)?;
+    /// Lock an existing exarchate without creating its lock file; its holder has until `deadline`
+    /// to let go.
+    pub(crate) fn by(dir: &OwnDir, deadline: Instant) -> io::Result<Self> {
+        let lock = dir.open_update(LOCK)?;
         let left = deadline.saturating_duration_since(Instant::now());
-        Self::taken(run, FileLock::within(left, lock))
+        Self::taken(dir, FileLock::within(left, lock))
     }
 
-    fn taken(run: &OwnDir, lock: Result<FileLock, TryLockError>) -> io::Result<Self> {
+    fn taken(dir: &OwnDir, lock: Result<FileLock, TryLockError>) -> io::Result<Self> {
         match lock {
             Ok(lock) => Ok(Self { _lock: lock }),
             Err(TryLockError::WouldBlock) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                format!("{run} is in use by another exarch"),
+                format!("{dir} is in use by another exarch"),
             )),
             Err(TryLockError::Error(error)) => Err(error),
         }
@@ -106,7 +106,7 @@ pub const SYNOD: App = App {
     name: "synod",
     config_file: "providers.ral",
 };
-/// Applications sharing the run format and requiring credential isolation.
+/// Applications sharing the exarchate format and requiring credential isolation.
 pub const APPS: &[App] = &[EXARCH, SYNOD];
 
 impl App {
@@ -155,7 +155,7 @@ impl App {
         }
     }
 
-    /// The project folder of the state that holds the run `name`.
+    /// The project folder of the state that holds the exarchate `name`.
     pub(crate) fn project_of(self, name: &str) -> Result<Option<OwnDir>, OwnError> {
         let Some(state) = OwnDir::xdg_existing(self.name, XdgKind::State)? else {
             return Ok(None);
@@ -167,7 +167,7 @@ impl App {
         Ok(state.list()?.into_iter().find_map(found))
     }
 
-    /// Directory of the application's run sockets.
+    /// Directory of the application's exarchate sockets.
     pub(crate) fn windows_dir(self) -> Option<PathBuf> {
         self.xdg_dir(XdgKind::State)
             .map(|state| state.join(WINDOWS))
@@ -200,7 +200,7 @@ impl App {
         self.own(XdgKind::State)?.secret_dir(MACHINES)
     }
 
-    /// Create a run with a vacant name, sync the held project directory, and take its lock.
+    /// Create an exarchate with a vacant name, sync the held project directory, and take its lock.
     /// Windows does not certify the directory entry across power loss.
     ///
     /// # Errors
@@ -211,15 +211,15 @@ impl App {
             new_dir_in(&project, now_secs(), std::process::id())
         };
         // Another that leaves without a log takes the project's empty folder with it.
-        let run = make()
+        let dir = make()
             .or_else(|e| match e.kind() {
                 io::ErrorKind::NotFound => make(),
                 _ => Err(e),
             })
             .map_err(|e| format!("could not make a log folder for this exarchate: {e}"))?;
-        let lock = ExarchateLock::try_acquire(&run)
-            .map_err(|e| format!("could not lock the log folder {run}: {e}"))?;
-        Ok((run, lock))
+        let lock = ExarchateLock::try_acquire(&dir)
+            .map_err(|e| format!("could not lock the log folder {dir}: {e}"))?;
+        Ok((dir, lock))
     }
 }
 
@@ -274,15 +274,15 @@ fn new_dir_in(project: &OwnDir, stamp: u64, pid: u32) -> Result<OwnDir, OwnError
                 suffix = suffix.checked_add(1).ok_or(error)?;
             }
             result => {
-                let run = result?;
+                let dir = result?;
                 project.sync()?;
-                return Ok(run);
+                return Ok(dir);
             }
         }
     }
 }
 
-/// Run directory names, newest first. Publication and eligibility are checked under the lock.
+/// Exarchate directory names, newest first. Publication and eligibility are checked under the lock.
 pub(crate) fn resume_candidates(project: &OwnDir) -> Result<Vec<String>, OwnError> {
     let mut candidates = project
         .list()?
@@ -303,7 +303,7 @@ pub(crate) fn resume_candidates(project: &OwnDir) -> Result<Vec<String>, OwnErro
         .collect())
 }
 
-/// A run held through its owning state and project directories.
+/// An exarchate held through its owning state and project directories.
 pub(crate) struct ExarchateDir {
     pub(crate) app: App,
     pub(crate) state: OwnDir,
@@ -312,7 +312,7 @@ pub(crate) struct ExarchateDir {
 }
 
 impl ExarchateDir {
-    /// Read-only resolution of a user-supplied run directory or its record name.
+    /// Read-only resolution of a user-supplied exarchate directory or its record name.
     pub(crate) fn named(target: &Path) -> Result<Self, String> {
         let invalid = || {
             format!(
@@ -333,12 +333,12 @@ impl ExarchateDir {
             else {
                 continue;
             };
-            let run = match state.within(dir) {
-                Ok(run) => run,
+            let found = match state.within(dir) {
+                Ok(found) => found,
                 Err(OwnError::Outside { .. }) => continue,
                 Err(error) => return Err(error.to_string()),
             };
-            let names = run
+            let names = found
                 .position()
                 .relative_to(state.position())
                 .ok_or_else(invalid)?;
@@ -352,8 +352,8 @@ impl ExarchateDir {
             };
             let project = state.dir(&text(project_name)?).map_err(|e| e.to_string())?;
             let held = project.dir(&text(dir_name)?).map_err(|e| e.to_string())?;
-            if !held.same_directory(&run) {
-                return Err(format!("{run} changed while opening it; retry"));
+            if !held.same_directory(&found) {
+                return Err(format!("{found} changed while opening it; retry"));
             }
             return Ok(Self {
                 app,
@@ -384,7 +384,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn run_names_round_trip_and_sort_a_same_second_suffix_numerically() {
+    fn dir_names_round_trip_and_sort_a_same_second_suffix_numerically() {
         let stamp = civil_stamp("2026-08-13-120000").unwrap();
         for suffix in [0, 1, 10] {
             let name = dir_name(stamp, 42, suffix);
@@ -393,20 +393,20 @@ mod tests {
         for bad in [
             "2026-08-13-120000-42-0",
             "2026-08-13-120000-42-01",
-            "not-a-run",
+            "not-an-exarchate",
         ] {
             assert!(parse_dir_name(bad).is_none(), "{bad}");
         }
     }
 
     #[test]
-    fn run_creation_never_reopens_a_name_and_discovery_does_not_inspect_records() {
-        let project = OwnDir::for_test("run-names").unwrap();
+    fn dir_creation_never_reopens_a_name_and_discovery_does_not_inspect_records() {
+        let project = OwnDir::for_test("dir-names").unwrap();
         let stamp = civil_stamp("2026-08-13-120000").unwrap();
         let first = new_dir_in(&project, stamp, 42).unwrap();
         let second = new_dir_in(&project, stamp, 42).unwrap();
         assert!(!first.same_directory(&second));
-        project.make_dir("not-a-run").unwrap();
+        project.make_dir("not-an-exarchate").unwrap();
         assert_eq!(
             resume_candidates(&project).unwrap(),
             ["2026-08-13-120000-42-1", "2026-08-13-120000-42",]
@@ -414,13 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn existing_run_lock_never_creates_and_is_exclusive_until_released() {
-        let run = OwnDir::for_test("run-lock").unwrap();
-        let lock_error = || ExarchateLock::try_existing(&run).err().unwrap().kind();
+    fn existing_exarchate_lock_never_creates_and_is_exclusive_until_released() {
+        let dir = OwnDir::for_test("exarchate-lock").unwrap();
+        let lock_error = || ExarchateLock::try_existing(&dir).err().unwrap().kind();
         assert_eq!(lock_error(), io::ErrorKind::NotFound);
-        let first = ExarchateLock::try_acquire(&run).unwrap();
+        let first = ExarchateLock::try_acquire(&dir).unwrap();
         assert_eq!(lock_error(), io::ErrorKind::WouldBlock);
         drop(first);
-        ExarchateLock::try_existing(&run).unwrap();
+        ExarchateLock::try_existing(&dir).unwrap();
     }
 }

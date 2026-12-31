@@ -1,4 +1,4 @@
-//! The flow of a launch, from the parsed command line until the run is over.
+//! The flow of a launch, from the parsed command line until the exarchate is over.
 
 mod configs;
 mod watch;
@@ -141,8 +141,8 @@ pub(crate) fn dispatch(
             }
             cli::Command::List { at } => window::attach::list(at),
             cli::Command::Dissolve { name } => {
-                let run = Machine::Here(app::EXARCH).chosen(Some(&name))?;
-                window::dissolve(app::EXARCH, &run)
+                let name = Machine::Here(app::EXARCH).chosen(Some(&name))?;
+                window::dissolve(app::EXARCH, &name)
                     .map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
             }
             cli::Command::Window { exarchate } => window::attach::window(exarchate.as_deref()),
@@ -152,17 +152,17 @@ pub(crate) fn dispatch(
         let words = cli::load_seed(c.prompt, c.launch.file.take())?;
         let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
         let deadline = app::ExarchateLock::deadline();
-        let run = resumed_run(&c.launch, &here, deadline)?;
-        let folder = (!product.shells.is_app()).then(|| exarchates::works_in(run.as_ref(), &here));
-        if let Some(run) = &run {
-            exarchates::released(run, deadline)?;
+        let dir = resumed_dir(&c.launch, &here, deadline)?;
+        let folder = (!product.shells.is_app()).then(|| exarchates::works_in(dir.as_ref(), &here));
+        if let Some(dir) = &dir {
+            exarchates::released(dir, deadline)?;
         }
         let store = product
             .accounts(folder.as_ref(), Some(&c.launch))?
             .swept()?;
         // One that waits for words is not to outlive a starter who goes before they are heard.
         let mut flags = cli::again(matches, &["prompt", "file", "resume"]);
-        flags.extend(run.as_ref().map(resume_flag));
+        flags.extend(dir.as_ref().map(resume_flag));
         if words.is_some() {
             flags.push("--words-follow".into());
         }
@@ -174,8 +174,8 @@ pub(crate) fn dispatch(
     launch(product, c.launch, mode, c.prompt)
 }
 
-/// The run that the `--resume` of a launch from `here` means.
-fn resumed_run(
+/// The exarchate that the `--resume` of a launch from `here` means.
+fn resumed_dir(
     launch: &cli::Launch,
     here: &CwdPath,
     deadline: Instant,
@@ -184,8 +184,8 @@ fn resumed_run(
         return Ok(None);
     };
     let (here, location) = (here.as_path(), launch.location());
-    let (_, run) = exarchates::chosen(here, target.as_deref(), false, &location, deadline)?;
-    Ok(Some(run))
+    let (_, dir) = exarchates::chosen(here, target.as_deref(), false, &location, deadline)?;
+    Ok(Some(dir))
 }
 
 /// The grants that the config files give the shells of `product`.
@@ -393,8 +393,8 @@ type Reach = (McpServers, McpToken);
 
 /// Which MCP servers shells may call: those that the config files as they now hold, what was
 /// `approved` of the folders given, and `--extend` name; and any under `dangerous`, of which those
-/// `saved` are told. None `offline`. Shells `away`, in a machine or at a place, call only those that
-/// have a token.
+/// `saved` are told. None `offline`. Shells `away`, in a machine or at a place, call only those
+/// that have a token.
 fn reach(
     process: &Process,
     sandbox: &policy::Sandbox,
@@ -477,7 +477,7 @@ struct Process {
     granted: Vec<policy::CapabilityFile>,
     mcp_servers: BTreeSet<Address>,
     stores: ProviderStores,
-    /// The cancellation scope that receives signals until the run takes over.
+    /// The cancellation scope that receives signals until the exarchate takes over.
     stop: ScopeNode,
     /// A served exarchate's pipes to its starter, taken when serving begins.
     /// Closing the starter's end cancels `stop`.
@@ -489,7 +489,7 @@ type StarterPipes = (PipeReader, File);
 
 impl Process {
     /// The accounts, and what the project of `folder` runs on. With no screen to pick a model on, a
-    /// new run that has none ends here.
+    /// new exarchate that has none ends here.
     fn opened(
         &self,
         on: &cli::ModelFlags,
@@ -556,8 +556,8 @@ fn run_local(
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, cwd.as_path(), mode)?;
-    let scratch = scratch_of(product.app, bound, &run, lock)?;
+    let (_unbegun, dir, lock, resumed, log) = dir_of(product.app, resume, cwd.as_path(), mode)?;
+    let scratch = scratch_of(product.app, bound, &dir, lock)?;
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, &process.granted, own)
         .map_err(|e| e.with_hints(kept).plain())?;
@@ -599,7 +599,7 @@ fn run_local(
         log: Cell::new(log),
         c,
         mode,
-        run: &run,
+        dir: &dir,
         opened,
         disk_warn_bytes,
         search,
@@ -638,8 +638,8 @@ fn run_given(
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = process.opened(&c.on, &project, resume.is_some(), mode)?;
-    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, &project, mode)?;
-    let scratch = scratch_of(product.app, bound, &run, lock)?;
+    let (_unbegun, dir, lock, resumed, log) = dir_of(product.app, resume, &project, mode)?;
+    let scratch = scratch_of(product.app, bound, &dir, lock)?;
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
     let here = folders::HostShells {
@@ -661,7 +661,7 @@ fn run_given(
         log: Cell::new(log),
         c,
         mode,
-        run: &run,
+        dir: &dir,
         opened,
         disk_warn_bytes,
         search,
@@ -679,14 +679,14 @@ type Shared = Mutex<Box<dyn agent::FolderHost>>;
 fn scratch_of(
     app: app::App,
     bound: Option<app::CheckedScratch>,
-    run: &OwnDir,
+    dir: &OwnDir,
     lock: app::ExarchateLock,
 ) -> Result<Arc<app::Scratch>, String> {
     let scratch = match bound {
         Some(bound) => bound.open(lock),
-        None => app::Scratch::start(app, run, lock),
+        None => app::Scratch::start(app, dir, lock),
     };
-    (scratch.map(Arc::new)).map_err(|why| format!("scratch for {run}: {why}"))
+    (scratch.map(Arc::new)).map_err(|why| format!("scratch for {dir}: {why}"))
 }
 
 /// [`Host::start`] or [`Host::resume`], short of the configuration, the prompt and the engine.
@@ -696,15 +696,15 @@ type StartFn<'a> = Box<
 
 type StartedHost = (Host, Vec<(AgentId, PostId)>);
 
-/// The validated record, admitted state and options for a claimed run.
+/// The validated record, admitted state and options for a claimed exarchate.
 type ResumeInput = (
     recover::ValidatedTree,
     recover::ResumeEvidence,
     recover::ResumeOptions,
 );
 
-/// Bound in this order, so that they fall in the other: stderr is the person's again, and the run is
-/// let go, before its folder is cleared and what the log had is told.
+/// Bound in this order, so that they fall in the other: stderr is the person's again, and the
+/// exarchate is let go, before its folder is cleared and what the log had is told.
 type DirParts = (
     Option<exarchates::NewDir>,
     OwnDir,
@@ -713,11 +713,11 @@ type DirParts = (
     Option<Log>,
 );
 
-/// A served exarchate's stderr, on the run's log, and how long that was before.
+/// A served exarchate's stderr, on its log, and how long that was before.
 type Log = (redirect::Stderr, usize);
 
-/// The run that `resume` opens again, or a new one of the project at `cwd`. A served one's stderr
-/// goes to its log, and a detached one that no window could come to is refused here.
+/// The exarchate that `resume` opens again, or a new one of the project at `cwd`. A served one's
+/// stderr goes to its log, and a detached one that no window could come to is refused here.
 fn dir_of(
     app: app::App,
     resume: Option<Resume>,
@@ -725,27 +725,27 @@ fn dir_of(
     mode: Frontend,
 ) -> Result<DirParts, String> {
     // In this order, so that a refusal drops the lock before the folder is cleared.
-    let (unbegun, run, lock, from) = if let Some(resume) = resume {
+    let (unbegun, dir, lock, from) = if let Some(resume) = resume {
         let from = (resume.tree, resume.admitted, resume.options);
         (None, resume.run, resume.lock, Some(from))
     } else {
         exarchates::sweep_unbegun(app, cwd);
-        let (run, lock) = app.new_dir(cwd)?;
-        (exarchates::NewDir::of(app, cwd, &run), run, lock, None)
+        let (dir, lock) = app.new_dir(cwd)?;
+        (exarchates::NewDir::of(app, cwd, &dir), dir, lock, None)
     };
     let mut log = None;
     if let Frontend::Served { detached, .. } = mode {
-        let had = run.read(app::STDERR_LOG).map_or(0, |log| log.len());
-        let stderr = redirect::stderr_to(&run)
-            .map_err(|why| format!("could not redirect the output for {run}: {why}"))?;
+        let had = dir.read(app::STDERR_LOG).map_or(0, |log| log.len());
+        let stderr = redirect::stderr_to(&dir)
+            .map_err(|why| format!("could not redirect the output for {dir}: {why}"))?;
         log = Some((stderr, had));
         if detached {
-            window::socket::Socket::bind(app, &name_of(&run)).map_err(|why| {
+            window::socket::Socket::bind(app, &name_of(&dir)).map_err(|why| {
                 format!("no window could ever come to a detached exarchate: {why}")
             })?;
         }
     }
-    Ok((unbegun, run, lock, from, log))
+    Ok((unbegun, dir, lock, from, log))
 }
 
 /// The accounts of a launch, and what it is to run on.
@@ -757,11 +757,11 @@ struct LaunchAccounts {
     roles: provider::roles::Roles,
 }
 
-/// A launch that has its run's folder, until that run is over.
+/// A launch that has its exarchate's folder, until that exarchate is over.
 struct PendingLaunch<'a> {
     c: &'a cli::Launch,
     mode: Frontend,
-    run: &'a OwnDir,
+    dir: &'a OwnDir,
     sandbox: &'a policy::Sandbox,
     /// Whose project it is.
     folder: &'a Path,
@@ -776,7 +776,7 @@ struct PendingLaunch<'a> {
     process: &'a Process,
 }
 
-/// A frontend that is ready for the run's agents to begin.
+/// A frontend that is ready for the exarchate's agents to begin.
 enum ReadyFrontend {
     Headless(headless::OutputFormat),
     Served {
@@ -788,8 +788,8 @@ enum ReadyFrontend {
 }
 
 impl PendingLaunch<'_> {
-    /// Begin the run on the engine that `reach` gets, or go on with the one `resumed`, and stay
-    /// until it is over.
+    /// Begin the exarchate on the engine that `reach` gets, or go on with the one `resumed`, and
+    /// stay until it is over.
     fn host(
         &self,
         stage: Option<Stage>,
@@ -806,8 +806,8 @@ impl PendingLaunch<'_> {
         self.attend(entered, host, &staged, |host| host, Host::end)
     }
 
-    /// Ready the frontend, and `open` a new run with its model and its first words, or the one
-    /// `resumed`.
+    /// Ready the frontend, and `open` a new exarchate with its model and its first words, or the
+    /// one `resumed`.
     fn begin<T>(
         &self,
         stage: Option<Stage>,
@@ -843,14 +843,14 @@ impl PendingLaunch<'_> {
     }
 
     fn enter(&self) -> Result<ReadyFrontend, String> {
-        let run = self.run;
+        let dir = self.dir;
         Ok(match self.mode {
             Frontend::Headless(format) => ReadyFrontend::Headless(format),
             Frontend::Served { .. } => {
-                window::start::console(run)
-                    .map_err(|e| format!("could not redirect the output for {run}: {e}"))?;
+                window::start::console(dir)
+                    .map_err(|e| format!("could not redirect the output for {dir}: {e}"))?;
                 let starter = self.process.starter.take();
-                let socket = window::socket::Socket::bind(self.process.product.app, &name_of(run));
+                let socket = window::socket::Socket::bind(self.process.product.app, &name_of(dir));
                 ReadyFrontend::Served {
                     log: self.log.take().expect("a served one's log is redirected"),
                     socket: socket.map_err(|why| why.to_string()),
@@ -860,7 +860,7 @@ impl PendingLaunch<'_> {
         })
     }
 
-    /// Save the model that the run began on, for the next launch here.
+    /// Save the model that the exarchate began on, for the next launch here.
     fn remember(&self, provider: &Provider) {
         if let Ok(project) = self.process.product.app.project(self.folder) {
             let _ = provider::state::save(&project, &State::of(provider.selected()));
@@ -876,7 +876,7 @@ impl PendingLaunch<'_> {
         host: impl Fn(&L) -> &Host,
         end: impl FnOnce(L) -> Vec<String>,
     ) -> Result<(), String> {
-        let (run, provider_source) = (self.run, &self.opened.provider_source);
+        let (dir, provider_source) = (self.dir, &self.opened.provider_source);
         let info = self.info(host(&living).system_size);
         match entered {
             ReadyFrontend::Headless(format) => {
@@ -893,7 +893,7 @@ impl PendingLaunch<'_> {
                         &host.directory(),
                         &info,
                         selected.as_ref(),
-                        run,
+                        dir,
                         format,
                     )
                 } else {
@@ -920,16 +920,16 @@ impl PendingLaunch<'_> {
                 let lone = alone.is_some();
                 let at = host(&living);
                 // What only the start's log heard.
-                let log = run.read(app::STDERR_LOG).unwrap_or_default();
+                let log = dir.read(app::STDERR_LOG).unwrap_or_default();
                 let new = String::from_utf8_lossy(log.get(had..).unwrap_or_default());
                 let told = new.lines().filter_map(|line| line.strip_prefix("exarch: "));
                 let told: Vec<_> = told.take(20).map(str::to_owned).collect();
                 for why in &told {
                     at.directory().live().trouble(why.clone());
                 }
-                let run_info = window::messages::ExarchateInfo {
+                let exarchate_info = window::messages::ExarchateInfo {
                     folder: shown(info.folder),
-                    run: shown(run.path()),
+                    run: shown(dir.path()),
                     card: card::session::session_card(&info),
                     resumed: at.resumed().clone(),
                     alone,
@@ -939,7 +939,7 @@ impl PendingLaunch<'_> {
                 let reread = Arc::new(move |store: &_| account_store.refresh(store));
                 let source = Arc::clone(provider_source);
                 let directory = self.answering(at);
-                let hub = window::serve::Hub::new(directory, source, run_info, reread);
+                let hub = window::serve::Hub::new(directory, source, exarchate_info, reread);
                 let idle =
                     (self.c.exarchate_idle).unwrap_or(IdleLimit::After(product.exarchate_idle));
                 hub.open_to(socket.as_ref().ok(), |handle| {
@@ -1013,7 +1013,7 @@ impl PendingLaunch<'_> {
         let (mcp_servers, mcp_token) = self.reach.clone();
         agent::LaunchConfig {
             stop: stop.clone(),
-            dir: self.run.clone(),
+            dir: self.dir.clone(),
             returns: headless,
             folder_host: None,
             propose: self.configs.clone().map(|configs| -> agent::Propose {
@@ -1048,7 +1048,7 @@ impl PendingLaunch<'_> {
     }
 }
 
-/// Prepare the launch accounts, model, and roles. A resumed run keeps its model
+/// Prepare the launch accounts, model, and roles. A resumed exarchate keeps its model
 /// unless `on` names one.
 fn prepare_provider(
     app: app::App,
@@ -1122,7 +1122,7 @@ fn unchosen(why: &str, mode: Frontend) -> String {
     )
 }
 
-/// Run with every engine at the place `name`. The run, its log and its keys stay here.
+/// Run with every engine at the place `name`. The exarchate, its log and its keys stay here.
 #[cfg(unix)]
 fn run_at(
     c: &cli::Launch,
@@ -1144,12 +1144,12 @@ fn run_at(
     let opened = process.opened(&c.on, cwd.as_path(), resume.is_some(), mode)?;
     let system = prompt::assemble_remote(&c.system_files, !mode.is_headless(), c.edit)?;
     let app = process.product.app;
-    let (_unbegun, run, _lock, mut resumed, log) = dir_of(app, resume, cwd.as_path(), mode)?;
+    let (_unbegun, dir, _lock, mut resumed, log) = dir_of(app, resume, cwd.as_path(), mode)?;
     let stop = &process.stop;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
-        let unsaid = place::retire(name, place.clone(), run.clone(), engines, stop)
-            .map_err(|e| format!("cannot resume {run}, whose shells were at '{name}': {e}"))?;
+        let unsaid = place::retire(name, place.clone(), dir.clone(), engines, stop)
+            .map_err(|e| format!("cannot resume {dir}, whose shells were at '{name}': {e}"))?;
         let place = name.to_owned();
         options.shells = match unsaid {
             None => recover::OldShellStatus::Ended { place },
@@ -1165,7 +1165,7 @@ fn run_at(
         log: Cell::new(log),
         c,
         mode,
-        run: &run,
+        dir: &dir,
         opened,
         disk_warn_bytes,
         search,
@@ -1174,7 +1174,7 @@ fn run_at(
         process,
     };
     let reach = |stop: &Scope| {
-        place::launch(name, place, run.clone(), ceiling, stop).map_err(|e| match stop.poll() {
+        place::launch(name, place, dir.clone(), ceiling, stop).map_err(|e| match stop.poll() {
             Ok(()) => e.to_string(),
             Err(_) => format!("the wait for the place '{name}' was stopped"),
         })
@@ -1182,7 +1182,7 @@ fn run_at(
     launching.host(stage, resumed, system, None, reach)
 }
 
-/// Run with every engine in a machine of the run's own, a new one where it is resumed.
+/// Run with every engine in a machine of the exarchate's own, a new one where it is resumed.
 #[cfg(feature = "vm")]
 fn run_vm(
     c: &cli::Launch,
@@ -1238,7 +1238,7 @@ fn run_vm(
         .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
     // Until here a signal ends the process.
     boot::face_process_signals(&terminal).map_err(signals::unheard)?;
-    let (_unbegun, run, lock, resumed, log) = dir_of(product.app, resume, &folder, mode)?;
+    let (_unbegun, dir, lock, resumed, log) = dir_of(product.app, resume, &folder, mode)?;
     let host_folders: Vec<_> = folders.iter().map(|had| had.folder.root()).collect();
     let system = (product.prompt)(&|| {
         let (files, interactive) = (&c.system_files, !mode.is_headless());
@@ -1250,7 +1250,7 @@ fn run_vm(
         log: Cell::new(log),
         c,
         mode,
-        run: &run,
+        dir: &dir,
         opened,
         disk_warn_bytes,
         search: net_policy.search,
@@ -1556,8 +1556,8 @@ mod tests {
                 let fits = |_| Ok(());
                 crate::config::change::ask(product.app, &folder, false, fits, &mut yes, &mut out)
                     .unwrap();
-                let (run, _lock) = product.app.new_dir(folder.as_path()).unwrap();
-                let project = product.app.project_of(&crate::name_of(&run));
+                let (dir, _lock) = product.app.new_dir(folder.as_path()).unwrap();
+                let project = product.app.project_of(&crate::name_of(&dir));
                 let store = product.account_store_of(project, crate::config::Run::Starting);
                 let providers = store.settings().unwrap().providers;
                 assert_eq!(providers.keys().collect::<Vec<_>>(), ["work"]);
@@ -1578,7 +1578,7 @@ mod tests {
             let cfg = PendingLaunch {
                 c: &c.launch,
                 mode: Frontend::of(&c),
-                run: &scratch.test_sibling("run").unwrap(),
+                dir: &scratch.test_sibling("exarchate").unwrap(),
                 sandbox: &sandbox,
                 folder: sandbox.cwd.as_path(),
                 log: std::cell::Cell::default(),

@@ -37,8 +37,8 @@ fn an_agent_lives_alike_over_either_factory() {
 /// It claims nothing of commands left running, which the fake's reaper does not end.
 fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     let scratch = Arc::new(Scratch::for_test(EXARCH, over).unwrap());
-    let run = scratch.test_sibling("run").unwrap();
-    let _lock = ExarchateLock::try_acquire(&run).unwrap();
+    let dir = scratch.test_sibling("exarchate").unwrap();
+    let _lock = ExarchateLock::try_acquire(&dir).unwrap();
     let folder = |name: &str| {
         let dir = scratch.test_sibling(name).unwrap();
         std::fs::write(dir.path().join("note"), format!("in the {name}")).unwrap();
@@ -54,7 +54,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     };
     let config = || LaunchConfig {
         tools: Toolset::offered(false),
-        ..LaunchConfig::for_test(&run)
+        ..LaunchConfig::for_test(&dir)
     };
     let binds = |agent: &mut Agent| {
         let bound = agent.ral(&SessionScope::default(), "let mark = 'made'", 10);
@@ -111,7 +111,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     binds(&mut root);
     assert_eq!(testkit::host(root).end(), [""; 0], "{over}");
 
-    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let mut tree = recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let options = ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: false,
@@ -149,7 +149,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         "{over}: {told:?}"
     );
     assert_eq!(host.end(), [""; 0], "{over}");
-    let tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let tree = recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let kept = serde_json::to_string(&tree.replay.context(root).unwrap().rendered()).unwrap();
     assert!(
         kept.contains("kept-answer") && kept.contains("looked"),
@@ -159,7 +159,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
 
 #[test]
 fn a_root_on_another_machine_is_not_rebound() {
-    let run = OwnDir::for_test("rebind-far").unwrap();
+    let dir = OwnDir::for_test("rebind-far").unwrap();
     let factory = FakeFactory::new([Guest::Spawns]);
     let at = RemotePath::from_static("/tmp");
     let engine = LaunchEngine::remote(
@@ -170,7 +170,7 @@ fn a_root_on_another_machine_is_not_rebound() {
     );
     let quiet = scripted("test-model", Script::new());
     let mut root =
-        Agent::born_for_test(LaunchConfig::for_test(&run), "system".into(), engine, quiet).unwrap();
+        Agent::born_for_test(LaunchConfig::for_test(&dir), "system".into(), engine, quiet).unwrap();
     let cwd = ral_core::host::cwd().unwrap();
     let refused = root.rebind(
         GrantStack::default(),
@@ -198,8 +198,8 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     use crate::vm::{Folder, Mounts, SharedFolder, opening_folders};
     use std::sync::Mutex;
 
-    let dir = OwnDir::for_test("machine-folders").unwrap();
-    let paths = ["asked", "a/kept", "b/kept"].map(|name| dir.path().join(name));
+    let shared = OwnDir::for_test("machine-folders").unwrap();
+    let paths = ["asked", "a/kept", "b/kept"].map(|name| shared.path().join(name));
     for path in &paths {
         std::fs::create_dir_all(path).unwrap();
     }
@@ -209,10 +209,10 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         let shares = Shares::new(&EXARCH_PRODUCT, Profile::Reasonable, place, vec![], folders);
         Some(Mutex::new(Box::new(shares) as Box<dyn FolderHost>))
     };
-    let config = |run: &OwnDir, folders| LaunchConfig {
+    let config = |dir: &OwnDir, folders| LaunchConfig {
         tools: Toolset::offered(false),
         folder_host: folder_host(folders),
-        ..LaunchConfig::for_test(run)
+        ..LaunchConfig::for_test(dir)
     };
     let engine = || {
         let at = RemotePath::from_static("/tmp");
@@ -239,12 +239,12 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     };
     let kept = [("kept".to_owned(), false), ("kept 2".to_owned(), true)];
 
-    let run = OwnDir::for_test("machine-run").unwrap();
+    let dir = OwnDir::for_test("machine-exarchate").unwrap();
     let chosen = [(&*paths[0], false), (&*paths[1], false), (&*paths[2], true)];
     let folders = opening_folders(chosen, Folder::admit).unwrap();
     let grants = ral_core::protocol::RecordedGrants::default();
     let (host, _) = Host::start(
-        config(&run, folders),
+        config(&dir, folders),
         system(),
         engine(),
         model(),
@@ -268,7 +268,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let _ = says(&host, "hello again");
     assert_eq!(host.end(), [""; 0]);
 
-    let log = run.read(RECORD).unwrap();
+    let log = dir.read(RECORD).unwrap();
     let lines: Vec<_> = log.split_inclusive(|&byte| byte == b'\n').collect();
     let asking = lines
         .iter()
@@ -279,16 +279,16 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         ("machine-cut", &cut, false),
         ("machine-gone", &cut, true),
     ] {
-        let run = OwnDir::for_test(tag).unwrap();
-        run.write_new(RECORD, log, ral_core::path::Visibility::Private)
+        let dir = OwnDir::for_test(tag).unwrap();
+        dir.write_new(RECORD, log, ral_core::path::Visibility::Private)
             .unwrap();
-        let scan = || recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+        let scan = || recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
         let mut tree = scan();
         assert_eq!(*tree.replay.location(), ShellLocation::Machine);
         let had = tree.replay.shared();
         assert_eq!(names(&had), kept, "{tag}");
         if gone {
-            std::fs::rename(&paths[2], dir.path().join("moved")).unwrap();
+            std::fs::rename(&paths[2], shared.path().join("moved")).unwrap();
         }
         let (folders, left) = share_again(&EXARCH_PRODUCT, had, Profile::Reasonable, true);
         let kept = &kept[..folders.len()];
@@ -302,7 +302,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         };
         let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
         let (host, _) = Host::resume(
-            config(&run, folders),
+            config(&dir, folders),
             system(),
             engine(),
             Some(&model()),
@@ -324,14 +324,14 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
         assert_eq!(host.end(), [""; 0]);
         let tree = scan();
         assert_eq!(names(&tree.replay.shared()), kept, "{tag}");
-        let log = String::from_utf8(run.read(RECORD).unwrap()).unwrap();
+        let log = String::from_utf8(dir.read(RECORD).unwrap()).unwrap();
         assert!(log.contains("The machine is a new one"), "{tag}");
         assert_eq!(log.contains("There is nothing at"), gone, "{tag}");
     }
 
     // A replacement symlink prevents the folder from being shared again.
-    let tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("moved"), &paths[2]).unwrap();
+    let tree = recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
+    std::os::unix::fs::symlink(shared.path().join("moved"), &paths[2]).unwrap();
     let (_, left) = share_again(
         &EXARCH_PRODUCT,
         tree.replay.shared(),

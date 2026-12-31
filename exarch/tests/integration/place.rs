@@ -1,5 +1,5 @@
-//! `exarch --at` against real places: a podman container, and this machine through an `sshd`. Each has
-//! a home, keys, storage and configuration of its own, in a folder that goes with the test. The
+//! `exarch --at` against real places: a podman container, and this machine through an `sshd`. Each
+//! has a home, keys, storage and configuration of its own, in a folder that goes with the test. The
 //! model is a script behind an HTTP endpoint. Without podman, or `sshd`, a test says so and stops.
 
 use crate::model::{Model, declare, soon};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 pub(crate) const EXARCH: &str = env!("CARGO_BIN_EXE_exarch");
-const RUN: &str = "0123456789abcdef0123456789abcdef";
+const EXARCHATE: &str = "0123456789abcdef0123456789abcdef";
 const SECRET: &str = "00000000000000000000000000000000";
 
 /// The agent's side: a home whose `config.ral` declares the model, and `run` as the place `there`.
@@ -57,7 +57,7 @@ impl Home {
         std::fs::read_to_string(self.dir.path().join("said")).unwrap()
     }
 
-    /// The one run's log.
+    /// The one exarchate's log.
     fn log(&self) -> String {
         log_in(self.dir.path())
     }
@@ -89,7 +89,7 @@ impl Home {
     }
 }
 
-/// The log of the one run that the exarch of `home` has.
+/// The log of the one exarchate that the exarch of `home` has.
 pub(crate) fn log_in(home: &Path) -> String {
     fn find(dir: &Path) -> Option<PathBuf> {
         std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
@@ -101,7 +101,7 @@ pub(crate) fn log_in(home: &Path) -> String {
             }
         })
     }
-    let log = find(&home.join(".local/state")).expect("a run's log");
+    let log = find(&home.join(".local/state")).expect("an exarchate's log");
     std::fs::read_to_string(log).unwrap()
 }
 
@@ -227,12 +227,12 @@ impl Podman {
         }
     }
 
-    /// Wait until no run has a scratch here.
+    /// Wait until no exarchate has a scratch here.
     fn cleared(&self) {
         let places = self.root().join("home/.cache/exarch/places");
         let left = || {
-            let runs = std::fs::read_dir(&places).unwrap().flatten();
-            let left = runs.filter(|run| run.path().join("scratch").exists());
+            let scratches = std::fs::read_dir(&places).unwrap().flatten();
+            let left = scratches.filter(|dir| dir.path().join("scratch").exists());
             (left.count() == 0).then_some(())
         };
         soon("end of the scratch", left);
@@ -450,9 +450,9 @@ fn an_agent_and_its_helper_work_in_a_container_and_leave_nothing_there() {
     }
     let mut engines = home.engines();
     engines.sort();
-    let runs = std::fs::read_dir(podman.root().join("home/.cache/exarch/places")).unwrap();
-    let mut marks: Vec<String> = (runs.flatten())
-        .filter_map(|run| std::fs::read_dir(run.path()).ok())
+    let places = std::fs::read_dir(podman.root().join("home/.cache/exarch/places")).unwrap();
+    let mut marks: Vec<String> = (places.flatten())
+        .filter_map(|dir| std::fs::read_dir(dir.path()).ok())
         .flat_map(Iterator::flatten)
         .map(|mark| mark.file_name().into_string().unwrap())
         .collect();
@@ -566,7 +566,7 @@ fn plain(tokens: &mut dyn Iterator<Item = Value>) -> Value {
 fn a_restarted_container_is_another_life_and_a_new_one_another_machine() {
     let Some(podman) = Podman::new() else { return };
     let ask = |verb, id| {
-        let argv = podman.exec(&["/opt/exarch", "place", verb, RUN, id]);
+        let argv = podman.exec(&["/opt/exarch", "place", verb, EXARCHATE, id]);
         let (mut link, said) = first_words(&argv, SECRET);
         if verb == "end" {
             assert!(link.wait().unwrap().success());
@@ -605,14 +605,14 @@ fn a_keeper_sweeps_to_the_end_however_often_it_is_asked() {
     let id = "6".repeat(32);
     let place = |verb: &str| -> Vec<String> {
         let own = format!("HOME={}", home.path().display());
-        ["/usr/bin/env", &own, EXARCH, "place", verb, RUN, &id]
+        ["/usr/bin/env", &own, EXARCH, "place", verb, EXARCHATE, &id]
             .map(str::to_owned)
             .into()
     };
     let (mut keeper, _) = first_words(&place("run"), SECRET);
     let scratch = home
         .path()
-        .join(format!(".cache/exarch/places/run-{RUN}/scratch"));
+        .join(format!(".cache/exarch/places/run-{EXARCHATE}/scratch"));
     let engine = running(&[EXARCH, "engine", scratch.to_str().unwrap()]);
     assert_eq!(engine.len(), 1);
     // It can neither end by itself nor hear anything but a kill.
@@ -645,18 +645,24 @@ fn a_keeper_that_cannot_start_leaves_the_scratch_it_found() {
         let words = [&env, words].concat();
         words.into_iter().map(str::to_owned).collect()
     };
-    let (mut keeper, _) = first_words(&place(&["run", RUN, &id]), SECRET);
+    let (mut keeper, _) = first_words(&place(&["run", EXARCHATE, &id]), SECRET);
     drop(keeper.stdin.take());
     assert!(keeper.wait().unwrap().success());
     let kept = home
         .path()
-        .join(format!(".cache/exarch/places/run-{RUN}/scratch/kept"));
+        .join(format!(".cache/exarch/places/run-{EXARCHATE}/scratch/kept"));
     std::fs::write(&kept, "").unwrap();
 
     let house = home.path().join("house.ral");
     std::fs::write(&house, "return [").unwrap();
     let next = "8".repeat(32);
-    let argv = place(&["--restrict", house.to_str().unwrap(), "run", RUN, &next]);
+    let argv = place(&[
+        "--restrict",
+        house.to_str().unwrap(),
+        "run",
+        EXARCHATE,
+        &next,
+    ]);
     let mut failing = Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::piped())
@@ -673,7 +679,7 @@ fn a_keeper_that_cannot_start_leaves_the_scratch_it_found() {
     assert!(!failing.wait().unwrap().success());
     assert!(
         kept.exists(),
-        "the run's scratch is not this keeper's to clear"
+        "the exarchate's scratch is not this keeper's to clear"
     );
 }
 
@@ -755,8 +761,8 @@ fn a_stop_over_a_frozen_link_ends_the_wait() {
     soon("end of the command", left);
 }
 
-/// The agent's process dies in a command. Its run goes on in a fresh shell, once the old one is
-/// known to have ended; or if the place cannot say, and then it says so; and not at all where
+/// The agent's process dies in a command. Its exarchate goes on in a fresh shell, once the old one
+/// is known to have ended; or if the place cannot say, and then it says so; and not at all where
 /// nobody answers.
 #[test]
 fn a_killed_agent_is_resumed_over_the_end_of_its_shell() {
@@ -857,29 +863,34 @@ fn a_place_over_ssh_gets_no_key_and_keeps_its_own_ceiling() {
         "{held}"
     );
     let id = "3".repeat(32);
-    let ask = |verb| first_words(&ssh.argv(&["exarch", "place", verb, RUN, &id]), SECRET);
+    let ask = |verb| {
+        first_words(
+            &ssh.argv(&["exarch", "place", verb, EXARCHATE, &id]),
+            SECRET,
+        )
+    };
     let (mut link, _) = ask("run");
     let (mut end, verdict) = ask("end");
     assert_eq!(verdict["engines"][0], json!(["free", SECRET]));
     assert!(end.wait().unwrap().success() && link.wait().unwrap().success());
-    // The scratch is the run's: the end of its engines leaves it, and its own end takes it.
+    // The scratch is the exarchate's: the end of its engines leaves it, and its own end takes it.
     let scratch = ssh
         .home()
-        .join(format!(".cache/exarch/places/run-{RUN}/scratch"));
+        .join(format!(".cache/exarch/places/run-{EXARCHATE}/scratch"));
     assert!(scratch.exists());
     let last = "5".repeat(32);
-    let run = ssh.argv(&["exarch", "place", "run", RUN, &last]);
+    let run = ssh.argv(&["exarch", "place", "run", EXARCHATE, &last]);
     let (mut link, _) = first_words(&run, SECRET);
-    let (mut clear, _) = first_words(&ssh.argv(&["exarch", "place", "clear", RUN]), "");
+    let (mut clear, _) = first_words(&ssh.argv(&["exarch", "place", "clear", EXARCHATE]), "");
     std::thread::sleep(Duration::from_millis(300));
-    assert!(scratch.exists(), "an engine of the run lives");
+    assert!(scratch.exists(), "an engine of the exarchate lives");
     drop(link.stdin.take());
     assert!(link.wait().unwrap().success() && clear.wait().unwrap().success());
     assert!(!scratch.exists());
 
     // An agent that never sends a frame, over a link that stays up, leaves no engine.
     let mute = "4".repeat(32);
-    let argv = ssh.argv(&["exarch", "place", "run", RUN, &mute]);
+    let argv = ssh.argv(&["exarch", "place", "run", EXARCHATE, &mute]);
     let (mut link, _) = first_words(&argv, SECRET);
     let gave_up = || link.try_wait().unwrap();
     assert!(soon("end of an engine without a frame", gave_up).success());

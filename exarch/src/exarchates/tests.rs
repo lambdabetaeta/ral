@@ -25,24 +25,24 @@ fn options(c: &crate::cli::Cli, stage: Option<&Stage>) -> recover::ResumeOptions
     )
 }
 
-fn append_line(run: &OwnDir, line: &Line) {
+fn append_line(dir: &OwnDir, line: &Line) {
     let mut bytes = commit_line(line);
     bytes.push(b'\n');
-    run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
+    dir.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
 }
 
-fn start(run: &OwnDir) {
-    start_with(run, &ShellLocation::Here, false, "test-model");
+fn start(dir: &OwnDir) {
+    start_with(dir, &ShellLocation::Here, false, "test-model");
 }
 
 fn at(place: &str) -> ShellLocation {
     ShellLocation::At(place.into())
 }
 
-fn start_with(run: &OwnDir, location: &ShellLocation, returns: bool, model: &str) {
-    drop(app::ExarchateLock::try_acquire(run).unwrap());
+fn start_with(dir: &OwnDir, location: &ShellLocation, returns: bool, model: &str) {
+    drop(app::ExarchateLock::try_acquire(dir).unwrap());
     append_line(
-        run,
+        dir,
         &Line::Decision(Decision::Start {
             started: Started {
                 name: "main".into(),
@@ -120,7 +120,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     app::ExarchateLock::deadline(),
                 )
             };
-            for (run, message) in [
+            for (dir, message) in [
                 (&closed, "every agent in it was closed"),
                 (&chat, "resume it with --chat"),
                 (&machine, "resume it with --vm"),
@@ -128,18 +128,18 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 (&held, "another exarch holds its lock"),
                 (&placed, "resume it with --at 'box'"),
             ] {
-                let before = run
+                let before = dir
                     .list()
                     .unwrap()
                     .into_iter()
                     .map(|entry| entry.name)
                     .collect::<Vec<_>>();
-                let reason = select(Some(&run.path().join(app::RECORD)), &ShellLocation::Here)
+                let reason = select(Some(&dir.path().join(app::RECORD)), &ShellLocation::Here)
                     .err()
                     .unwrap();
                 assert!(reason.contains(message), "{reason}");
                 assert_eq!(
-                    run.list()
+                    dir.list()
                         .unwrap()
                         .into_iter()
                         .map(|entry| entry.name)
@@ -174,13 +174,13 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             held.remove(app::RECORD).unwrap();
             // One that would not be taken anyway stops nothing by its lock.
             let _busy = app::ExarchateLock::try_acquire(&chat).unwrap();
-            for (location, run) in [
+            for (location, dir) in [
                 (ShellLocation::Here, &older),
                 (at("box"), &placed),
                 (ShellLocation::Machine, &machine),
             ] {
                 let chosen = select(None, &location).unwrap();
-                assert!(chosen.run.same_directory(run));
+                assert!(chosen.run.same_directory(dir));
             }
             assert!(!scratch_path.exists(), "selection must not make scratch");
         },
@@ -193,10 +193,10 @@ fn a_held_run_is_waited_for_once_in_all() {
     with_xdg_home(
         "exarchates::tests::a_held_run_is_waited_for_once_in_all",
         |cwd| {
-            let run = nth(&app::EXARCH.project(cwd).unwrap(), 0);
-            start(&run);
-            said(&run, "hi");
-            let _held = app::ExarchateLock::try_existing(&run).unwrap();
+            let dir = nth(&app::EXARCH.project(cwd).unwrap(), 0);
+            start(&dir);
+            said(&dir, "hi");
+            let _held = app::ExarchateLock::try_existing(&dir).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             let here = &ShellLocation::Here;
 
@@ -204,14 +204,14 @@ fn a_held_run_is_waited_for_once_in_all() {
             let deadline = app::ExarchateLock::deadline();
             let moment = deadline - began;
             chosen(cwd, None, false, here, deadline).unwrap();
-            let refused = released(&run, deadline).unwrap_err();
+            let refused = released(&dir, deadline).unwrap_err();
             let claimed = select(cwd, None, options(&c, None), here, deadline);
             let waited = began.elapsed();
 
             assert!(waited >= moment && waited < 2 * moment, "{waited:?}");
             assert_eq!(claimed.err(), Some(refused.clone()));
             assert!(
-                refused.contains(&name(&run)) && refused.contains("exarch attach"),
+                refused.contains(&name(&dir)) && refused.contains("exarch attach"),
                 "{refused}"
             );
         },
@@ -219,9 +219,9 @@ fn a_held_run_is_waited_for_once_in_all() {
 }
 
 #[test]
-fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
+fn headless_admission_refusals_leave_the_exarchate_and_scratch_alone() {
     with_xdg_home(
-        "exarchates::tests::headless_admission_refusals_leave_the_run_and_scratch_alone",
+        "exarchates::tests::headless_admission_refusals_leave_the_exarchate_and_scratch_alone",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let older = project.create_dir("2026-08-13-120000-42").unwrap();
@@ -233,7 +233,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                     rows: NonEmpty::one(
                         LocalControl::Posted(LocalPost {
                             sender: LocalSender::Human,
-                            text: "an older interrupted run".into(),
+                            text: "an older interrupted exarchate".into(),
                             pictures: Vec::new(),
                         })
                         .into(),
@@ -248,12 +248,12 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                 )
                 .unwrap(),
             );
-            let run = project.create_dir("2026-08-13-120001-42").unwrap();
-            start(&run);
+            let dir = project.create_dir("2026-08-13-120001-42").unwrap();
+            start(&dir);
             let scratch = Scratch::start(
                 app::EXARCH,
-                &run,
-                app::ExarchateLock::try_existing(&run).unwrap(),
+                &dir,
+                app::ExarchateLock::try_existing(&dir).unwrap(),
             )
             .unwrap();
             let scratch_path = scratch.path().to_owned();
@@ -268,20 +268,20 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
             stale
                 .write_new("proof", b"old scratch", Visibility::Private)
                 .unwrap();
-            let binding = run.read("scratch").unwrap();
+            let binding = dir.read("scratch").unwrap();
 
             append_line(
-                &run,
+                &dir,
                 &Line::Decision(Decision::Stage(NonEmpty::one((
                     AgentId::new(0),
                     SeedKind::Prompt,
                     "pending prompt".into(),
                 )))),
             );
-            run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
+            dir.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
-            let bytes = run.read(app::RECORD).unwrap();
-            for target in [None, Some(run.path())] {
+            let bytes = dir.read(app::RECORD).unwrap();
+            for target in [None, Some(dir.path())] {
                 let reason = select(
                     cwd,
                     target,
@@ -297,12 +297,12 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                     ) && reason.contains("120001-42"),
                     "{reason}"
                 );
-                assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                assert_eq!(run.read("scratch").unwrap(), binding);
+                assert_eq!(dir.read(app::RECORD).unwrap(), bytes);
+                assert_eq!(dir.read("scratch").unwrap(), binding);
                 let current = cache.dir(item).unwrap();
                 assert!(current.same_directory(&stale));
                 assert_eq!(current.read("proof").unwrap(), b"old scratch");
-                assert!(app::ExarchateLock::try_existing(&run).is_ok());
+                assert!(app::ExarchateLock::try_existing(&dir).is_ok());
             }
         },
     );
@@ -315,24 +315,24 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
     with_xdg_home(
         "exarchates::tests::a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner",
         |cwd| {
-            let run = app::EXARCH
+            let dir = app::EXARCH
                 .project(cwd)
                 .unwrap()
                 .create_dir("2026-08-13-120000-42")
                 .unwrap();
-            start(&run);
-            said(&run, "done with");
+            start(&dir);
+            said(&dir, "done with");
             let posts = NonEmpty::one(serde_json::from_str("2").unwrap());
-            control(&run, LocalControl::Withdrawn { posts });
+            control(&dir, LocalControl::Withdrawn { posts });
             drop(
                 Scratch::start(
                     app::EXARCH,
-                    &run,
-                    app::ExarchateLock::try_existing(&run).unwrap(),
+                    &dir,
+                    app::ExarchateLock::try_existing(&dir).unwrap(),
                 )
                 .unwrap(),
             );
-            let bytes = run.read(app::RECORD).unwrap();
+            let bytes = dir.read(app::RECORD).unwrap();
             let c =
                 crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume", "--continue"])
                     .unwrap();
@@ -346,7 +346,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
             .unwrap();
             // Its log says nothing of a sandbox, and none is made up.
             let refused = chosen.sandbox().unwrap_err();
-            let typed = format!("exarch --resume '{run}' --base reasonable");
+            let typed = format!("exarch --resume '{dir}' --base reasonable");
             assert!(refused.contains(&typed), "{refused}");
             let ready = recover::Outcome::Ready {
                 selected: Box::new(ModelSelection::for_test("test-model")),
@@ -367,7 +367,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 reason.contains("agent \"main\" is not interrupted"),
                 "{reason}"
             );
-            assert_eq!(run.read(app::RECORD).unwrap(), bytes);
+            assert_eq!(dir.read(app::RECORD).unwrap(), bytes);
         },
     );
 }
@@ -378,13 +378,13 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
         "exarchates::tests::a_root_that_cannot_reopen_leaves_the_file_unchanged",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            start_with(&run, &ShellLocation::Here, false, "");
-            said(&run, "words");
-            run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
-            let bytes = run.read(app::RECORD).unwrap();
+            let dir = project.create_dir("2026-08-13-120000-42").unwrap();
+            start_with(&dir, &ShellLocation::Here, false, "");
+            said(&dir, "words");
+            dir.append(app::RECORD).unwrap().write_all(b"{").unwrap();
+            let bytes = dir.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            for target in [None, Some(run.path())] {
+            for target in [None, Some(dir.path())] {
                 let reason = select(
                     cwd,
                     target,
@@ -398,31 +398,31 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
                     reason.contains("without an account, service or model"),
                     "{reason}"
                 );
-                assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                assert!(run.try_stat("scratch").unwrap().is_none());
-                assert!(app::ExarchateLock::try_existing(&run).is_ok());
+                assert_eq!(dir.read(app::RECORD).unwrap(), bytes);
+                assert!(dir.try_stat("scratch").unwrap().is_none());
+                assert!(app::ExarchateLock::try_existing(&dir).is_ok());
             }
         },
     );
 }
 
 #[test]
-fn a_run_whose_first_post_was_torn_has_nothing_to_resume() {
-    let run = OwnDir::for_test("torn-post").unwrap();
-    start(&run);
-    run.append(app::RECORD)
+fn an_exarchate_whose_first_post_was_torn_has_nothing_to_resume() {
+    let dir = OwnDir::for_test("torn-post").unwrap();
+    start(&dir);
+    dir.append(app::RECORD)
         .unwrap()
         .write_all(b"{\"sum\":")
         .unwrap();
     assert!(matches!(
-        super::resumable(&run, &ShellLocation::Here, app::ExarchateLock::deadline()),
+        super::resumable(&dir, &ShellLocation::Here, app::ExarchateLock::deadline()),
         Ok(Err(Unfit::Unbegun))
     ));
 }
 
-fn control(run: &OwnDir, row: LocalControl) {
+fn control(dir: &OwnDir, row: LocalControl) {
     append_line(
-        run,
+        dir,
         &Line::Local {
             agent: AgentId::new(0),
             rows: NonEmpty::one(row.into()),
@@ -430,9 +430,9 @@ fn control(run: &OwnDir, row: LocalControl) {
     );
 }
 
-fn said(run: &OwnDir, text: &str) {
+fn said(dir: &OwnDir, text: &str) {
     control(
-        run,
+        dir,
         LocalControl::Posted(LocalPost {
             sender: LocalSender::Human,
             text: text.into(),
@@ -441,9 +441,9 @@ fn said(run: &OwnDir, text: &str) {
     );
 }
 
-fn shared(run: &OwnDir, folders: Vec<RecordedFolder>) {
+fn shared(dir: &OwnDir, folders: Vec<RecordedFolder>) {
     control(
-        run,
+        dir,
         LocalControl::Briefed(Brief {
             brief: "brief".into(),
             folders,
@@ -453,9 +453,9 @@ fn shared(run: &OwnDir, folders: Vec<RecordedFolder>) {
     );
 }
 
-fn scratch(run: &OwnDir) {
-    let lock = app::ExarchateLock::try_existing(run).unwrap();
-    drop(Scratch::start(app::EXARCH, run, lock).unwrap());
+fn scratch(dir: &OwnDir) {
+    let lock = app::ExarchateLock::try_existing(dir).unwrap();
+    drop(Scratch::start(app::EXARCH, dir, lock).unwrap());
 }
 
 fn nth(project: &OwnDir, second: u32) -> OwnDir {
@@ -464,8 +464,8 @@ fn nth(project: &OwnDir, second: u32) -> OwnDir {
         .unwrap()
 }
 
-fn name(run: &OwnDir) -> String {
-    ral_core::path::shown(ral_core::path::file_name(run.path()).unwrap())
+fn name(dir: &OwnDir) -> String {
+    ral_core::path::shown(ral_core::path::file_name(dir.path()).unwrap())
 }
 
 #[test]
@@ -486,10 +486,10 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             }
             let project = app::EXARCH.project(cwd).unwrap();
             let new = |second, location: &ShellLocation, returns, words: Option<&str>| {
-                let run = nth(&project, second);
-                start_with(&run, location, returns, "test-model");
-                words.inspect(|words| said(&run, words));
-                run
+                let dir = nth(&project, second);
+                start_with(&dir, location, returns, "test-model");
+                words.inspect(|words| said(&dir, words));
+                dir
             };
             let plain = new(0, &ShellLocation::Here, false, Some("alpha"));
             said(&plain, "later");
@@ -534,15 +534,15 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 (&living, "", None, ""),
                 (&machine, "in a machine", None, "resume it with --vm"),
             ];
-            for (nth, (run, ..)) in expected.iter().enumerate() {
+            for (nth, (dir, ..)) in expected.iter().enumerate() {
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - nth as u64);
-                run.append(app::RECORD).unwrap().set_modified(at).unwrap();
+                dir.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::ExarchateLock::try_existing(&apps).unwrap();
             let listed = list(app::EXARCH, &project, false, Some(&ShellLocation::Here)).unwrap();
             assert_eq!(listed.len(), 7);
-            for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
-                assert_eq!(entry.name, name(run));
+            for (entry, (dir, words, folders, unfit)) in listed.iter().zip(expected) {
+                assert_eq!(entry.name, name(dir));
                 assert_eq!(entry.words.as_deref().unwrap_or_default(), words);
                 assert_eq!(entry.folders, folders);
                 assert_eq!(entry.lives, entry.name == name(&living));
@@ -563,20 +563,20 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch"]).unwrap();
-            let claimed = |run: &OwnDir| {
+            let claimed = |dir: &OwnDir| {
                 claim(
                     app::EXARCH,
-                    run.clone(),
+                    dir.clone(),
                     options(&c, None),
                     &ShellLocation::Here,
                     app::ExarchateLock::deadline(),
                 )
             };
             let [good, unbound] = [0, 1].map(|second| {
-                let run = nth(&project, second);
-                start(&run);
-                said(&run, "hi");
-                run
+                let dir = nth(&project, second);
+                start(&dir);
+                said(&dir, "hi");
+                dir
             });
             scratch(&good);
             let why = claimed(&unbound).err().unwrap();
@@ -594,20 +594,20 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
 }
 
 #[test]
-fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
+fn a_bare_interactive_resume_passes_over_headless_and_apps_exarchates() {
     with_xdg_home(
-        "exarchates::tests::a_bare_interactive_resume_passes_over_headless_and_apps_runs",
+        "exarchates::tests::a_bare_interactive_resume_passes_over_headless_and_apps_exarchates",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let [plain, apps, headless] = [0, 1, 2].map(|second| {
-                let run = nth(&project, second);
-                start_with(&run, &ShellLocation::Here, second == 2, "test-model");
-                scratch(&run);
-                run
+                let dir = nth(&project, second);
+                start_with(&dir, &ShellLocation::Here, second == 2, "test-model");
+                scratch(&dir);
+                dir
             });
             shared(&apps, Vec::new());
-            for run in [&plain, &apps, &headless] {
-                said(run, "hi");
+            for dir in [&plain, &apps, &headless] {
+                said(dir, "hi");
             }
             let chosen = |args: &[&str], stage| {
                 let c = crate::cli::Cli::try_parse_from(args).unwrap();
@@ -642,12 +642,12 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
                 withdrawn: None,
             };
             let begun = |at: &Path, second, location, words: Option<&str>| {
-                let run = nth(&app::EXARCH.project(at).unwrap(), second);
-                drop(app::ExarchateLock::try_acquire(&run).unwrap());
-                start_with(&run, &location, false, "test-model");
-                shared(&run, vec![folder.clone()]);
-                words.inspect(|words| said(&run, words));
-                run
+                let dir = nth(&app::EXARCH.project(at).unwrap(), second);
+                drop(app::ExarchateLock::try_acquire(&dir).unwrap());
+                start_with(&dir, &location, false, "test-model");
+                shared(&dir, vec![folder.clone()]);
+                words.inspect(|words| said(&dir, words));
+                dir
             };
             let other = cwd.join("other");
             let ended = begun(cwd, 0, ShellLocation::Here, Some("alpha"));
@@ -658,16 +658,16 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             start(&terminals);
             said(&terminals, "gamma");
             let third = begun(&cwd.join("third"), 4, ShellLocation::Machine, Some("delta"));
-            for (run, used) in [(&ended, 2), (&elsewhere, 3), (&third, 1)] {
+            for (dir, used) in [(&ended, 2), (&elsewhere, 3), (&third, 1)] {
                 let used = SystemTime::UNIX_EPOCH + Duration::from_secs(used);
-                run.append(app::RECORD).unwrap().set_modified(used).unwrap();
+                dir.append(app::RECORD).unwrap().set_modified(used).unwrap();
             }
             assert!(app::EXARCH.windows().is_ok());
             // A file beside the projects' folders is no project.
             let state = app::EXARCH.xdg_dir(XdgKind::State).unwrap();
             std::fs::write(state.join("kept.json"), "{}").unwrap();
 
-            let shown = |run: &OwnDir| ral_core::path::shown(run.path());
+            let shown = |dir: &OwnDir| ral_core::path::shown(dir.path());
             let fit = |shells| {
                 let product = Product {
                     shells,
@@ -680,7 +680,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             };
             let all = |ends| {
                 [(&elsewhere, true), (&ended, ends), (&third, true)]
-                    .map(|(run, fit)| (shown(run), fit))
+                    .map(|(dir, fit)| (shown(dir), fit))
             };
             // Nor does a project that will not open hide the others.
             #[cfg(unix)]
@@ -699,9 +699,9 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             #[cfg(unix)]
             shut(0o700);
 
-            let used = |run| {
-                let lock = app::ExarchateLock::try_existing(run).unwrap();
-                let scratch = Scratch::start(app::EXARCH, run, lock).unwrap();
+            let used = |dir| {
+                let lock = app::ExarchateLock::try_existing(dir).unwrap();
+                let scratch = Scratch::start(app::EXARCH, dir, lock).unwrap();
                 std::fs::write(scratch.path().join("secret"), "s").unwrap();
                 scratch
             };
@@ -712,9 +712,9 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             std::fs::create_dir(&killed).unwrap();
             let living = used(&elsewhere);
 
-            let run = shown(&ended);
+            let dir = shown(&ended);
             let held = app::ExarchateLock::try_existing(&ended).unwrap();
-            assert!(super::remove(&run).unwrap_err().contains("closed first"));
+            assert!(super::remove(&dir).unwrap_err().contains("closed first"));
             assert!(ended.path().join(app::RECORD).exists());
             let folder = ended.path().to_path_buf();
             // Windows removes no folder that is held.
@@ -722,16 +722,16 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             {
                 let given = ended.make_dir(app::FILES).unwrap();
                 drop((held, ended));
-                super::remove(&run).unwrap_err();
+                super::remove(&dir).unwrap_err();
                 assert!(folder.join(app::RECORD).exists());
                 drop(given);
             }
             #[cfg(unix)]
             drop((held, ended));
-            super::remove(&run).unwrap();
+            super::remove(&dir).unwrap();
             assert!(!folder.exists() && !killed.exists());
             assert_eq!(only(&scratches, "r"), living.path());
-            super::remove(&run).unwrap_err();
+            super::remove(&dir).unwrap_err();
         },
     );
 }
@@ -748,11 +748,11 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             for second in [0, 1] {
-                let run = nth(&project, second);
-                start(&run);
-                said(&run, "alpha");
+                let dir = nth(&project, second);
+                start(&dir);
+                said(&dir, "alpha");
                 let made = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
-                run.append(app::RECORD).unwrap().set_modified(made).unwrap();
+                dir.append(app::RECORD).unwrap().set_modified(made).unwrap();
             }
             let newer = project.path().join("2026-08-13-120001-42");
             let shut = |mode| {
@@ -809,25 +809,25 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let begun = |second| {
-                let run = nth(&project, second);
-                drop(app::ExarchateLock::try_acquire(&run).unwrap());
-                scratch(&run);
-                run.write_new(app::STDERR_LOG, b"words", Visibility::Private)
+                let dir = nth(&project, second);
+                drop(app::ExarchateLock::try_acquire(&dir).unwrap());
+                scratch(&dir);
+                dir.write_new(app::STDERR_LOG, b"words", Visibility::Private)
                     .unwrap();
-                run
+                dir
             };
             // A dead launch holds nothing, and Windows removes no folder that is held.
             let dead = name(&begun(0));
             let unsaid = {
-                let run = begun(4);
-                start(&run);
-                name(&run)
+                let dir = begun(4);
+                start(&dir);
+                name(&dir)
             };
             // Killed as it wrote its binding, or its log.
             let writing = {
-                let run = begun(6);
-                run.open_write(".ral-write-0.0").unwrap();
-                name(&run)
+                let dir = begun(6);
+                dir.open_write(".ral-write-0.0").unwrap();
+                name(&dir)
             };
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::ExarchateLock::try_existing(&held).unwrap();
@@ -839,8 +839,8 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let unlocked = name(&nth(&project, 5));
             let young = name(&app::EXARCH.new_dir(cwd).unwrap().0);
             let windows = app::EXARCH.windows().unwrap();
-            for run in [&dead, &young] {
-                (windows.write_new(&format!("{run}.sock"), b"", Visibility::Private)).unwrap();
+            for name in [&dead, &young] {
+                (windows.write_new(&format!("{name}.sock"), b"", Visibility::Private)).unwrap();
             }
             sweep_unbegun(app::EXARCH, cwd);
             let listened: Vec<_> = (windows.list().unwrap().into_iter())
@@ -851,11 +851,11 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            for run in [dead, unsaid, writing, unlocked] {
-                assert!(!left.contains(&run), "{run}");
+            for name in [dead, unsaid, writing, unlocked] {
+                assert!(!left.contains(&name), "{name}");
             }
-            for run in [name(&held), name(&more), name(&logged), young, new] {
-                assert!(left.contains(&run), "{run}");
+            for name in [name(&held), name(&more), name(&logged), young, new] {
+                assert!(left.contains(&name), "{name}");
             }
         },
     );
@@ -868,11 +868,11 @@ fn a_log_with_no_words_goes_with_its_folder_unless_somebody_holds_it() {
     use crate::provider::{Provider, scripted::Script};
     let project = OwnDir::for_test("unsaid").unwrap();
     let logged = |name: &str, words: Option<&str>| {
-        let run = project.make_dir(name).unwrap();
-        let lock = app::ExarchateLock::try_acquire(&run).unwrap();
+        let dir = project.make_dir(name).unwrap();
+        let lock = app::ExarchateLock::try_acquire(&dir).unwrap();
         let scratch = app::Scratch::for_test(app::EXARCH, name).unwrap();
         let (host, _) = Host::start(
-            LaunchConfig::for_test(&run),
+            LaunchConfig::for_test(&dir),
             "system".into(),
             LaunchEngine::for_test(std::sync::Arc::new(scratch)),
             std::sync::Arc::new(Provider::scripted("test-model", Script::new())),
@@ -898,21 +898,21 @@ fn each_given_file_is_saved_under_its_own_name() {
         "exarchates::tests::each_given_file_is_saved_under_its_own_name",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            let files = run.make_dir(app::FILES).unwrap();
+            let dir = project.create_dir("2026-08-13-120000-42").unwrap();
+            let files = dir.make_dir(app::FILES).unwrap();
             for bytes in [b"first".as_slice(), b"second"] {
                 files
                     .write_beside("poster.pdf", bytes, Visibility::Private)
                     .unwrap();
             }
             let downloads = tempfile::tempdir().unwrap();
-            let run = run.path().to_str().unwrap();
+            let dir = dir.path().to_str().unwrap();
             for (name, bytes) in [("poster 2.pdf", "second"), ("poster.pdf", "first")] {
-                assert_eq!(super::save(run, name, downloads.path()).unwrap(), name);
+                assert_eq!(super::save(dir, name, downloads.path()).unwrap(), name);
                 let saved = std::fs::read_to_string(downloads.path().join(name)).unwrap();
                 assert_eq!(saved, bytes);
             }
-            let why = super::save(run, "gone.pdf", downloads.path()).unwrap_err();
+            let why = super::save(dir, "gone.pdf", downloads.path()).unwrap_err();
             assert!(why.starts_with("The file could not be read"), "{why}");
             assert!(!downloads.path().join("gone.pdf").exists());
         },

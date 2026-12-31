@@ -1,5 +1,5 @@
-//! A window on a run: a fold of the run's log and a sender of actions, over a
-//! stream of bytes. It asks the run for nothing but its accounts.
+//! A window on an exarchate: a fold of its log and a sender of actions, over a
+//! stream of bytes. It asks the exarchate for nothing but its accounts.
 
 pub(crate) mod accounts;
 pub use accounts::{AccountModels, Answer, Question};
@@ -42,9 +42,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 pub use window_log::WindowLog;
 
-/// One stream to a run: what it says, and where to speak.
+/// One stream to an exarchate: what it says, and where to speak.
 pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
-/// A new stream to the run.
+/// A new stream to the exarchate.
 pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
 
@@ -91,7 +91,7 @@ fn hear(input: &mut impl BufRead) -> io::Result<Option<Incoming>> {
     next_line(input)?.map(parse_incoming).transpose()
 }
 
-/// The greeting in the first line that a run says.
+/// The greeting in the first line that an exarchate says.
 fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     if let Some(shape) = shape_of(&line)
         && shape != SHAPE
@@ -131,7 +131,7 @@ fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
 
 /// What a window holds of one agent that the log does not record.
 pub struct LiveState {
-    /// The unfinished texts, as the run said them last.
+    /// The unfinished texts, as the exarchate said them last.
     pub answer: String,
     pub thought: String,
     pub vitals: Vitals,
@@ -194,10 +194,10 @@ pub struct Window {
 }
 
 enum Stream {
-    /// There is no run yet.
+    /// There is no exarchate yet.
     None,
     Open(Receiver<io::Result<Incoming>>),
-    /// The run is over.
+    /// The exarchate is over.
     Ended,
     Lost(String),
 }
@@ -245,7 +245,8 @@ impl Opening {
         hello(&mut out, window.clone(), past);
         let (sender, incoming) = mpsc::sync_channel(16);
         let input = BufReader::new(input);
-        // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
+        // Nobody waits for it: on Windows a shutdown wakes no read, so an exarchate that hangs
+        // keeps it.
         let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         let actions = ActionSender::new(window, Some(out));
         Ok(Self {
@@ -293,7 +294,7 @@ impl Window {
     /// Say hello on a new stream, and read the greeting.
     ///
     /// # Errors
-    /// The run cannot be reached, or is of another shape.
+    /// The exarchate cannot be reached, or is of another shape.
     #[cfg(test)]
     pub(crate) fn open(dial: &Dial<'_>) -> io::Result<Self> {
         Self::on(dial()?, None)
@@ -304,15 +305,15 @@ impl Window {
         Opening::on(ends, replica, || {})?.within(Duration::MAX)
     }
 
-    /// A window before there is a run: it has seen nothing and hears nothing.
+    /// A window before there is an exarchate: it has seen nothing and hears nothing.
     ///
     /// # Errors
     /// The system gives no random name.
-    pub(crate) fn before(run_info: ExarchateInfo) -> io::Result<Self> {
+    pub(crate) fn before(info: ExarchateInfo) -> io::Result<Self> {
         let greeting = Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
-            run_info,
+            run_info: info,
             session: None,
             written: Cursor::start(),
             certified: 0,
@@ -353,12 +354,12 @@ impl Window {
         self.redial = redial;
     }
 
-    /// Whether the run is on another machine, whose home is not this one's.
+    /// Whether the exarchate is on another machine, whose home is not this one's.
     pub(crate) const fn elsewhere(&self) -> bool {
         self.redial.is_some()
     }
 
-    /// What to say while the link to the run is lost, and is dialled again.
+    /// What to say while the link to the exarchate is lost, and is dialled again.
     pub fn lost_link(&self) -> Option<&str> {
         self.away.as_ref().map(|away| away.said.as_str())
     }
@@ -491,7 +492,7 @@ impl Window {
         u32::try_from(at_work.count()).unwrap_or(u32::MAX)
     }
 
-    /// The time by the run's clock.
+    /// The time by the exarchate's clock.
     pub(crate) fn now(&self) -> u64 {
         let since = u64::try_from(self.greeted.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.greeting.now.saturating_add(since)
@@ -589,8 +590,8 @@ impl Window {
 
     /// Of a window that hears no more, its own prompts for `agent` that it saw no line bear; then
     /// the prompts in doubt, its own that a line not certified bears, those that one took back, and
-    /// all that a Stop or recall without an answer may have taken; and what else it sent for `agent`
-    /// and saw no line bear.
+    /// all that a Stop or recall without an answer may have taken; and what else it sent for
+    /// `agent` and saw no line bear.
     #[must_use]
     pub fn into_unlogged(
         mut self,
@@ -604,7 +605,7 @@ impl Window {
             }
             taking_back |= matches!(action, UserAction::Recall | UserAction::Stop(_));
         }
-        // Of a run that is over the whole log is here.
+        // Of an exarchate that is over the whole log is here.
         taking_back &= !matches!(self.stream, Stream::Ended);
         let mut unsure = self.actions.uncertified();
         let in_doubt =
@@ -618,16 +619,16 @@ impl Window {
         let _ = self.actions.send(&FromWindow::Accounts { gone });
     }
 
-    /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link had
-    /// not brought never come.
+    /// Ask about the exarchate's accounts. The answers bear the `number`; those that a lost link
+    /// had not brought never come.
     pub fn ask(&mut self, number: u64, question: Question) {
         if self.away.is_none() {
             let _ = self.actions.send(&FromWindow::Ask { number, question });
         }
     }
 
-    /// Tell the run to end. This window then ends with its stream; if it returns `false`, the run
-    /// was not told, and the window goes on.
+    /// Tell the exarchate to end. This window then ends with its stream; if it returns `false`, the
+    /// exarchate was not told, and the window goes on.
     pub fn quit(&mut self) -> bool {
         if self.away.is_none() && self.actions.send(&FromWindow::Quit {}) {
             self.redial = None;
@@ -780,7 +781,7 @@ impl Window {
 /// certified when this returns.
 ///
 /// # Errors
-/// The run cannot be reached or ends first, or `each` fails.
+/// The exarchate cannot be reached or ends first, or `each` fails.
 pub(crate) fn transcript(
     dial: &Dial<'_>,
     agent: AgentId,
@@ -823,7 +824,7 @@ pub(crate) fn transcript(
 }
 
 impl TextUpdate {
-    /// Make `text` what the run has.
+    /// Make `text` what the exarchate has.
     fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {
             return Err(broken(

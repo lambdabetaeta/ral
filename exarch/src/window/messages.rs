@@ -1,4 +1,4 @@
-//! A window and the run exchange a stream of lines. Log lines pass through
+//! A window and the exarchate exchange a stream of lines. Log lines pass through
 //! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
 //! kind other than `sum`.
 
@@ -35,7 +35,7 @@ pub(crate) enum FromWindow {
         number: u64,
         question: Question,
     },
-    /// End the run.
+    /// End the exarchate.
     Quit {},
 }
 
@@ -45,7 +45,7 @@ pub(crate) enum FromWindow {
 pub(crate) enum Past {
     /// In a file, from an earlier window: to be sent only what follows, if it is the log's.
     Prefix { bytes: u64, sum: [u8; 32] },
-    /// Read by this window, which this life of the run greeted before.
+    /// Read by this window, which this life of the exarchate greeted before.
     Rejoin(Rejoin),
 }
 
@@ -79,7 +79,7 @@ pub(crate) struct NumberedAction {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ToWindow {
     Greeting(Greeting),
-    /// Instead of a greeting: why this window cannot have the run.
+    /// Instead of a greeting: why this window cannot have the exarchate.
     Refused(String),
     LiveUpdate(LiveUpdate),
     /// The log is certified through this line.
@@ -96,7 +96,7 @@ pub(crate) enum ToWindow {
     Trouble(String),
     /// The link lives, though there is nothing to tell.
     Beat {},
-    /// The last message from the run.
+    /// The last message from the exarchate.
     Ended {},
 }
 
@@ -104,7 +104,7 @@ pub(crate) enum ToWindow {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Greeting {
     pub(crate) shape: u32,
-    /// The run's clock.
+    /// The exarchate's clock.
     pub(crate) now: u64,
     pub(crate) run_info: ExarchateInfo,
     /// Its first session at work, or else the first that is open.
@@ -120,7 +120,7 @@ pub(crate) struct Greeting {
     pub(crate) agreed: bool,
 }
 
-/// Facts fixed for the whole run.
+/// Facts fixed for the whole exarchate.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExarchateInfo {
@@ -141,7 +141,7 @@ impl ExarchateInfo {
     pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
         Self {
             folder: "/w/a-folder".into(),
-            run: "/s/a-run".into(),
+            run: "/s/an-exarchate".into(),
             card: Card(Vec::new()),
             resumed,
             alone: None,
@@ -150,7 +150,7 @@ impl ExarchateInfo {
     }
 }
 
-/// `since` is a stamp by the run's clock.
+/// `since` is a stamp by the exarchate's clock.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {

@@ -65,9 +65,9 @@ impl ScriptedHome {
             "--prompt",
             "headless",
         ]));
-        let mut runs = self.home.folders();
-        assert_eq!(runs.len(), 1);
-        runs.remove(0)
+        let mut folders = self.home.folders();
+        assert_eq!(folders.len(), 1);
+        folders.remove(0)
     }
 
     /// The files and empty folders in the home, less those that every exarch shares.
@@ -249,7 +249,7 @@ fn what_a_file_says_is_no_command_though_it_waited_for_a_model() {
 }
 
 #[test]
-fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
+fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_exarchate() {
     let here = ScriptedHome::new();
     for words in [&["--headless", "--prompt", "hi"][..], &["--detach"]] {
         let done = here.done(words);
@@ -297,9 +297,9 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
 #[test]
 fn a_failed_start_leaves_the_saved_model() {
     let here = ScriptedHome::new();
-    let run = here.ran();
-    let saved = run.with_file_name("state.json");
-    std::fs::remove_dir_all(run).unwrap();
+    let dir = here.ran();
+    let saved = dir.with_file_name("state.json");
+    std::fs::remove_dir_all(dir).unwrap();
     let refuses = ["/bin/sh", "-c", "exit 3"].map(str::to_owned);
     declare(here.home.path(), &refuses, "/", &here.model);
     let (well, _) = here.open(&["--at", "there"]).ended();
@@ -356,15 +356,15 @@ fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
 }
 
 #[test]
-fn a_resumed_run_keeps_its_model_whatever_the_project_has_saved() {
+fn a_resumed_exarchate_keeps_its_model_whatever_the_project_has_saved() {
     let here = ScriptedHome::new();
-    let run = here.ran();
-    let saved = run.parent().unwrap().join("state.json");
+    let dir = here.ran();
+    let saved = dir.parent().unwrap().join("state.json");
     let another = std::fs::read_to_string(&saved)
         .unwrap()
         .replace("scripted", "another");
     assert!(another.contains("another"));
-    let resume = run.to_str().unwrap();
+    let resume = dir.to_str().unwrap();
     for (message, state) in [("marmalade", Some(another)), ("parsley", None)] {
         match state {
             Some(state) => std::fs::write(&saved, state).unwrap(),

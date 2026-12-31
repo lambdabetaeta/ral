@@ -31,7 +31,7 @@ pub struct Summary {
     pub words: Option<String>,
     /// When its log was last written, or it was made if that is not known.
     pub used: SystemTime,
-    /// Folders an app shared before the first message; `None` for runs not started by an app.
+    /// Folders an app shared before the first message; `None` for exarchates not started by an app.
     pub folders: Option<Vec<RecordedFolder>>,
     /// It lives here, and listens.
     pub lives: bool,
@@ -39,7 +39,7 @@ pub struct Summary {
     pub unfit: Option<String>,
 }
 
-/// A run claimed to be resumed: locked, scanned and admitted.
+/// An exarchate claimed to be resumed: locked, scanned and admitted.
 pub(crate) struct Resume {
     pub(crate) run: OwnDir,
     pub(crate) lock: app::ExarchateLock,
@@ -53,8 +53,8 @@ pub(crate) struct Resume {
 /// `app`'s exarchates in `project` that the human may take up, the last used first; with `headless`
 /// those too that had no window.
 ///
-/// `launched` is the location of the launch, and `None` finds no location unfit. It takes no lock and
-/// writes nothing there.
+/// `launched` is the location of the launch, and `None` finds no location unfit. It takes no lock
+/// and writes nothing there.
 ///
 /// # Errors
 /// The project cannot be listed.
@@ -65,9 +65,9 @@ pub(crate) fn list(
     launched: Option<&ShellLocation>,
 ) -> Result<Vec<Summary>, String> {
     let entry = |name: String| {
-        let log = (project.dir(&name)).and_then(|run| Ok((run.try_stat(record::RECORD)?, run)));
+        let log = (project.dir(&name)).and_then(|dir| Ok((dir.try_stat(record::RECORD)?, dir)));
         let (used, head) = match log {
-            Ok((Some(stat), run)) => (stat.mtime, recover::launch_header(&run)),
+            Ok((Some(stat), dir)) => (stat.mtime, recover::launch_header(&dir)),
             Ok((None, _)) => return None,
             Err(why) if why.kind() == io::ErrorKind::NotFound => return None,
             Err(why) => (None, Err(why.into())),
@@ -151,13 +151,13 @@ pub fn of_app(product: &Product) -> Result<Vec<Summary>, String> {
     Ok(entries)
 }
 
-/// Remove for good the exarchate of the folder `run`, and what it left in its scratch.
+/// Remove for good the exarchate of the folder `dir`, and what it left in its scratch.
 ///
 /// # Errors
-/// It lives, `run` is no exarchate's folder, or something cannot be removed: of what is left in
+/// It lives, `dir` is no exarchate's folder, or something cannot be removed: of what is left in
 /// scratch, once all else is gone.
-pub fn remove(run: &str) -> Result<(), String> {
-    let found = app::ExarchateDir::named(run.as_ref())?;
+pub fn remove(dir: &str) -> Result<(), String> {
+    let found = app::ExarchateDir::named(dir.as_ref())?;
     let name = crate::name_of(&found.dir);
     let gone = || {
         let lock = app::ExarchateLock::by(&found.dir, app::ExarchateLock::deadline())?;
@@ -178,13 +178,13 @@ pub fn remove(run: &str) -> Result<(), String> {
     swept.map_err(|why| format!("It is removed, but {why}"))
 }
 
-/// Save the file `name`, which the exarchate of the folder `run` gave, into `downloads`: the name
+/// Save the file `name`, which the exarchate of the folder `dir` gave, into `downloads`: the name
 /// that it has there.
 ///
 /// # Errors
 /// It cannot be read or saved: a sentence for the user.
-pub fn save(run: &str, name: &str, downloads: &Path) -> Result<String, String> {
-    let bytes = app::ExarchateDir::named(run.as_ref())
+pub fn save(dir: &str, name: &str, downloads: &Path) -> Result<String, String> {
+    let bytes = app::ExarchateDir::named(dir.as_ref())
         .and_then(|found| Ok(found.dir.dir(app::FILES)?.read(name)?))
         .map_err(|why| format!("The file could not be read from this conversation: {why}"))?;
     site!(Silent::Download, download(downloads, name, &bytes)).map_err(|why| {
@@ -198,23 +198,23 @@ pub fn save(run: &str, name: &str, downloads: &Path) -> Result<String, String> {
     })
 }
 
-/// Lock, scan and admit `run` for a launch of the location `launched`. Nothing is written, and a
+/// Lock, scan and admit `dir` for a launch of the location `launched`. Nothing is written, and a
 /// refusal releases the lock.
 pub(crate) fn claim(
     app: app::App,
-    run: OwnDir,
+    dir: OwnDir,
     options: recover::ResumeOptions,
     launched: &ShellLocation,
     deadline: Instant,
 ) -> Result<Resume, String> {
-    let (lock, mut tree) = resumable(&run, launched, deadline)?.map_err(|why| why.to_string())?;
+    let (lock, mut tree) = resumable(&dir, launched, deadline)?.map_err(|why| why.to_string())?;
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
     let scratch = matches!(launched, ShellLocation::Here | ShellLocation::Chat)
-        .then(|| app::Scratch::check_resume(app, &run))
+        .then(|| app::Scratch::check_resume(app, &dir))
         .transpose()
         .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
     Ok(Resume {
-        run,
+        run: dir,
         lock,
         scratch,
         tree,
@@ -267,7 +267,7 @@ impl Resume {
     }
 }
 
-/// The run that `--resume` means: `target`, or the last used that is fit for the location
+/// The exarchate that `--resume` means: `target`, or the last used that is fit for the location
 /// `launched`. One that is held, damaged or not to be read is not passed over for an older one, but
 /// refused when it is opened. Without a target, an interactive launch passes over headless runs and
 /// apps'.
@@ -289,20 +289,20 @@ pub(crate) fn chosen(
         if !headless && entry.folders.is_some() {
             continue;
         }
-        let run = match project.dir(&entry.name) {
+        let dir = match project.dir(&entry.name) {
             // It has gone since.
             Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
-            run => run?,
+            dir => dir?,
         };
         let unfit = if entry.lives {
-            recover::launch_header(&run).is_ok_and(|head| {
+            recover::launch_header(&dir).is_ok_and(|head| {
                 head.words.is_none() || declined(&head.location, launched).is_some()
             })
         } else {
-            matches!(resumable(&run, launched, deadline), Ok(Err(why)) if !matches!(why, Unfit::Held))
+            matches!(resumable(&dir, launched, deadline), Ok(Err(why)) if !matches!(why, Unfit::Held))
         };
         if !unfit {
-            return Ok((app::EXARCH, run));
+            return Ok((app::EXARCH, dir));
         }
     }
     Err(format!(
@@ -311,15 +311,15 @@ pub(crate) fn chosen(
     ))
 }
 
-/// Where the shells of a launch from `here` are to work: where the `run` that it resumes had them,
-/// if its log says and the folder is there. What else is wrong with it, the resume says.
-pub(crate) fn works_in(run: Option<&OwnDir>, here: &CwdPath) -> CwdPath {
-    run.and_then(recover::worked_in)
+/// Where the shells of a launch from `here` are to work: where the exarchate that it resumes had
+/// them, if its log says and the folder is there. What else is wrong with it, the resume says.
+pub(crate) fn works_in(dir: Option<&OwnDir>, here: &CwdPath) -> CwdPath {
+    dir.and_then(recover::worked_in)
         .filter(|had| !gone(had.as_path()))
         .unwrap_or_else(|| here.clone())
 }
 
-/// Claim the run that `--resume` means.
+/// Claim the exarchate that `--resume` means.
 pub(crate) fn select(
     cwd: &Path,
     target: Option<&Path>,
@@ -327,21 +327,21 @@ pub(crate) fn select(
     launched: &ShellLocation,
     deadline: Instant,
 ) -> Result<Resume, String> {
-    let (app, run) = chosen(cwd, target, options.headless, launched, deadline)?;
-    let shown = run.to_string();
-    claim(app, run, options, launched, deadline).map_err(|why| cannot_resume(&shown, &why))
+    let (app, dir) = chosen(cwd, target, options.headless, launched, deadline)?;
+    let shown = dir.to_string();
+    claim(app, dir, options, launched, deadline).map_err(|why| cannot_resume(&shown, &why))
 }
 
-fn cannot_resume(run: &str, why: &dyn std::fmt::Display) -> String {
-    format!("cannot resume {run}: {why}")
+fn cannot_resume(dir: &str, why: &dyn std::fmt::Display) -> String {
+    format!("cannot resume {dir}: {why}")
 }
 
-/// Wait here for `run`'s lock, on behalf of a process about to be started to take it: that one
+/// Wait here for `dir`'s lock, on behalf of a process about to be started to take it: that one
 /// would wait anew.
-pub(crate) fn released(run: &OwnDir, deadline: Instant) -> Result<(), String> {
-    match app::ExarchateLock::by(run, deadline) {
+pub(crate) fn released(dir: &OwnDir, deadline: Instant) -> Result<(), String> {
+    match app::ExarchateLock::by(dir, deadline) {
         Err(why) if why.kind() == io::ErrorKind::WouldBlock => {
-            Err(cannot_resume(&run.to_string(), &Unfit::Held))
+            Err(cannot_resume(&dir.to_string(), &Unfit::Held))
         }
         // What else is wrong, the one that takes it says.
         _ => Ok(()),
@@ -410,17 +410,17 @@ fn gone(folder: &Path) -> bool {
 pub(crate) type ScanSelection = Result<(app::ExarchateLock, recover::ValidatedTree), Unfit>;
 
 fn resumable(
-    run: &OwnDir,
+    dir: &OwnDir,
     launched: &ShellLocation,
     deadline: Instant,
 ) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
-    if let Ok(head) = recover::launch_header(run)
+    if let Ok(head) = recover::launch_header(dir)
         && let Some(why) = declined(&head.location, launched)
     {
         return Ok(Err(why));
     }
-    Ok(locked_scan(run, deadline)?.and_then(|scanned| {
+    Ok(locked_scan(dir, deadline)?.and_then(|scanned| {
         let replay = &scanned.1.replay;
         if !replay.forest().answers() {
             Err(Unfit::NoOpenRoot)
@@ -433,25 +433,25 @@ fn resumable(
     }))
 }
 
-pub(crate) fn locked_scan(run: &OwnDir, deadline: Instant) -> Result<ScanSelection, String> {
-    // First, so that no scan takes the lock from a run being started.
-    if run.try_stat(record::RECORD)?.is_none() {
+pub(crate) fn locked_scan(dir: &OwnDir, deadline: Instant) -> Result<ScanSelection, String> {
+    // First, so that no scan takes the lock from an exarchate being started.
+    if dir.try_stat(record::RECORD)?.is_none() {
         return Ok(Err(Unfit::Unpublished));
     }
-    let lock = match app::ExarchateLock::by(run, deadline) {
+    let lock = match app::ExarchateLock::by(dir, deadline) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Ok(Err(Unfit::Held));
         }
-        Err(error) => return Err(format!("could not lock {run}: {error}")),
+        Err(error) => return Err(format!("could not lock {dir}: {error}")),
     };
-    let file = run.open_update(record::RECORD).map_err(|e| e.to_string())?;
-    let tree = recover::scan(file, run)
-        .map_err(|e| format!("could not validate {run}/{}: {e}", record::RECORD))?;
+    let file = dir.open_update(record::RECORD).map_err(|e| e.to_string())?;
+    let tree = recover::scan(file, dir)
+        .map_err(|e| format!("could not validate {dir}/{}: {e}", record::RECORD))?;
     Ok(Ok((lock, tree)))
 }
 
-/// Run files a launch creates besides the log.
+/// Files a launch creates besides the log.
 const BEFORE_LOG: [&str; 5] = [
     app::LOCK,
     app::BINDING,
@@ -460,10 +460,10 @@ const BEFORE_LOG: [&str; 5] = [
     app::STDOUT_LOG,
 ];
 
-/// Remove the folder `run` of `project` if nothing was said in it, and tell what was written there
+/// Remove the folder `dir` of `project` if nothing was said in it, and tell what was written there
 /// instead; whether nothing was.
-fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
-    let Ok(folder) = project.dir(run) else {
+fn clear_unbegun(project: &OwnDir, name: &str) -> bool {
+    let Ok(folder) = project.dir(name) else {
         return false;
     };
     let known = |entry: &Stored| {
@@ -475,7 +475,7 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
         (folder.list()).is_ok_and(|left| left.iter().all(known))
             && (matches!(folder.try_stat(record::RECORD), Ok(None)) || recover::unsaid(&folder))
     };
-    // Asked first, so that no run with words is locked; and again under the lock.
+    // Asked first, so that no exarchate with words is locked; and again under the lock.
     if !unsaid() {
         return false;
     }
@@ -502,7 +502,7 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     }
     // Windows removes no folder that is held.
     drop(folder);
-    let _ = project.remove_empty(run);
+    let _ = project.remove_empty(name);
     true
 }
 
@@ -522,19 +522,19 @@ pub fn sweep_unbegun(app: app::App, cwd: &Path) {
     }
 }
 
-/// The folder of a new run, which goes again if nothing is said in it.
+/// The folder of a new exarchate, which goes again if nothing is said in it.
 pub(crate) struct NewDir {
     app: app::App,
     cwd: PathBuf,
-    run: String,
+    name: String,
 }
 
 impl NewDir {
-    /// The folder `run` of `app`'s project at `cwd`.
-    pub(crate) fn of(app: app::App, cwd: &Path, run: &OwnDir) -> Option<Self> {
-        let run = file_name(run.path()).map(shown)?;
+    /// The folder `dir` of `app`'s project at `cwd`.
+    pub(crate) fn of(app: app::App, cwd: &Path, dir: &OwnDir) -> Option<Self> {
+        let name = file_name(dir.path()).map(shown)?;
         let cwd = cwd.to_owned();
-        Some(Self { app, cwd, run })
+        Some(Self { app, cwd, name })
     }
 }
 
@@ -544,10 +544,10 @@ impl Drop for NewDir {
             return;
         };
         // One that was never started has not chosen the model that is saved.
-        let started = (project.dir(&self.run))
-            .is_ok_and(|run| matches!(run.try_stat(record::RECORD), Ok(Some(_))));
-        let cleared = clear_unbegun(&project, &self.run);
-        if cleared && started && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty())
+        let started = (project.dir(&self.name))
+            .is_ok_and(|dir| matches!(dir.try_stat(record::RECORD), Ok(Some(_))));
+        let cleared = clear_unbegun(&project, &self.name);
+        if cleared && started && app::resume_candidates(&project).is_ok_and(|left| left.is_empty())
         {
             let _ = project.remove(STATE_FILE);
         }

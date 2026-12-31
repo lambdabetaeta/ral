@@ -1,4 +1,4 @@
-//! The fold against the live run's word, line by line.
+//! The fold against the live exarchate's word, line by line.
 
 use super::WindowLog;
 use crate::agent::testkit::{ral_call, scripted};
@@ -25,7 +25,7 @@ pub(in crate::window) const WAIT: Duration = Duration::from_secs(20);
 
 /// Every whole line of the log, folded, and what the lines held.
 pub(in crate::window) fn folded(dir: &OwnDir) -> (WindowLog, Vec<Commit>) {
-    let bytes = dir.read(RECORD).expect("the run log reads");
+    let bytes = dir.read(RECORD).expect("the log reads");
     let mut log = WindowLog::new();
     let commits = bytes
         .split_inclusive(|&byte| byte == b'\n')
@@ -35,7 +35,7 @@ pub(in crate::window) fn folded(dir: &OwnDir) -> (WindowLog, Vec<Commit>) {
     (log, commits)
 }
 
-/// Wait on the run until `done` says so of the log.
+/// Wait on the exarchate until `done` says so of the log.
 fn until(
     host: &Host,
     mut done: impl FnMut(&WindowLog, &[Commit]) -> bool,
@@ -68,16 +68,16 @@ fn answers(commits: &[Commit], agent: AgentId) -> usize {
         .count()
 }
 
-/// The fold agrees with each run update. At rest, open agents are the living ones.
+/// The fold agrees with each update. At rest, open agents are the living ones.
 fn agrees(dir: &OwnDir, said: &[LineUpdate]) {
-    let log = dir.read(RECORD).expect("the run log reads");
+    let log = dir.read(RECORD).expect("the log reads");
     let mut lines = log.split_inclusive(|&byte| byte == b'\n');
     let mut log = WindowLog::new();
     assert!(!said.is_empty());
     assert!(said.windows(2).all(|two| two[1].line == two[0].line + 1));
     for said in said {
         while log.written().commit < said.line {
-            let line = lines.next().expect("the run said of a stored line");
+            let line = lines.next().expect("the exarchate said of a stored line");
             drop(log.read(line, |_, _| {}).expect("a stored line folds"));
         }
         let at = said.line;
@@ -110,13 +110,13 @@ pub(in crate::window) fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc:
     (reply, hears, release)
 }
 
-pub(in crate::window) fn config(run: &OwnDir, roles: Roles, scripts: Vec<Script>) -> LaunchConfig {
+pub(in crate::window) fn config(dir: &OwnDir, roles: Roles, scripts: Vec<Script>) -> LaunchConfig {
     LaunchConfig {
         tools: Toolset::offered(false),
         fuel: 1,
         roles,
         provider_source: Arc::new(ProviderSource::scripted(scripts)),
-        ..LaunchConfig::for_test(run)
+        ..LaunchConfig::for_test(dir)
     }
 }
 
@@ -131,8 +131,8 @@ fn rewrite(host: &Host, agent: AgentId, rewrite: AgentCommand) {
 }
 
 #[test]
-fn the_fold_says_what_the_live_run_says() {
-    let run = OwnDir::for_test("window-seen").unwrap();
+fn the_fold_says_what_the_live_exarchate_says() {
+    let dir = OwnDir::for_test("window-seen").unwrap();
     let main_id = AgentId::new(0);
 
     let (aide, aide_asked, aide_answers) =
@@ -160,10 +160,10 @@ fn the_fold_says_what_the_live_run_says() {
         scripted("aide-model", Script::new().then(aide)),
     )]));
 
-    let lock = ExarchateLock::try_acquire(&run).unwrap();
-    let scratch = Arc::new(Scratch::start(EXARCH, &run, lock).unwrap());
+    let lock = ExarchateLock::try_acquire(&dir).unwrap();
+    let scratch = Arc::new(Scratch::start(EXARCH, &dir, lock).unwrap());
     let (host, _) = Host::start(
-        config(&run, roles, vec![switched]),
+        config(&dir, roles, vec![switched]),
         "system".into(),
         LaunchEngine::for_test(scratch.clone()),
         scripted("test-model", main),
@@ -182,7 +182,7 @@ fn the_fold_says_what_the_live_run_says() {
     submit(main_id, "begin");
     aide_asked.recv_timeout(WAIT).unwrap();
     main_waits.recv_timeout(WAIT).unwrap();
-    let (log, commits) = folded(&run);
+    let (log, commits) = folded(&dir);
     let helper = commits
         .iter()
         .map(Commit::agent)
@@ -198,14 +198,14 @@ fn the_fold_says_what_the_live_run_says() {
         answers(commits, main_id) == 4 && log.at_rest(main_id) && log.at_rest(helper)
     });
     assert_eq!(log.job(main_id), None);
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
 
     // Queued words, a recall, a model change and a Stop, all while a request is out.
     submit(main_id, "two");
     stop_asked.recv_timeout(WAIT).unwrap();
     submit(main_id, "q1");
     submit(main_id, "q2");
-    let (log, _) = folded(&run);
+    let (log, _) = folded(&dir);
     assert_eq!(log.recallable(main_id), ["q1\nq2"]);
     assert_eq!(log.queued(main_id), ["q1\nq2"]);
     assert_eq!(address(main_id).recall().unwrap(), ["q1\nq2"]);
@@ -218,7 +218,7 @@ fn the_fold_says_what_the_live_run_says() {
     };
     let model = UserAction::Command(AgentCommand::Model(pick));
     let _ = address(main_id).act(model).unwrap();
-    let (log, _) = folded(&run);
+    let (log, _) = folded(&dir);
     assert_eq!(log.recallable(main_id), ["q3"]);
     assert_eq!(log.queued(main_id), ["q3", "/model switched-model"]);
     assert!(log.waits(main_id, |sent| matches!(sent, AgentCommand::Model(_))));
@@ -235,10 +235,10 @@ fn the_fold_says_what_the_live_run_says() {
                 .is_some_and(|selected| selected.model == "switched-model")
     });
     assert_eq!(log.queued(main_id), [] as [String; 0]);
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
 
     // A rewind of one more turn, then a clear.
-    let before = answers(&folded(&run).1, main_id);
+    let before = answers(&folded(&dir).1, main_id);
     submit(main_id, "three");
     let (_, commits) = until(&host, |log, commits| {
         answers(commits, main_id) > before && log.at_rest(main_id)
@@ -263,7 +263,7 @@ fn the_fold_says_what_the_live_run_says() {
             && rows(commits, main_id).any(|row| matches!(row, Record::Control(Control::Cleared)))
     });
     assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(0));
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
 
     // `/new`, a prompt to it, and `/close`.
     let open = AgentCommand::New {
@@ -290,15 +290,15 @@ fn the_fold_says_what_the_live_run_says() {
         answers(commits, side) == 1 && log.at_rest(side)
     });
     assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
     rewrite(&host, side, AgentCommand::Close);
     let _ = until(&host, |log, _| !log.is_open(side));
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
 
-    // The run ends, is resumed, and goes on.
+    // The exarchate ends, is resumed, and goes on.
     assert_eq!(host.end(), [] as [String; 0]);
     drop((live, scratch));
-    let (lock, mut tree) = crate::exarchates::locked_scan(&run, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&dir, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let options = recover::ResumeOptions {
@@ -309,10 +309,10 @@ fn the_fold_says_what_the_live_run_says() {
         shells: recover::OldShellStatus::Here,
     };
     let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
-    let scratch = Arc::new(Scratch::resumed(EXARCH, &run, lock).unwrap());
+    let scratch = Arc::new(Scratch::resumed(EXARCH, &dir, lock).unwrap());
     let again = Script::new().then(Reply::text("back").input(23));
     let (host, _) = Host::resume(
-        config(&run, Roles::default(), Vec::new()),
+        config(&dir, Roles::default(), Vec::new()),
         "system".into(),
         LaunchEngine::for_test(scratch),
         Some(&scripted("test-model", again)),
@@ -323,7 +323,7 @@ fn the_fold_says_what_the_live_run_says() {
     .unwrap();
     let live = Arc::clone(&host.fleet().exarchate);
     live.listen();
-    let before = answers(&folded(&run).1, main_id);
+    let before = answers(&folded(&dir).1, main_id);
     let _ = host
         .fleet()
         .exarchate
@@ -335,7 +335,7 @@ fn the_fold_says_what_the_live_run_says() {
         answers(commits, main_id) > before && log.at_rest(main_id)
     });
     assert!(log.usage().input >= 5 + 11 + 13 + 17 + 19 + 23);
-    agrees(&run, &live.said());
+    agrees(&dir, &live.said());
     assert_eq!(host.end(), [] as [String; 0]);
 }
 

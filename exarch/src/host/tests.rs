@@ -242,7 +242,7 @@ fn end_preserves_join_failures() {
     assert_eq!(Arc::strong_count(&fleet), 1);
 }
 
-/// Where the log stood when `host`'s run began.
+/// Where the log stood when `host`'s exarchate began.
 fn begun(host: &Host) -> Cursor {
     host.fleet().exarchate.live().begun()
 }
@@ -285,7 +285,7 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
 }
 
 #[test]
-fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
+fn a_port_retained_across_host_end_keeps_final_usage_but_no_live_rows() {
     let mut root = trunk(false);
     set_provider(
         &mut root,
@@ -312,7 +312,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     }
     assert_eq!(
         expected.unreported, 1,
-        "the run's usage is not an empty total"
+        "the exarchate's usage is not an empty total"
     );
     assert_eq!(host.end(), [] as [String; 0]);
     assert_eq!(directory.selected(id), None);
@@ -457,7 +457,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     )
     .unwrap();
 
-    let dir = scratch.test_sibling("run").unwrap();
+    let dir = scratch.test_sibling("exarchate").unwrap();
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
     let (folder_host, told) = testkit::test_folder_host(grants_b.clone(), cwd_b, &updated_system);
     let cfg = LaunchConfig {

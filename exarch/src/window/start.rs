@@ -135,10 +135,10 @@ pub(crate) fn detach(
     if let Some(words) = words {
         first_words(&mut window, words)?;
     }
-    let run_info = window.info();
-    let (folder, run) = (named(&run_info.folder), named(&run_info.run));
-    writeln!(io::stdout(), "{folder} {run}").map_err(|why| {
-        format!("the exarchate {run} lives, but could not be named on stdout: {why}")
+    let info = window.info();
+    let (folder, name) = (named(&info.folder), named(&info.run));
+    writeln!(io::stdout(), "{folder} {name}").map_err(|why| {
+        format!("the exarchate {name} lives, but could not be named on stdout: {why}")
     })?;
     warn_of_logout();
     Ok(())
@@ -222,9 +222,9 @@ pub(crate) fn aside(stop: ScopeNode) -> io::Result<(PipeReader, File)> {
     Ok((heard, to))
 }
 
-/// Send fd 1 to the log in `run`, for what a guest's console says.
-pub(crate) fn console(run: &OwnDir) -> io::Result<()> {
-    let log = || run.append(STDOUT_LOG).map_err(io::Error::from);
+/// Send fd 1 to the log in `dir`, for what a guest's console says.
+pub(crate) fn console(dir: &OwnDir) -> io::Result<()> {
+    let log = || dir.append(STDOUT_LOG).map_err(io::Error::from);
     Standard::Out.point(log).map(drop)
 }
 
@@ -304,7 +304,7 @@ mod tests {
         let ends: Ends = (Box::new(input), Box::new(out));
         let mut window = Window::on(ends, None).unwrap();
         let why = first_words(&mut window, "hi".into()).unwrap_err();
-        for said in ["a-run", "it is closed", "has ended"] {
+        for said in ["an-exarchate", "it is closed", "has ended"] {
             assert!(why.contains(said), "{why}");
         }
         drop(window);
@@ -329,14 +329,14 @@ mod tests {
         const STATE: &str = "XDG_STATE_HOME";
         const CHILD: &str = "EXARCH_ASIDE_TEST";
         if std::env::var_os(CHILD).is_some() {
-            let run = crate::app::EXARCH.own(XdgKind::State).unwrap();
+            let dir = crate::app::EXARCH.own(XdgKind::State).unwrap();
             let mut out = io::stdout();
             out.write_all(MARK).unwrap();
             out.flush().unwrap();
             let stop = ral_core::process::SessionScope::default().child();
             let (mut heard, mut to) = aside(stop.clone()).unwrap();
             console_writes();
-            console(&run).unwrap();
+            console(&dir).unwrap();
             console_writes();
             let mut from_window = String::new();
             heard.read_to_string(&mut from_window).unwrap();

@@ -1,4 +1,4 @@
-//! Windows on a live run, over the pipes.
+//! Windows on a live exarchate, over the pipes.
 
 use super::messages::{ExarchateInfo, Greeting, SHAPE, ToWindow, send, shape_of};
 use super::serve::Hub;
@@ -102,9 +102,9 @@ fn open_session(window: &mut Window, from: AgentId, name: &str) -> AgentId {
     born(window)
 }
 
-fn scratch(run: &OwnDir) -> Arc<Scratch> {
-    let lock = ExarchateLock::try_acquire(run).unwrap();
-    Arc::new(Scratch::start(EXARCH, run, lock).unwrap())
+fn scratch(dir: &OwnDir) -> Arc<Scratch> {
+    let lock = ExarchateLock::try_acquire(dir).unwrap();
+    Arc::new(Scratch::start(EXARCH, dir, lock).unwrap())
 }
 
 fn hub(host: &Host) -> Arc<Hub> {
@@ -132,11 +132,11 @@ fn save_in(host: &Host, project: Result<OwnDir, String>, line: u64) {
     *saved.lock_ignore_poison() = SavedModel { project, line };
 }
 
-fn start(run: &OwnDir, script: Script, scripts: Vec<Script>) -> Host {
+fn start(dir: &OwnDir, script: Script, scripts: Vec<Script>) -> Host {
     Host::start(
-        config(run, Roles::default(), scripts),
+        config(dir, Roles::default(), scripts),
         "system".into(),
-        LaunchEngine::for_test(scratch(run)),
+        LaunchEngine::for_test(scratch(dir)),
         scripted("test-model", script),
         RecordedGrants::default(),
         None,
@@ -153,7 +153,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
     hub.host(|dial| {
         let mut eager = Window::open(dial).unwrap();
         let mut frozen = Window::open(dial).unwrap();
-        // Never read, and dropped with the run's writer stuck on it.
+        // Never read, and dropped with the exarchate's writer stuck on it.
         let _gone = Window::open(dial).unwrap();
         let main = born(&mut eager);
         let agents = [main, open_session(&mut eager, main, "other")];
@@ -176,7 +176,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         let last = written.last().unwrap().1;
         let kept = (host.directory().live()).look(|live| live.agents.kept());
         let most = agents.len() * line.len();
-        assert!(kept <= most, "the run keeps {kept} bytes");
+        assert!(kept <= most, "the exarchate keeps {kept} bytes");
 
         let sees_all = |window: &mut Window| {
             let events = until(window, |window, _| {
@@ -210,7 +210,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
 
 #[test]
 fn a_window_types_stops_recalls_and_quits() {
-    let run = OwnDir::for_test("window-acts").unwrap();
+    let dir = OwnDir::for_test("window-acts").unwrap();
     let (stopped, stop_asked, let_stop) = held(Reply::text("stopped"));
     let (recalled, recall_asked, let_recall) = held(Reply::text("recalled"));
     let (closed, close_asked, let_close) = held(Reply::text("closing"));
@@ -219,7 +219,7 @@ fn a_window_types_stops_recalls_and_quits() {
         .then(stopped)
         .then(recalled)
         .then(closed);
-    let host = start(&run, script, Vec::new());
+    let host = start(&dir, script, Vec::new());
     let hub = hub(&host);
     hub.host(|dial| {
         let mut window = Window::open(dial).unwrap();
@@ -320,7 +320,7 @@ fn a_window_types_stops_recalls_and_quits() {
             Ok(())
         })
         .unwrap();
-        let mine: Vec<_> = folded(&run)
+        let mine: Vec<_> = folded(&dir)
             .1
             .iter()
             .filter(|slice| slice.agent() == main && slice.number() <= line)
@@ -370,9 +370,9 @@ fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
 }
 
 #[test]
-fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resumed() {
-    let run = OwnDir::for_test("window-late").unwrap();
-    let host = start(&run, Script::new(), Vec::new());
+fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_exarchate_was_resumed() {
+    let dir = OwnDir::for_test("window-late").unwrap();
+    let host = start(&dir, Script::new(), Vec::new());
     let first = hub(&host);
     let (main, kept) = first.host(|dial| {
         let mut window = Window::open(dial).unwrap();
@@ -391,7 +391,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
     drop(first);
     assert_eq!(host.end(), [] as [String; 0]);
 
-    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let mut tree = recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let options = recover::ResumeOptions {
         now: now_unix_ms(),
         headless: false,
@@ -400,10 +400,10 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
         shells: OldShellStatus::Here,
     };
     let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
-    // The first life's scratch is still in the run's folder.
+    // The first life's scratch is still in the exarchate's folder.
     let elsewhere = OwnDir::for_test("window-late-again").unwrap();
     let (host, _) = Host::resume(
-        config(&run, Roles::default(), vec![Script::new(), Script::new()]),
+        config(&dir, Roles::default(), vec![Script::new(), Script::new()]),
         "system".into(),
         LaunchEngine::for_test(scratch(&elsewhere)),
         Some(&scripted("test-model", Script::new())),
@@ -427,7 +427,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_run_was_resume
 #[test]
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let host = testkit::host(testkit::trunk(false));
-    let (directory, run) = (host.directory(), host.dir());
+    let (directory, dir) = (host.directory(), host.dir());
     let ([main, shut, kept, later], (reach, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
@@ -443,18 +443,18 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
         ([main, shut, kept, later], standing)
     });
     assert_eq!(open, BTreeSet::from([main, kept]));
-    // A run that is ending hides nobody.
+    // An exarchate that is ending hides nobody.
     directory.end();
     let open_at_the_end = directory.standing().unwrap().1;
     assert_eq!(open_at_the_end, BTreeSet::from([main, kept, later]));
 
-    let of_main: Vec<_> = (folded(run).1.iter())
+    let of_main: Vec<_> = (folded(dir).1.iter())
         .filter(|slice| slice.agent() == main && slice.number() <= reach.written.commit)
         .map(Commit::number)
         .collect();
     let read = *of_main.last().unwrap();
     assert!(read < reach.written.commit);
-    let record = run.read(RECORD).unwrap();
+    let record = dir.read(RECORD).unwrap();
     let lines: Vec<_> = record.split_inclusive(|&byte| byte == b'\n').collect();
     let (early, rest) = lines.split_at(usize::try_from(read).unwrap());
     let (mut said, mut rest) = (Vec::new(), rest.concat());
@@ -614,12 +614,12 @@ fn pictures_come_back_whole_from_a_recall_a_stop_and_a_refusal() {
 }
 
 #[test]
-fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
+fn the_exarchate_saves_a_landed_switch_and_says_when_it_cannot() {
     let account = Account::of_service(scripted_service());
     let project = OwnDir::for_test("window-project").unwrap();
     for saved in [Ok(project.clone()), Err("no project here".to_owned())] {
-        let run = OwnDir::for_test("window-model").unwrap();
-        let host = start(&run, Script::new(), vec![Script::new()]);
+        let dir = OwnDir::for_test("window-model").unwrap();
+        let host = start(&dir, Script::new(), vec![Script::new()]);
         let fails = saved.is_err();
         save_in(&host, saved, 0);
         hub(&host).host(|dial| {
@@ -652,8 +652,8 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
 fn a_switch_is_not_saved_over_a_later_lines() {
     let account = Account::of_service(scripted_service());
     let project = OwnDir::for_test("window-later").unwrap();
-    let run = OwnDir::for_test("window-later-model").unwrap();
-    let host = start(&run, Script::new(), vec![Script::new()]);
+    let dir = OwnDir::for_test("window-later-model").unwrap();
+    let host = start(&dir, Script::new(), vec![Script::new()]);
     save_in(&host, Ok(project.clone()), u64::MAX);
     hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
@@ -676,11 +676,11 @@ fn a_switch_is_not_saved_over_a_later_lines() {
 }
 
 #[test]
-fn the_run_saves_nothing_of_a_failed_switch() {
+fn the_exarchate_saves_nothing_of_a_failed_switch() {
     let account = Account::built_in("openrouter");
     let project = OwnDir::for_test("window-failed-switch").unwrap();
-    let run = OwnDir::for_test("window-failed-model").unwrap();
-    let host = start(&run, Script::new(), Vec::new());
+    let dir = OwnDir::for_test("window-failed-model").unwrap();
+    let host = start(&dir, Script::new(), Vec::new());
     save_in(&host, Ok(project.clone()), 0);
     hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
@@ -727,8 +727,8 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
 #[test]
 fn a_last_sync_that_fails_is_told_before_the_end() {
     over_agent(|agent, _, mut window, _| {
-        let run = &agent.fleet.exarchate;
-        run.before_sync(|| Err(std::io::Error::other("the disk is full")));
+        let exarchate = &agent.fleet.exarchate;
+        exarchate.before_sync(|| Err(std::io::Error::other("the disk is full")));
         let _ = testkit::end_uncertified(agent);
         let events = ended(&mut window);
         let troubles = events.iter().filter_map(|event| match event {
@@ -742,7 +742,7 @@ fn a_last_sync_that_fails_is_told_before_the_end() {
     });
 }
 
-/// A greeting, as a run says it.
+/// A greeting, as an exarchate says it.
 fn said_greeting() -> Greeting {
     Greeting {
         shape: SHAPE,
@@ -798,15 +798,15 @@ fn a_wait_ends_in_time_whatever_else_is_heard() {
 
 /// It may greet whoever only looks, and say nothing to a window.
 #[test]
-fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
+fn an_exarchate_that_greets_no_window_is_waited_for_only_so_long() {
     ral_core::isolated!(
-        a_run_that_greets_no_window_is_waited_for_only_so_long,
+        an_exarchate_that_greets_no_window_is_waited_for_only_so_long,
         || {
-            const RUN: &str = "2026-12-24-101502-4711";
+            const NAME: &str = "2026-12-24-101502-4711";
             let state = tempfile::tempdir().unwrap();
             // SAFETY: the test has a process of its own.
             unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
-            let socket = Socket::bind(EXARCH, RUN).unwrap();
+            let socket = Socket::bind(EXARCH, NAME).unwrap();
             let listener = socket.listener();
             std::thread::spawn(move || {
                 // Kept, so that they are silent and not ended.
@@ -824,7 +824,7 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
                 .collect();
             });
             let (told, telling) = mpsc::channel();
-            std::thread::spawn(move || told.send(super::dissolve(EXARCH, RUN)));
+            std::thread::spawn(move || told.send(super::dissolve(EXARCH, NAME)));
             let told = telling.recv_timeout(Duration::from_secs(20));
             let why = told.expect("a limit").unwrap_err();
             assert!(why.contains("no greeting in 2 s"), "{why}");
@@ -832,17 +832,17 @@ fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
     );
 }
 
-/// A window on the run of an agent whose log and stream the test writes.
+/// A window on the exarchate of an agent whose log and stream the test writes.
 fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
     let directory = crate::agent_directory::AgentDirectory::new(agent.fleet.exarchate.clone());
     let provider_source = Arc::new(ProviderSource::scripted([]));
-    let run_info = ExarchateInfo::for_test(BTreeMap::new());
+    let info = ExarchateInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
         directory,
         provider_source,
-        run_info,
+        info,
         Arc::new(|_| crate::account_store::StoreErrors::new()),
     );
     hub.host(|dial| {
@@ -1047,18 +1047,18 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
 
 #[test]
 fn of_two_windows_only_the_one_that_asked_is_told_so() {
-    let run = OwnDir::for_test("window-asked").unwrap();
+    let dir = OwnDir::for_test("window-asked").unwrap();
     let script = Script::new()
         .then(Reply::text("one"))
         .then(Reply::text("two"));
     let config = LaunchConfig {
         folder_host: testkit::plain_folder_host().0,
-        ..config(&run, Roles::default(), Vec::new())
+        ..config(&dir, Roles::default(), Vec::new())
     };
     let (host, _) = Host::start(
         config,
         "system".into(),
-        LaunchEngine::for_test(scratch(&run)),
+        LaunchEngine::for_test(scratch(&dir)),
         scripted("test-model", script),
         RecordedGrants::default(),
         None,

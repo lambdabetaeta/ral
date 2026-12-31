@@ -29,8 +29,8 @@ pub(super) fn windowed(
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let deadline = app::ExarchateLock::deadline();
-    let run = super::resumed_run(&launch, &cwd, deadline)?;
-    let folder = exarchates::works_in(run.as_ref(), &cwd);
+    let dir = super::resumed_dir(&launch, &cwd, deadline)?;
+    let folder = exarchates::works_in(dir.as_ref(), &cwd);
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {
         let project = app::EXARCH.existing_project(folder.as_path());
@@ -43,7 +43,7 @@ pub(super) fn windowed(
         &launch.on,
         folder.as_path(),
         &stores,
-        run.is_some(),
+        dir.is_some(),
     )?;
     let launcher = Launcher {
         matches,
@@ -53,8 +53,8 @@ pub(super) fn windowed(
         provider_source: opened.provider_source,
         tuning: opened.tuning,
     };
-    let mut next_window = match run {
-        Some(run) => launcher.resumed(&run, deadline)?,
+    let mut next_window = match dir {
+        Some(dir) => launcher.resumed(&dir, deadline)?,
         None => launcher.start_new(opened.provider)?,
     };
     if !io::stdout().is_terminal() {
@@ -120,16 +120,16 @@ pub(super) fn windowed(
     }
 }
 
-/// `exarch attach`: a window on a run, until he leaves it or the run is over.
+/// `exarch attach`: a window on an exarchate, until he leaves it or the exarchate is over.
 pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
     let machine = Machine::named(at)?;
     // First, since the accounts are those of the project that it lies in; this starts no thread.
-    let run = machine.chosen(wanted)?;
+    let name = machine.chosen(wanted)?;
     let product = &product::EXARCH_PRODUCT;
     let (account_store, provider_source) = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
         Machine::Here(app) => {
-            let project = app.project_of(&run);
+            let project = app.project_of(&name);
             let account_store = product.account_store_of(project, Run::Starting);
             let live = |store| ProviderSource::Live(ProviderStores::new(store, app));
             let provider_source = account_store.swept().map(live);
@@ -138,8 +138,8 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
         Machine::At { .. } => (product.account_store(), Err(ELSEWHERE.into())),
     };
     let window = machine
-        .open(&run)
-        .map_err(|why| format!("could not attach to {run}: {why}"))?;
+        .open(&name)
+        .map_err(|why| format!("could not attach to {name}: {why}"))?;
     let provider_source = provider_source.as_ref().map_err(String::as_str);
     let screen = || {
         // From here a terminal that closes ends the window, and not the process before it has
@@ -150,12 +150,12 @@ pub(super) fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Resu
     };
     // One that is lost before anything is shown ends with that.
     let begin = |window: &mut window::Window, _| {
-        window.heal(machine.redial(&run, Arc::new(|| {})));
+        window.heal(machine.redial(&name, Arc::new(|| {})));
         Vec::new()
     };
     let reread = || {
         if let Machine::Here(app) = &machine {
-            let now = product.account_store_of(app.project_of(&run), Run::Living);
+            let now = product.account_store_of(app.project_of(&name), Run::Living);
             account_store.restate(now.stated());
         }
     };
@@ -185,8 +185,10 @@ fn watch(
     let ours = launcher.is_some_and(|(_, ours)| ours);
     let launcher = launcher.map(|(launcher, _)| launcher);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let window::messages::ExarchateInfo { run, alone, .. } = window.info().clone();
-    let name = window::start::named(&run);
+    let window::messages::ExarchateInfo {
+        run: dir, alone, ..
+    } = window.info().clone();
+    let name = window::start::named(&dir);
     let started = window.started();
     let dial = || match &alone {
         Some(why) => Err(io::Error::other(why.clone())),
@@ -205,8 +207,8 @@ fn watch(
     let (left, log) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
         let ended = launcher.map_or_default(|launcher| {
             let flag = launcher.launch.location().flag();
-            let run = quoted_any(&run);
-            format!(". If it has ended: exarch{flag} --resume {run}")
+            let dir = quoted_any(&dir);
+            format!(". If it has ended: exarch{flag} --resume {dir}")
         });
         format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
     })?;
@@ -214,10 +216,10 @@ fn watch(
         _ if !started => {}
         WindowExit::Ended => {
             if launcher.is_some() && log.said() {
-                let at = ral_core::path::shown_at_home(&run);
+                let at = ral_core::path::shown_at_home(&dir);
                 ral_core::outln!("Record: {at}/{}\n{}", record::RECORD, log.spent());
             }
-            ral_core::outln!("{}", dissolved(&run, &log));
+            ral_core::outln!("{}", dissolved(&dir, &log));
         }
         WindowExit::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
         _ if ours && !log.said() || alone.is_some() => {

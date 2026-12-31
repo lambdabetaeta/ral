@@ -24,8 +24,8 @@ pub(super) fn link(
     [mut up, mut down]: [usize; 2],
     late: mpsc::Receiver<()>,
 ) -> io::Result<Ends> {
-    let (from_window, mut to_run) = io::pipe()?;
-    let (mut from_run, to_window) = io::pipe()?;
+    let (from_window, mut to_exarchate) = io::pipe()?;
+    let (mut from_exarchate, to_window) = io::pipe()?;
     let hub = Arc::clone(hub);
     thread::spawn(move || drop(hub.serve(from_window, to_window, false)));
     let (near, far) = UnixStream::pair()?;
@@ -35,18 +35,18 @@ pub(super) fn link(
         while let Ok(read @ 1..) = Reading(&said).read(&mut buffer) {
             let passed = read.min(up);
             up -= passed;
-            let _ = to_run.write_all(&buffer[..passed]);
+            let _ = to_exarchate.write_all(&buffer[..passed]);
             held.extend_from_slice(&buffer[passed..read]);
             if !held.is_empty() {
                 let _ = said.shutdown(Shutdown::Write);
             }
         }
         let _ = late.recv();
-        let _ = to_run.write_all(&held);
+        let _ = to_exarchate.write_all(&held);
     });
     thread::spawn(move || {
         let mut buffer = [0; 512];
-        while let Ok(read @ 1..) = from_run.read(&mut buffer) {
+        while let Ok(read @ 1..) = from_exarchate.read(&mut buffer) {
             let passed = read.min(down);
             down -= passed;
             if told.write_all(&buffer[..passed]).is_err() || passed < read {
@@ -103,9 +103,9 @@ fn hello() -> usize {
 }
 
 /// The prompts of the log, and how often each is there.
-fn posts(run: &OwnDir) -> BTreeMap<String, usize> {
+fn posts(dir: &OwnDir) -> BTreeMap<String, usize> {
     let mut posts = BTreeMap::new();
-    for commit in folded(run).1 {
+    for commit in folded(dir).1 {
         for row in commit.records() {
             if let Record::Control(Control::Posted(post)) = row.value() {
                 *posts.entry(post.text.clone()).or_default() += 1;
@@ -127,7 +127,7 @@ fn returned(event: &WindowEvent) -> Vec<String> {
 #[test]
 fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
     let host = testkit::host(testkit::trunk(false));
-    let (hub, run) = (hub(&host), host.dir().clone());
+    let (hub, dir) = (hub(&host), host.dir().clone());
     let text = |cut: usize| format!("cut after {cut:03}");
     let whole = length(&FromWindow::NumberedAction(NumberedAction {
         number: 1,
@@ -146,7 +146,7 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
         let back: Vec<_> = heard.iter().flat_map(returned).collect();
         if cut == whole {
             assert!(back.is_empty(), "{back:?}");
-            assert_eq!(posts(&run).get(&text(cut)), Some(&1));
+            assert_eq!(posts(&dir).get(&text(cut)), Some(&1));
             continue;
         }
         assert_eq!(back, [text(cut)]);
@@ -155,7 +155,7 @@ fn a_message_cut_after_any_byte_is_in_the_log_or_back_and_never_taken_late() {
         thread::sleep(Duration::from_millis(5));
         window.post(main, format!("since {cut:03}"));
         let _ = until(&mut window, |window, _| !window.moving(main));
-        let posts = posts(&run);
+        let posts = posts(&dir);
         assert_eq!(posts.get(&text(cut)), None);
         assert_eq!(posts.get(&format!("since {cut:03}")), Some(&1));
     }
@@ -209,12 +209,12 @@ impl Dice {
 #[test]
 fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     const ACTS: usize = 150;
-    let run = OwnDir::for_test("window-cut").unwrap();
+    let dir = OwnDir::for_test("window-cut").unwrap();
     let slowly =
         |text: &str| Reply::text(text).meanwhile(|| thread::sleep(Duration::from_millis(3)));
     let script = (0..ACTS).fold(Script::new(), |script, _| script.then(slowly("answered")));
     let host = start(
-        &run,
+        &dir,
         script,
         vec![Script::new().then(slowly("the last answer"))],
     );
@@ -297,7 +297,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     });
     assert!(rested.is_some(), "{:?}", window.unsettled());
 
-    let (log, commits) = folded(&run);
+    let (log, commits) = folded(&dir);
     let mut numbers = BTreeSet::new();
     let mut taken = String::new();
     for row in commits
@@ -313,7 +313,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
             _ => {}
         }
     }
-    let posts = posts(&run);
+    let posts = posts(&dir);
     let back = heard.iter().flat_map(returned).collect::<String>();
     let queued = window.log().queued(main).concat() + &window.log().queued(side).concat();
     let mut fates = [0; 3];
@@ -364,7 +364,7 @@ impl<T: Read> Read for Held<T> {
 fn a_window_that_is_dropped_ends_its_thread_wherever_that_is() {
     let host = testkit::host(testkit::trunk(false));
     let hub = hub(&host);
-    // Three in vain, so that it waits for long; to one who never greets; and to the run.
+    // Three in vain, so that it waits for long; to one who never greets; and to the exarchate.
     for (dialled, met) in [(3, None), (1, Some(false)), (1, Some(true))] {
         let mut window = cut_once(&hub, WHOLE).0;
         let _ = born(&mut window);
@@ -379,7 +379,7 @@ fn a_window_that_is_dropped_ends_its_thread_wherever_that_is() {
                 Some(false) => {
                     let (near, far) = UnixStream::pair()?;
                     let mut far = SocketStream::new(far, None);
-                    // It leaves when the window does, as a relay and a run do.
+                    // It leaves when the window does, as a relay and an exarchate do.
                     thread::spawn(move || io::copy(&mut far, &mut io::sink()));
                     SocketStream::new(near, None).ends()
                 }
@@ -535,9 +535,9 @@ fn who_ends_while_the_link_is_lost_is_heard_to_the_last_line() {
 #[test]
 fn a_certification_asked_over_a_lost_link_is_asked_again() {
     let mut agent = testkit::trunk(false);
-    let run = Arc::clone(&agent.fleet.exarchate);
+    let exarchate = Arc::clone(&agent.fleet.exarchate);
     let hub = Hub::new(
-        crate::agent_directory::AgentDirectory::new(Arc::clone(&run)),
+        crate::agent_directory::AgentDirectory::new(Arc::clone(&exarchate)),
         Arc::new(ProviderSource::scripted([])),
         ExarchateInfo::for_test(BTreeMap::new()),
         Arc::new(|_| crate::account_store::StoreErrors::new()),
@@ -546,7 +546,7 @@ fn a_certification_asked_over_a_lost_link_is_asked_again() {
     let _ = born(&mut window);
     let log = &mut agent.body.log;
     log.append_user("go".into(), Voice::Human).unwrap();
-    let line = run.written().unwrap().commit;
+    let line = exarchate.written().unwrap().commit;
     let _ = until(&mut window, |window, _| {
         window.log().written().commit == line
     });

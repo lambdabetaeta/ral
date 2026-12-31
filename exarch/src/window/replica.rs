@@ -23,9 +23,9 @@ pub(crate) struct Replica {
 }
 
 impl Replica {
-    /// `run`'s in `folder`, unless another window holds it, and what the hello says of it.
-    pub(super) fn open(folder: &OwnDir, run: &str) -> io::Result<(Self, Past)> {
-        let name = format!("{run}{SUFFIX}");
+    /// `name`'s in `folder`, unless another window holds it, and what the hello says of it.
+    pub(super) fn open(folder: &OwnDir, name: &str) -> io::Result<(Self, Past)> {
+        let name = format!("{name}{SUFFIX}");
         drop(folder.append(&name)?);
         let mut file = folder.open_update(&name)?;
         let lock = FileLock::attempt(file.try_clone()?)?;
@@ -45,7 +45,8 @@ impl Replica {
         (agreed || self.empty().is_ok()).then_some(self)
     }
 
-    /// The next line that it had, unless the window has `folded` them all. If it fails, it is empty.
+    /// The next line that it had, unless the window has `folded` them all. If it fails, it is
+    /// empty.
     pub(super) fn next(&mut self, folded: u64) -> Option<io::Result<Vec<u8>>> {
         (folded < self.had).then(|| {
             next_line(&mut self.file)
@@ -72,9 +73,9 @@ impl Replica {
 /// Remove each replica in `folder` that no window holds and that is [`UNUSED`].
 fn sweep(folder: &OwnDir) {
     for Entry { name, stat, .. } in folder.list().into_iter().flatten() {
-        let run = name.strip_suffix(SUFFIX).and_then(parse_dir_name);
+        let exarchate = name.strip_suffix(SUFFIX).and_then(parse_dir_name);
         let age = stat.mtime.and_then(|at| at.elapsed().ok());
-        if run.is_some()
+        if exarchate.is_some()
             && age.is_some_and(|age| age > UNUSED)
             && let Ok(file) = folder.open_update(&name)
             && let Ok(_lock) = FileLock::attempt(file)

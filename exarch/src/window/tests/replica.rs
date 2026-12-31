@@ -23,14 +23,14 @@ impl Read for Tapped {
     }
 }
 
-/// Open a window that keeps `run`'s log in `folder`, over a link that carries it `down` bytes, and
+/// Open a window that keeps `name`'s log in `folder`, over a link that carries it `down` bytes, and
 /// hear it until it has caught up or the link is lost. Returns the window, the numbers of the lines
 /// that it showed, and how many bytes of the log it was sent.
 fn open(hub: &Arc<Hub>, folder: &OwnDir, down: usize) -> Option<(Window, Vec<u64>, usize)> {
     let told = Arc::new(Mutex::new(Vec::new()));
     let (input, out) = link(hub, [usize::MAX, down], mpsc::channel().1).unwrap();
     let ends: Ends = (Box::new(Tapped(input, Arc::clone(&told))), out);
-    let replica = Replica::open(folder, RUN).expect("nobody holds it");
+    let replica = Replica::open(folder, NAME).expect("nobody holds it");
     let mut window = Window::on(ends, Some(replica)).ok()?;
     let mut shown = Vec::new();
     while !window.caught_up() {
@@ -48,14 +48,14 @@ fn open(hub: &Arc<Hub>, folder: &OwnDir, down: usize) -> Option<(Window, Vec<u64
     Some((window, shown, sent))
 }
 
-const RUN: &str = "2026-12-24-101502-4711";
+const NAME: &str = "2026-12-24-101502-4711";
 const FILE: &str = "2026-12-24-101502-4711.jsonl";
 
 /// A hub, and what makes its log longer and gives all of it.
 fn hub() -> (Arc<Hub>, impl FnMut(&str) -> Vec<u8>) {
     let mut agent = testkit::trunk(false);
-    let run = Arc::clone(&agent.fleet.exarchate);
-    let directory = AgentDirectory::new(Arc::clone(&run));
+    let exarchate = Arc::clone(&agent.fleet.exarchate);
+    let directory = AgentDirectory::new(Arc::clone(&exarchate));
     let hub = Hub::new(
         directory.clone(),
         Arc::new(ProviderSource::scripted([])),
@@ -67,9 +67,11 @@ fn hub() -> (Arc<Hub>, impl FnMut(&str) -> Vec<u8>) {
         log.append_user(words.into(), Voice::Human).unwrap();
         let answer = ChatMessage::assistant(words);
         log.append_assistant(answer, None, None).unwrap();
-        directory.certify(run.written().unwrap().commit).unwrap();
+        directory
+            .certify(exarchate.written().unwrap().commit)
+            .unwrap();
         let mut bytes = Vec::new();
-        run.record().unwrap().read_to_end(&mut bytes).unwrap();
+        exarchate.record().unwrap().read_to_end(&mut bytes).unwrap();
         bytes
     };
     (hub, say)
@@ -106,8 +108,8 @@ fn a_replica_however_it_was_left_gives_the_exarchates_fold_and_only_the_new_is_s
     };
 
     let log = say("one");
-    let held = Replica::open(&folder, RUN).unwrap();
-    assert!(Replica::open(&folder, RUN).is_err(), "it has one writer");
+    let held = Replica::open(&folder, NAME).unwrap();
+    assert!(Replica::open(&folder, NAME).is_err(), "it has one writer");
     drop(held);
     // The window goes after some byte that it was sent, until that is after the last.
     for down in (0..).step_by(41) {
@@ -169,7 +171,7 @@ fn a_replica_that_cannot_be_read_whole_is_emptied_and_costs_one_window() {
     let folder = OwnDir::for_test("window-replica-lost").unwrap();
     for left in (0..log.len()).step_by(97) {
         folder.replace(FILE, &log, Visibility::Private).unwrap();
-        let replica = Replica::open(&folder, RUN).unwrap();
+        let replica = Replica::open(&folder, NAME).unwrap();
         let ends = link(&hub, [usize::MAX; 2], mpsc::channel().1).unwrap();
         let mut window = Window::on(ends, Some(replica)).unwrap();
         let file = folder.open_update(FILE).unwrap();
@@ -189,8 +191,8 @@ fn a_replica_that_cannot_be_read_whole_is_emptied_and_costs_one_window() {
 #[test]
 fn a_replica_is_its_users_alone_and_goes_after_thirty_days_unless_a_window_holds_it() {
     let folder = OwnDir::for_test("window-replica-old").unwrap();
-    let names = ["2026-12-24-101502-1", "2026-12-24-101502-2", RUN];
-    let [old, held, new] = names.map(|run| format!("{run}.jsonl"));
+    let names = ["2026-12-24-101502-1", "2026-12-24-101502-2", NAME];
+    let [old, held, new] = names.map(|name| format!("{name}.jsonl"));
     let _held = Replica::open(&folder, names[1]).unwrap();
     let month = Duration::from_hours(30 * 24 + 1);
     for name in [&*old, &held, "saved.jsonl"] {
@@ -198,7 +200,7 @@ fn a_replica_is_its_users_alone_and_goes_after_thirty_days_unless_a_window_holds
         file.set_modified(std::time::SystemTime::now() - month)
             .unwrap();
     }
-    let _new = Replica::open(&folder, RUN).unwrap();
+    let _new = Replica::open(&folder, NAME).unwrap();
     let left: BTreeSet<_> = (folder.list().unwrap().into_iter())
         .map(|entry| entry.name)
         .collect();

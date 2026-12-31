@@ -1,4 +1,4 @@
-//! A run listens on a socket named for the run, in a private folder outside file grants.
+//! An exarchate listens on a socket named for it, in a private folder outside file grants.
 
 use super::Ends;
 use super::messages::{FromWindow, send};
@@ -24,27 +24,27 @@ pub(super) use std::os::unix::net::{UnixListener, UnixStream};
 pub(super) use uds_windows::{UnixListener, UnixStream};
 
 const SUFFIX: &str = ".sock";
-/// How long a run that lives may take over its greeting.
+/// How long an exarchate that lives may take over its greeting.
 pub(super) const PATIENCE: Duration = Duration::from_secs(2);
 /// How often a wait for a socket looks at it anew.
 const LOOK: Duration = Duration::from_millis(500);
 
-/// A run's socket; the name goes when this does.
+/// An exarchate's socket; the name goes when this does.
 pub(crate) struct Socket {
     folder: OwnDir,
     name: String,
     listener: Arc<UnixListener>,
 }
 
-/// `run`'s place in `folder`.
-fn path_in(folder: &OwnDir, run: &str) -> io::Result<PathBuf> {
-    if parse_dir_name(run).is_none() {
+/// `name`'s place in `folder`.
+fn path_in(folder: &OwnDir, name: &str) -> io::Result<PathBuf> {
+    if parse_dir_name(name).is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            format!("{run:?} is not a name that exarch gives an exarchate"),
+            format!("{name:?} is not a name that exarch gives an exarchate"),
         ));
     }
-    Ok(folder.path().join(format!("{run}{SUFFIX}")))
+    Ok(folder.path().join(format!("{name}{SUFFIX}")))
 }
 
 /// `why`, which is of `path` itself if it is not the system's: it is too long for a socket.
@@ -62,12 +62,12 @@ fn unfit(path: &Path, why: io::Error) -> io::Error {
 }
 
 impl Socket {
-    /// Listen as `run` of `app`, whose lock the caller holds: so a socket of that name at which
+    /// Listen as `name` of `app`, whose lock the caller holds: so a socket of that name at which
     /// nobody answers is a dead life's, and is replaced.
-    pub(crate) fn bind(app: App, run: &str) -> io::Result<Self> {
+    pub(crate) fn bind(app: App, name: &str) -> io::Result<Self> {
         let folder = app.windows()?;
-        let path = path_in(&folder, run)?;
-        let name = format!("{run}{SUFFIX}");
+        let path = path_in(&folder, name)?;
+        let name = format!("{name}{SUFFIX}");
         // Looked at first, since macOS binds through a link where Linux refuses.
         if let Some(stat) = folder.try_stat(&name)? {
             let dead = stat.socket
@@ -152,48 +152,48 @@ pub(super) fn from_a_sandbox(stream: &UnixStream) -> io::Result<bool> {
     ral_core::process::in_sandbox(process.as_handle())
 }
 
-/// Remove what a dead `run` of `app`, whose folder has gone, left where it listened.
-pub(crate) fn forget(app: App, run: &str) {
+/// Remove what a dead `name` of `app`, whose folder has gone, left where it listened.
+pub(crate) fn forget(app: App, name: &str) {
     if let Ok(Some(state)) = OwnDir::xdg_existing(app.name(), XdgKind::State)
         && let Ok(folder) = state.dir(WINDOWS)
     {
-        let _ = folder.remove(&format!("{run}{SUFFIX}"));
+        let _ = folder.remove(&format!("{name}{SUFFIX}"));
     }
 }
 
-/// Reach `app`'s run of that name on this machine.
+/// Reach `app`'s exarchate of that name on this machine.
 ///
 /// # Errors
-/// It is no run's name, or no such run lives.
-pub(crate) fn reach(app: App, run: &str) -> io::Result<UnixStream> {
-    let path = path_in(&app.windows()?, run)?;
+/// It is no exarchate's name, or no such exarchate lives.
+pub(crate) fn reach(app: App, name: &str) -> io::Result<UnixStream> {
+    let path = path_in(&app.windows()?, name)?;
     UnixStream::connect(&path).map_err(|why| match why.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused => silent(run),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => silent(name),
         _ => unfit(&path, why),
     })
 }
 
-/// Why `run` is not reached, at whose socket nobody is.
-fn silent(run: &str) -> io::Error {
+/// Why `name` is not reached, at whose socket nobody is.
+fn silent(name: &str) -> io::Error {
     io::Error::new(
         ErrorKind::NotFound,
         format!(
-            "no exarchate {run} answers here: `exarch list` lists those that do, and `--resume` \
+            "no exarchate {name} answers here: `exarch list` lists those that do, and `--resume` \
              restores one that is dissolved"
         ),
     )
 }
 
-/// Every run of `app` on this machine that is not known to be dead, with the line of its greeting,
-/// if it gave one in time: each as it is found, since they may take long together.
+/// Every exarchate of `app` on this machine that is not known to be dead, with the line of its
+/// greeting, if it gave one in time: each as it is found, since they may take long together.
 pub(super) fn survey(app: App) -> io::Result<impl Iterator<Item = (String, Option<String>)>> {
     let entries = app.windows()?.list()?;
     Ok(entries.into_iter().filter_map(move |entry| {
-        let run = entry.name.strip_suffix(SUFFIX);
-        let run = run.filter(|run| parse_dir_name(run).is_some())?;
-        match reach(app, run) {
+        let name = entry.name.strip_suffix(SUFFIX);
+        let name = name.filter(|name| parse_dir_name(name).is_some())?;
+        match reach(app, name) {
             Err(dead) if dead.kind() == ErrorKind::NotFound => None,
-            reached => Some((run.to_owned(), reached.and_then(greeting).ok())),
+            reached => Some((name.to_owned(), reached.and_then(greeting).ok())),
         }
     }))
 }
@@ -221,12 +221,12 @@ impl Read for Reading<'_> {
     }
 }
 
-/// One direction of a stream between a window and its run, and its clone the other; whichever goes
-/// first ends both, so that neither waits for the other, nor for the far end.
+/// One direction of a stream between a window and its exarchate, and its clone the other; whichever
+/// goes first ends both, so that neither waits for the other, nor for the far end.
 #[derive(Clone)]
 pub(super) struct SocketStream {
     stream: Arc<UnixStream>,
-    /// Link to a remote run, and how long it may be silent.
+    /// Link to a remote exarchate, and how long it may be silent.
     link: Option<Arc<(Link, Duration)>>,
 }
 
@@ -268,7 +268,7 @@ pub(super) fn outlasted(why: &io::Error) -> bool {
 }
 
 impl Read for SocketStream {
-    /// The end of a link is an error, in its last words: it says nothing of the run.
+    /// The end of a link is an error, in its last words: it says nothing of the exarchate.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let link = self.link.as_deref();
         let read = match (Reading(&self.stream).read(buffer), link) {
@@ -347,9 +347,9 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const RUN: &str = "2026-12-24-101502-4711";
+    const NAME: &str = "2026-12-24-101502-4711";
 
-    /// The folder that the runs of a state home of the test's own listen in.
+    /// The folder that the exarchates of a state home of the test's own listen in.
     fn with_folder(state: &std::path::Path) -> PathBuf {
         // SAFETY: the test has a process of its own.
         unsafe { std::env::set_var("XDG_STATE_HOME", state) };
@@ -363,48 +363,48 @@ mod tests {
             || {
                 let state = tempfile::tempdir().unwrap();
                 let folder = with_folder(state.path());
-                let at = folder.join(format!("{RUN}.sock"));
-                let socket = Socket::bind(EXARCH, RUN).unwrap();
+                let at = folder.join(format!("{NAME}.sock"));
+                let socket = Socket::bind(EXARCH, NAME).unwrap();
                 #[cfg(unix)]
                 for (path, mode) in [(&folder, 0o700), (&at, 0o600)] {
                     let found = std::fs::metadata(path).unwrap().permissions().mode();
                     assert_eq!(found & 0o777, mode, "{}", path.display());
                 }
-                let taken = Socket::bind(EXARCH, RUN).err().unwrap();
+                let taken = Socket::bind(EXARCH, NAME).err().unwrap();
                 assert_eq!(taken.kind(), ErrorKind::AddrInUse);
-                reach(EXARCH, RUN).unwrap();
+                reach(EXARCH, NAME).unwrap();
                 drop(socket);
                 assert!(at.symlink_metadata().is_err());
-                reach(EXARCH, RUN).unwrap_err();
+                reach(EXARCH, NAME).unwrap_err();
 
                 std::fs::write(folder.join("notes.sock"), "").unwrap();
                 drop(UnixListener::bind(&at).unwrap());
                 // `exists` follows reparse points, and a socket is one on Windows.
                 assert!(at.symlink_metadata().is_ok());
                 assert!(
-                    reach(EXARCH, RUN)
+                    reach(EXARCH, NAME)
                         .unwrap_err()
                         .to_string()
                         .contains("no exarchate")
                 );
                 assert_eq!(survey(EXARCH).unwrap().count(), 0);
-                drop(Socket::bind(EXARCH, RUN).unwrap());
+                drop(Socket::bind(EXARCH, NAME).unwrap());
 
-                // Neither a link, a FIFO nor a folder is a dead run's.
+                // Neither a link, a FIFO nor a folder is a dead exarchate's.
                 #[cfg(unix)]
                 {
                     symlink("elsewhere", &at).unwrap();
-                    let taken = Socket::bind(EXARCH, RUN).err().unwrap().to_string();
+                    let taken = Socket::bind(EXARCH, NAME).err().unwrap().to_string();
                     assert!(taken.contains("no socket"), "{taken}");
                     assert!(!folder.join("elsewhere").exists());
                     std::fs::remove_file(&at).unwrap();
                     let made = std::process::Command::new("mkfifo").arg(&at).status();
                     assert!(made.unwrap().success());
-                    Socket::bind(EXARCH, RUN).err().unwrap();
+                    Socket::bind(EXARCH, NAME).err().unwrap();
                     std::fs::remove_file(&at).unwrap();
                 }
                 std::fs::create_dir(&at).unwrap();
-                Socket::bind(EXARCH, RUN).err().unwrap();
+                Socket::bind(EXARCH, NAME).err().unwrap();
                 std::fs::remove_dir(&at).unwrap();
                 reach(EXARCH, "../elsewhere").unwrap_err();
             }
@@ -493,7 +493,7 @@ mod tests {
                 let state = tempfile::tempdir().unwrap();
                 let folder = with_folder(state.path());
                 std::fs::create_dir_all(&folder).unwrap();
-                let refused = || Socket::bind(EXARCH, RUN).err().unwrap().to_string();
+                let refused = || Socket::bind(EXARCH, NAME).err().unwrap().to_string();
                 // On Windows what `create_dir_all` made already inherits its parent's ACL.
                 #[cfg(unix)]
                 std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
@@ -525,8 +525,8 @@ mod tests {
         ral_core::isolated!(no_confined_command_speaks_through_the_socket, || {
             let proof = ral_core::require_confinement!();
             let state = tempfile::tempdir().unwrap();
-            let at = with_folder(state.path()).join(format!("{RUN}.sock"));
-            let socket = Socket::bind(EXARCH, RUN).unwrap();
+            let at = with_folder(state.path()).join(format!("{NAME}.sock"));
+            let socket = Socket::bind(EXARCH, NAME).unwrap();
             // Asked at once, while who connected still runs.
             let (met, meetings) = std::sync::mpsc::channel();
             let listener = socket.listener();
@@ -539,7 +539,7 @@ mod tests {
                 }
             });
             let met = || meetings.recv_timeout(Duration::from_secs(20)).unwrap();
-            let own = reach(EXARCH, RUN).unwrap();
+            let own = reach(EXARCH, NAME).unwrap();
             assert_eq!(met(), Ok(false));
             drop(own);
 

@@ -56,7 +56,7 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    to_run_kind: FromWindow { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
+    from_window_kind: FromWindow { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: Question { Models, Upstreams, Limits, Board }
     asking: UserAction { Post, Command, Recall, Stop, Answer }
     command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder, Model }
@@ -120,7 +120,7 @@ fn token() -> Token {
     "c".repeat(Token::LEN).parse().unwrap()
 }
 
-fn to_run() -> Vec<FromWindow> {
+fn from_window() -> Vec<FromWindow> {
     let named = PickByName {
         account: "openrouter".into(),
         model: "m".into(),
@@ -182,8 +182,8 @@ fn to_run() -> Vec<FromWindow> {
         window: token(),
         past: Some(past),
     };
-    let mut to_run: Vec<_> = past.into_iter().map(hello).collect();
-    to_run.extend([
+    let mut from_window: Vec<_> = past.into_iter().map(hello).collect();
+    from_window.extend([
         FromWindow::Sync(4),
         FromWindow::Accounts {
             gone: Some("openai".into()),
@@ -207,19 +207,19 @@ fn to_run() -> Vec<FromWindow> {
         board(Posts::Thread(PostingId(1)), Page::Before(None)),
     ];
     all_sampled(&questions, |asked| ("question", question(asked)));
-    to_run.extend(questions.map(|question| FromWindow::Ask {
+    from_window.extend(questions.map(|question| FromWindow::Ask {
         number: 1,
         question,
     }));
-    to_run.extend(actions.into_iter().map(|action| {
+    from_window.extend(actions.into_iter().map(|action| {
         FromWindow::NumberedAction(NumberedAction {
             number: 1,
             agent: AgentId::new(0),
             action,
         })
     }));
-    all_sampled(&to_run, |word| ("up", to_run_kind(word)));
-    to_run
+    all_sampled(&from_window, |word| ("up", from_window_kind(word)));
+    from_window
 }
 
 fn to_window() -> Vec<ToWindow> {
@@ -349,7 +349,7 @@ fn today() -> Vec<u8> {
         stored.extend(commit_line(&line));
         stored.push(b'\n');
     }
-    for word in to_run() {
+    for word in from_window() {
         send(&mut stored, &word).unwrap();
     }
     for word in to_window() {

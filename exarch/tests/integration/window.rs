@@ -1,5 +1,5 @@
-//! `exarch --detach`, `attach` and `list` as they are used: a run on a machine behind an `sshd`, or
-//! here, and windows on it, each on a terminal of its own. The model is a script.
+//! `exarch --detach`, `attach` and `list` as they are used: an exarchate on a machine behind an
+//! `sshd`, or here, and windows on it, each on a terminal of its own. The model is a script.
 
 use crate::model::{Model, declare, keep_endpoint, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
@@ -24,7 +24,7 @@ use tempfile::TempDir;
 
 const HOLD: &str = "echo now > begun; sleep 6543";
 
-/// The two machines, as two homes, and the runs begun on the far one.
+/// The two machines, as two homes, and the exarchates begun on the far one.
 struct Machines {
     ssh: Ssh,
     lap: TempDir,
@@ -32,14 +32,14 @@ struct Machines {
     begun: RefCell<Vec<String>>,
 }
 
-/// The process of `run`, which its name ends in.
-fn process_of(run: &str) -> Option<Pid> {
-    Pid::from_raw(run.rsplit('-').next()?.parse().ok()?)
+/// The process of `name`, which its name ends in.
+fn process_of(name: &str) -> Option<Pid> {
+    Pid::from_raw(name.rsplit('-').next()?.parse().ok()?)
 }
 
-fn end(runs: &[String]) {
+fn end(names: &[String]) {
     let serving = running(&[EXARCH, "--serve"]);
-    for pid in runs.iter().filter_map(|run| process_of(run)) {
+    for pid in names.iter().filter_map(|name| process_of(name)) {
         if serving.contains(&pid) {
             let _ = kill_process(pid, Signal::KILL);
         }
@@ -89,7 +89,7 @@ impl Machines {
         })
     }
 
-    /// Begin a run over an ssh that then ends, and return its name.
+    /// Begin an exarchate over an ssh that then ends, and return its name.
     fn start(&self, flags: &str) -> String {
         let begin = format!(
             "cd ~/work && {EXARCH} --detach --provider fake --model scripted --base dangerous {flags}"
@@ -100,9 +100,9 @@ impl Machines {
         at_home(&mut start, self.lap.path());
         let said = said(start.output().unwrap());
         assert!(said.starts_with("work "), "{said}");
-        let run = begun(&said);
-        self.begun.borrow_mut().push(run.clone());
-        run
+        let name = begun(&said);
+        self.begun.borrow_mut().push(name.clone());
+        name
     }
 
     fn exarch(&self, words: &[&str]) -> Command {
@@ -112,7 +112,7 @@ impl Machines {
         exarch
     }
 
-    fn runs(&self) -> String {
+    fn living(&self) -> String {
         said(self.exarch(&["list", "--at", "there"]).output().unwrap())
     }
 
@@ -276,7 +276,8 @@ impl Pane {
     /// The end of the window: whether it went well, and all that it has shown.
     pub(crate) fn ended(&mut self) -> (bool, String) {
         let status = soon("end of the window", || self.child.try_wait().unwrap());
-        // Its last words may still be on their way, and a process that it left may have the terminal.
+        // Its last words may still be on their way, and a process that it left may have the
+        // terminal.
         let read = || self.reader.is_finished().then_some(());
         let _ = eventually(Duration::from_millis(200), read);
         (status.success(), self.screen())
@@ -301,7 +302,7 @@ fn lose_link(window: &Pane) {
 }
 
 #[test]
-fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
+fn an_exarchate_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     let held = |last: &str, _| {
         if last.contains("begin") {
             HOLD
@@ -313,9 +314,9 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     let Some(there) = Machines::new(held) else {
         return;
     };
-    let run = there.start("");
-    let listed = there.runs();
-    for word in [&*run, "/home/work", "scripted", "ready"] {
+    let name = there.start("");
+    let listed = there.living();
+    for word in [&*name, "/home/work", "scripted", "ready"] {
         assert!(listed.contains(word), "{word}: {listed}");
     }
 
@@ -325,7 +326,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     soon("command", || {
         there.work().join("begun").exists().then_some(())
     });
-    assert!(there.runs().contains("evaluating for"));
+    assert!(there.living().contains("evaluating for"));
     one.enter("marmalade");
     there.posted("marmalade", 1);
 
@@ -386,7 +387,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
         let (well, screen) = window.ended();
         assert!(well && screen.contains("dissolved"), "{screen}");
     }
-    assert!(there.runs().contains("no exarchate lives at 'there'"));
+    assert!(there.living().contains("no exarchate lives at 'there'"));
     let sockets = there.ssh.home().join(".local/state/exarch/windows");
     assert_eq!(std::fs::read_dir(sockets).unwrap().count(), 0);
 }
@@ -396,7 +397,7 @@ fn a_window_keeps_a_replica_only_of_a_place_that_says_so() {
     let Some(there) = Machines::new(|_, _| "SAY heard".into()) else {
         return;
     };
-    let run = there.start("");
+    let name = there.start("");
     let folder = there.lap.path().join(".local/state/exarch/windows");
     let visit = |words: &str| {
         let mut window = there.attach(&[]);
@@ -416,17 +417,17 @@ fn a_window_keeps_a_replica_only_of_a_place_that_says_so() {
     std::fs::write(config, source).unwrap();
     for words in ["parsley", "sage"] {
         visit(words);
-        let kept = std::fs::read_to_string(folder.join(format!("{run}.jsonl"))).unwrap();
+        let kept = std::fs::read_to_string(folder.join(format!("{name}.jsonl"))).unwrap();
         assert!(kept.contains(words) && log_in(&there.ssh.home()).starts_with(&kept));
     }
 }
 
 #[test]
-fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone() {
+fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_exarchate_and_the_others_alone() {
     let Some(there) = Machines::new(|_, _| "SAY heard".into()) else {
         return;
     };
-    let run = there.start("");
+    let name = there.start("");
     let [frozen, mut killed, mut cut] = [(); 3].map(|()| there.attach(&[]));
     for pane in [&frozen, &killed, &cut] {
         pane.shows("scripted");
@@ -463,15 +464,15 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     lose_link(&cut);
     cut.shows("newcomer");
     cut.press(ESC);
-    let back = format!("exarch attach {run} --at there");
+    let back = format!("exarch attach {name} --at there");
     let history = there
         .lap
         .path()
         .join(".local/state/exarch/prompt-history.json");
     let kept = || std::fs::read_to_string(&history).unwrap();
 
-    // A terminal that closes leaves the run too, and the draft here.
-    let mut closed = there.attach(&[&run]);
+    // A terminal that closes leaves the exarchate too, and the draft here.
+    let mut closed = there.attach(&[&name]);
     closed.shows("heard");
     closed.press_for("thyme", "thyme");
     // The reading thread has the other handle, which the end of the window ends.
@@ -480,7 +481,7 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     let _ = closed.ended();
     assert!(kept().contains("thyme"), "{}", kept());
 
-    let mut left = there.attach(&[&run[..12]]);
+    let mut left = there.attach(&[&name[..12]]);
     left.shows("heard");
     left.enter("sage");
     left.enter("/detach");
@@ -488,13 +489,13 @@ fn a_window_that_is_frozen_killed_or_cut_off_leaves_the_run_and_the_others_alone
     assert!(well && screen.contains(&back), "{screen}");
     there.posted("sage", 1);
     assert_eq!(there.posts("parsley"), 1);
-    assert!(there.runs().contains(&run));
+    assert!(there.living().contains(&name));
 
     // One whose exarchate is no more ends, and keeps the draft.
     cut.press_for("chervil", "chervil");
-    end(std::slice::from_ref(&run));
+    end(std::slice::from_ref(&name));
     let (well, screen) = cut.ended();
-    let gone = format!("no exarchate {run} answers");
+    let gone = format!("no exarchate {name} answers");
     assert!(!well && screen.contains(&gone), "{screen}");
     assert!(kept().contains("chervil"), "{}", kept());
 }
@@ -560,10 +561,10 @@ fn answers(done: &'static str) -> impl Fn(&str, usize) -> String {
     }
 }
 
-/// By every name of it, its own run's and that of a run which begins only while it runs; although
-/// an `--extend` opens the state folder.
+/// By every name of it, its own exarchate's and that of an exarchate which begins only while it
+/// runs; although an `--extend` opens the state folder.
 #[test]
-fn no_confined_command_connects_to_the_socket_of_a_run_here() {
+fn no_confined_command_connects_to_the_socket_of_an_exarchate_here() {
     if !python() {
         return;
     }
@@ -614,8 +615,8 @@ fn no_confined_command_connects_to_the_socket_of_a_run_here() {
         let other = start("dangerous", &[]);
         let sockets: Vec<PathBuf> = [&own, &other]
             .iter()
-            .flat_map(|run| {
-                [&state, &kept].map(|state| state.join(format!("exarch/windows/{run}.sock")))
+            .flat_map(|name| {
+                [&state, &kept].map(|state| state.join(format!("exarch/windows/{name}.sock")))
             })
             .collect();
         for socket in &sockets {
@@ -643,7 +644,7 @@ fn no_confined_command_connects_to_the_socket_of_a_run_here() {
 
 /// The engine at a place leaves its own machine's sockets out.
 #[test]
-fn no_confined_command_at_a_place_connects_to_the_socket_of_a_run_there() {
+fn no_confined_command_at_a_place_connects_to_the_socket_of_an_exarchate_there() {
     if !python() {
         return;
     }
@@ -677,8 +678,8 @@ fn no_confined_command_at_a_place_connects_to_the_socket_of_a_run_there() {
             (!running(&["thief.py"]).is_empty()).then_some(())
         });
         // Begun after the command, whose engine has made the folder.
-        let run = there.start("");
-        go(&work, &[sockets.join(format!("{run}.sock"))]);
+        let name = there.start("");
+        go(&work, &[sockets.join(format!("{name}.sock"))]);
         let heard = tried(&there.model, times + 1);
         std::fs::remove_file(work.join("go")).unwrap();
         agent.wait().unwrap();
@@ -697,8 +698,8 @@ fn a_start_tells_its_window_what_it_skipped_and_a_visitor_leaves_the_exarchate_b
     std::fs::create_dir(here.home.path().join("work/AGENTS.md")).unwrap();
     let first = here.open(&FAKE);
     first.shows("skipped");
-    let run = here.home.folders().remove(0);
-    let mut visitor = Pane::open(&mut here.exarch(&["--resume", run.to_str().unwrap()]));
+    let dir = here.home.folders().remove(0);
+    let mut visitor = Pane::open(&mut here.exarch(&["--resume", dir.to_str().unwrap()]));
     visitor.shows("fake/scripted");
     visitor.enter("/detach");
     let (well, screen) = visitor.ended();
