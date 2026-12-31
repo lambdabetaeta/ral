@@ -66,7 +66,7 @@ pub(crate) fn scan(mut file: File, dir: &OwnDir) -> io::Result<ValidatedTree> {
 pub(crate) struct LaunchHeader {
     pub(crate) location: ShellLocation,
     pub(crate) returns: bool,
-    /// Folders from the last brief before the first message; `None` for runs not started by an app.
+    /// Folders from the last brief before the first message; `None` for exarchates not started by an app.
     pub(crate) folders: Option<Vec<RecordedFolder>>,
     /// The profile of the same brief.
     pub(crate) profile: Option<Profile>,
@@ -209,7 +209,7 @@ impl ValidatedTree {
     }
 }
 
-/// The disposition of the run's previous shells.
+/// The disposition of the exarchate's previous shells.
 #[cfg_attr(
     not(all(unix, feature = "vm")),
     allow(

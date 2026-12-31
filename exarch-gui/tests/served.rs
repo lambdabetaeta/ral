@@ -41,8 +41,8 @@ fn write(into: &Path) -> String {
     format!("echo hi > '{}/x'", into.display())
 }
 
-fn log(run: &Path) -> String {
-    std::fs::read_to_string(run.join("record.jsonl")).unwrap()
+fn log(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("record.jsonl")).unwrap()
 }
 
 /// The folders of the log's first briefing, each with whether it is read-only.
@@ -78,13 +78,13 @@ fn an_apps_exarchate_without_a_folder_answers_and_ends_when_told_to_quit() {
     let (_model, _tell) = scripted(&home);
     for turn in 1..=2 {
         let mut starter = Stream::open(serve(&home, &[]));
-        let run = starter.greeted();
+        let dir = starter.greeted();
         starter.post("marmalade");
         starter.until("parsnip");
         starter.end();
-        let project = run.parent().unwrap().file_name().unwrap().to_str().unwrap();
+        let project = dir.parent().unwrap().file_name().unwrap().to_str().unwrap();
         assert!(project.contains("no-folder"), "{project}");
-        assert!(!log(&run).contains("\"sandboxed\""), "{}", log(&run));
+        assert!(!log(&dir).contains("\"sandboxed\""), "{}", log(&dir));
         assert_eq!(home.runs("exarch").len(), turn);
     }
 }
@@ -95,7 +95,7 @@ fn an_apps_exarchate_keeps_to_its_folders_also_when_resumed() {
     let (_model, tell) = scripted(&home);
     let (open, shut) = (home.dir("open"), home.dir("shut"));
     let mut starter = Stream::open(serve(&home, &[folder(&open, "/"), folder(&shut, ":ro")]));
-    let run = starter.greeted();
+    let dir = starter.greeted();
     // A resumed one's stream tells the log again, so each turn has words of its own.
     let tries = |starter: &mut Stream, [wrote, tried]: [&str; 2]| {
         starter.run(&tell, &write(&open), wrote);
@@ -106,11 +106,11 @@ fn an_apps_exarchate_keeps_to_its_folders_also_when_resumed() {
     };
     tries(&mut starter, ["turnip", "quince"]);
     starter.end();
-    assert_eq!(briefed(&log(&run)), [at(&open, false), at(&shut, true)]);
+    assert_eq!(briefed(&log(&dir)), [at(&open, false), at(&shut, true)]);
 
-    let resume = format!("--resume={}", run.display());
+    let resume = format!("--resume={}", dir.display());
     let mut starter = Stream::open(serve(&home, std::slice::from_ref(&resume)));
-    assert_eq!(starter.greeted(), run);
+    assert_eq!(starter.greeted(), dir);
     tries(&mut starter, ["damson", "medlar"]);
     starter.end();
 
@@ -145,20 +145,20 @@ fn an_apps_exarchate_is_restored_under_the_profile_that_it_had() {
     let mut starting = app("--base=read-only");
     starting.arg(folder(&open, "/"));
     let mut starter = Stream::open(starting);
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.run(&tell, &write(&open), "turnip");
     starter.end();
 
-    let resume = format!("--resume={}", run.display());
+    let resume = format!("--resume={}", dir.display());
     let mut starter = Stream::open(app(&resume));
     starter.greeted();
     starter.run(&tell, &write(&open), "quince");
     starter.end();
     assert!(!open.join("x").exists(), "{}", starter.heard);
-    let briefs = log(&run).matches(r#""profile":"read-only""#).count();
-    assert_eq!(briefs, 2, "{}", log(&run));
+    let briefs = log(&dir).matches(r#""profile":"read-only""#).count();
+    assert_eq!(briefs, 2, "{}", log(&dir));
 
-    std::fs::write(run.join("record.jsonl"), without_profile(&log(&run))).unwrap();
+    std::fs::write(dir.join("record.jsonl"), without_profile(&log(&dir))).unwrap();
     let told = refused(app(&resume));
     assert!(told.contains("does not record the permissions"), "{told}");
 }
@@ -190,7 +190,7 @@ fn a_folder_shared_and_taken_back_over_the_stream_is_written_only_in_between() {
     let (_model, tell) = scripted(&home);
     let (first, later) = (home.dir("first"), home.dir("later"));
     let mut starter = Stream::open(serve(&home, &[folder(&first, "/")]));
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.act(&format!(
         r#"{{"command":{{"folder":{{"share":{{"folder":"{}","read_only":false}}}}}}}}"#,
         later.display()
@@ -205,7 +205,7 @@ fn a_folder_shared_and_taken_back_over_the_stream_is_written_only_in_between() {
     assert!(!later.join("x").exists(), "{}", starter.heard);
     starter.end();
     for outcome in [r#""outcome":{"shared":1}"#, r#""outcome":{"withdrawn":1}"#] {
-        assert!(log(&run).contains(outcome), "{}", log(&run));
+        assert!(log(&dir).contains(outcome), "{}", log(&dir));
     }
 }
 
@@ -216,14 +216,14 @@ fn a_folder_whose_name_ends_in_ro_is_shared_as_the_flag_says_and_its_sibling_is_
     let (odd, sibling) = (home.dir("x:ro"), home.dir("x"));
     for (mode, read_only) in [("/", false), (":ro", true)] {
         let mut starter = Stream::open(serve(&home, &[folder(&odd, mode)]));
-        let run = starter.greeted();
+        let dir = starter.greeted();
         starter.run(&tell, &write(&odd), "turnip");
         assert_eq!(odd.join("x").exists(), !read_only, "{}", starter.heard);
         let _ = std::fs::remove_file(odd.join("x"));
         starter.run(&tell, &write(&sibling), "quince");
         assert!(!sibling.join("x").exists(), "{}", starter.heard);
         starter.end();
-        assert_eq!(briefed(&log(&run)), [at(&odd, read_only)]);
+        assert_eq!(briefed(&log(&dir)), [at(&odd, read_only)]);
     }
 }
 
@@ -232,14 +232,14 @@ fn no_key_is_in_an_apps_stream_run_folder_or_agents_environment() {
     let home = Home::new();
     let (model, tell) = scripted(&home);
     let mut starter = Stream::open(serve(&home, &[]));
-    let run = starter.greeted();
+    let dir = starter.greeted();
     starter.run(&tell, "echo !{str !{env}}", "turnip");
     starter.end();
     let heard = model.heard();
     assert!(heard.contains("XDG_STATE_HOME"), "{heard}");
     assert!(!heard.contains(KEY), "{heard}");
     assert!(!starter.heard.contains(KEY));
-    for file in files(&run) {
+    for file in files(&dir) {
         let held = std::fs::read(&file).unwrap();
         assert!(
             !String::from_utf8_lossy(&held).contains(KEY),
@@ -387,7 +387,7 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
     let open = home.dir("open");
     let writer = Writer::new(&home, &open);
     let mut starter = Stream::held(serve(&home, &[folder(&open, "/")]));
-    let run = starter.greeted();
+    let dir = starter.greeted();
     tell.send(writer.command("")).unwrap();
     starter.post("marmalade");
     writer.writing();
@@ -396,7 +396,7 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
     for holder in &mut starter.holders {
         holder.kill().unwrap();
     }
-    let name = run.file_name().unwrap().to_str().unwrap();
+    let name = dir.file_name().unwrap().to_str().unwrap();
     let socket = home.at(".local/state/exarch/windows");
     let mut window = UnixStream::connect(socket.join(format!("{name}.sock"))).unwrap();
     (window.set_read_timeout(Some(Duration::from_secs(30)))).unwrap();
@@ -422,8 +422,8 @@ fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_
     let (_model, _tell) = scripted(&home);
     let begin = |idle: &str| {
         let mut starter = Stream::open(serve(&home, &[format!("--exarchate-idle={idle}")]));
-        let run = starter.greeted();
-        (starter, run)
+        let dir = starter.greeted();
+        (starter, dir)
     };
     let (mut unsaid, nothing) = begin("never");
     unsaid.out = None;
@@ -431,14 +431,14 @@ fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_
     assert!(!nothing.exists());
 
     let (mut stays, _) = begin("never");
-    let (mut starter, run) = begin("1s");
+    let (mut starter, dir) = begin("1s");
     for stream in [&mut stays, &mut starter] {
         stream.post("marmalade");
         stream.until("job_settled");
         stream.out = None;
     }
     assert!(starter.ended().success());
-    assert!(log(&run).contains("parsnip"));
+    assert!(log(&dir).contains("parsnip"));
     assert!(stays.child.try_wait().unwrap().is_none());
 }
 

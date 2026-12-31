@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use std::time::Duration;
 
 /// The agent's state, how long it has stood, and the model text that has
-/// arrived since — the status line's whole datum, read off the run's vitals at
+/// arrived since — the status line's whole datum, read off the exarchate's vitals at
 /// each frame.  The wait is measured from the state's own start, which is what
 /// makes a silent stream legible.
 #[derive(Clone, Copy)]
@@ -30,7 +30,7 @@ pub(super) enum StateSpan {
 }
 
 impl StateSpan {
-    /// As `vitals` stand at the run's time `now`; an agent with none yet is
+    /// As `vitals` stand at the exarchate's time `now`; an agent with none yet is
     /// [`AgentState::Ready`].
     pub(super) fn of(vitals: Option<&Vitals>, now: u64) -> Self {
         let since = |then: u64| Duration::from_millis(now.saturating_sub(then));

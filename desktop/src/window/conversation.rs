@@ -202,8 +202,8 @@ pub(crate) fn list_elsewhere(
     place: String,
 ) -> Result<Vec<ElsewhereRow>, String> {
     with_places(&desktop)?;
-    let runs = window::elsewhere(&place)?;
-    Ok(runs.into_iter().map(ElsewhereRow::from).collect())
+    let exarchates = window::elsewhere(&place)?;
+    Ok(exarchates.into_iter().map(ElsewhereRow::from).collect())
 }
 
 /// As `start_conversation`, with the exarchate of the folder `run`, or of that name in the list of

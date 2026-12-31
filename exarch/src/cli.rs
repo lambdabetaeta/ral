@@ -103,7 +103,7 @@ pub struct Cli {
     pub words_follow: bool,
 }
 
-/// Model options for the run. A run resumed from the menu takes none of them from its launch.
+/// Model options for the exarchate. One resumed from the menu takes none of them from its launch.
 #[derive(Args, Debug, Default)]
 pub struct ModelFlags {
     /// The model to start on; by default, this folder's last.
@@ -174,7 +174,7 @@ pub struct ModelFlags {
     pub role_via: Vec<(String, crate::provider::UpstreamList)>,
 }
 
-/// The flags of every run, whether a window or none begins it.
+/// The flags of every exarchate, whether a window or none begins it.
 #[derive(Args, Debug)]
 // Each bool is its own switch, not a field of some bundle worth grouping.
 #[allow(clippy::struct_excessive_bools)]
@@ -551,7 +551,7 @@ pub enum Command {
 /// Resolve `--prompt/--file` into an optional initial prompt.
 ///
 /// A blank seed (empty or whitespace-only) collapses to `None` here so the
-/// launcher can check headless admission before setting up the run.
+/// launcher can check headless admission before setting up the exarchate.
 ///
 /// # Errors
 /// Returns `Err` if the `--file` seed prompt cannot be read.

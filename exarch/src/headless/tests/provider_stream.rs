@@ -283,8 +283,8 @@ pub(super) fn run_json(host: &Host, seed: PostId) -> Value {
     result
 }
 
-fn replay_usage(run: &OwnDir) -> Usage {
-    recover::scan(run.open(record::RECORD).unwrap(), run)
+fn replay_usage(dir: &OwnDir) -> Usage {
+    recover::scan(dir.open(record::RECORD).unwrap(), dir)
         .unwrap()
         .replay
         .usage()
@@ -438,7 +438,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
     assert_request_pairs(&requests[1], &pairs);
-    // A new prompt, so no thought was signed behind the resumed run's.
+    // A new prompt, so no thought was signed behind the resumed exarchate's.
     assert_request_pairs(&requests[2], &[]);
 }
 
@@ -813,7 +813,7 @@ fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
 }
 
 #[test]
-fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
+fn an_exarchate_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     let mut sse = start(true);
     sse.push_str(&event(
         "content_block_start",
@@ -833,8 +833,8 @@ fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     let id = root.id();
     let host = testkit::host(root);
     run_json(&host, seed);
-    let run = host.dir();
-    let tree = recover::scan(run.open(record::RECORD).unwrap(), run).unwrap();
+    let dir = host.dir();
+    let tree = recover::scan(dir.open(record::RECORD).unwrap(), dir).unwrap();
     let rendered = tree.replay.context(id).unwrap().rendered();
     let redacted = rendered
         .iter()

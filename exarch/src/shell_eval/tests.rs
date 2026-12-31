@@ -712,8 +712,8 @@ fn with_recorder<T>(observe: impl FnOnce(Emitter) -> T) -> T {
         machine: false,
         system: String::new(),
     };
-    let (run, _) = Exarchate::start(&dir, &root, starting).unwrap();
-    let recorder = run.emitter(AgentId::new(0));
+    let (exarchate, _) = Exarchate::start(&dir, &root, starting).unwrap();
+    let recorder = exarchate.emitter(AgentId::new(0));
     recorder
         .attach_for_test("surface", None, &root.child())
         .unwrap();

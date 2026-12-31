@@ -122,7 +122,7 @@ impl BoardOverlay {
         true
     }
 
-    /// The ages that are shown at `now`, the run's time in ms.
+    /// The ages that are shown at `now`, the exarchate's time in ms.
     pub(super) fn ages(&self, now: u64) -> Vec<String> {
         let posts = self.here.posts.iter();
         posts.map(|shown| post::age(&shown.post, now)).collect()

@@ -1,5 +1,5 @@
 //! The process's signals: [`hear`] takes them over, and [`face`] forwards them to every live
-//! root of the fleet as that agent's Stop, or as the run's end.
+//! root of the fleet as that agent's Stop, or as the exarchate's end.
 
 use crate::exarchate::Exarchate;
 use ral_core::process::{Ambient, AmbientForward, IfIgnored, RootCause, ScopeNode, hear_signals};
@@ -11,17 +11,17 @@ pub(crate) fn unheard(why: impl std::fmt::Display) -> String {
     format!("could not listen for this process's signals: {why}")
 }
 
-/// Forward this process's signals to every live root of `run` for as long as
-/// the guard lives: an interrupt stops each root, a shutdown ends the run.
-pub(crate) fn face(run: &Arc<Exarchate>) -> io::Result<AmbientForward> {
-    let run = Arc::clone(run);
+/// Forward this process's signals to every live root of `exarchate` for as long as
+/// the guard lives: an interrupt stops each root, a shutdown ends the exarchate.
+pub(crate) fn face(exarchate: &Arc<Exarchate>) -> io::Result<AmbientForward> {
+    let exarchate = Arc::clone(exarchate);
     ral_core::process::forward_ambient(move |ambient| match ambient {
         Ambient::Interrupt => {
-            for root in run.roots() {
+            for root in exarchate.roots() {
                 let _ = root.stop_current();
             }
         }
-        Ambient::Root(cause) => run.end(cause),
+        Ambient::Root(cause) => exarchate.end(cause),
     })
 }
 

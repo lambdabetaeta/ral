@@ -706,8 +706,8 @@ pub(crate) struct ElsewhereRow {
 }
 
 impl From<LiveExarchate> for ElsewhereRow {
-    fn from(run: LiveExarchate) -> Self {
-        let (folder, model, works, unfit) = match run.told() {
+    fn from(exarchate: LiveExarchate) -> Self {
+        let (folder, model, works, unfit) = match exarchate.told() {
             Ok((folder, model, works)) => (folder, model, works, None),
             Err(why) => ("", None, false, Some(why.to_owned())),
         };
@@ -716,7 +716,7 @@ impl From<LiveExarchate> for ElsewhereRow {
             model: model.map(str::to_owned),
             works,
             unfit,
-            run: run.name,
+            run: exarchate.name,
         }
     }
 }

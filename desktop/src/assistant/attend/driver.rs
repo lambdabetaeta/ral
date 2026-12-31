@@ -46,16 +46,16 @@ const KILLED: &str = "The assistant was just ending, or was stopped while it sta
 
 /// Of an exarchate that is gone, or whose shells are; elsewhere also `why`.
 fn stopped(live: &OpenWindow, location: &Location, why: &str) -> String {
-    let run = live.window.dir();
+    let dir = live.window.dir();
     match location {
         Location::Here(_) => format!(
             "The assistant stopped, so this conversation cannot go on here. Open it again from \
-             the list. (details in {run})"
+             the list. (details in {dir})"
         ),
         Location::Elsewhere { place, .. } => format!(
             "{why}\nIf {place} no longer lists the conversation, go on with it by typing there: \
              exarch --resume {}",
-            quoted_any(run)
+            quoted_any(dir)
         ),
     }
 }
@@ -534,7 +534,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     self.fail(why);
                 }
                 if let Some((.., message)) = self.due.take() {
-                    // Said though the run's own failure has ended the conversation.
+                    // Said though the exarchate's own failure has ended the conversation.
                     self.say(ConversationUpdate::Failure { message });
                     self.end(End::Failed);
                 }
@@ -584,7 +584,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         };
         for row in commit.records() {
             match row.value() {
-                // The outcome of the change says it, and the run must not end before that.
+                // The outcome of the change says it, and the exarchate must not end before that.
                 Record::Forensic(Forensic::TeardownFailed { .. })
                     if commit.agent() == ROOT && changing => {}
                 Record::Forensic(Forensic::TeardownFailed { failure }) => {

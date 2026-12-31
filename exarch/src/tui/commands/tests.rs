@@ -61,7 +61,7 @@ fn export_refuses_to_overwrite() {
 }
 
 #[test]
-fn an_attached_window_leaves_the_run_to_itself_and_has_none_of_its_accounts() {
+fn an_attached_window_leaves_the_exarchate_to_itself_and_has_none_of_its_accounts() {
     let agent = crate::agent::testkit::trunk(false);
     let (mut app, _served) = app_of(&agent);
     let attached = CommandCtx {

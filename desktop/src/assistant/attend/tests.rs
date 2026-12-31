@@ -1,4 +1,4 @@
-//! Each test is a real run on the host, a scripted model and real folders: the user's asks go in
+//! Each test is a real exarchate on the host, a scripted model and real folders: the user's asks go in
 //! from the updates that come out.
 
 use super::*;
@@ -95,11 +95,11 @@ fn scenario(script: Script) -> Scenario {
 }
 
 impl Scenario {
-    /// The exarchate in `run`, over the folder at `dir`; `held` is told where its scratch is,
+    /// The exarchate over the folder at `dir`; `held` is told where its scratch is,
     /// and is kept until this thread ends.
     fn start(
         self,
-        run: &OwnDir,
+        exarchate: &OwnDir,
         dir: &Path,
         held: &Sender<PathBuf>,
     ) -> Result<(Host, OwnDir), String> {
@@ -126,7 +126,7 @@ impl Scenario {
             vec![],
             vec![SharedFolder::for_test(dir)],
         );
-        let mut config = LaunchConfig::for_test(run);
+        let mut config = LaunchConfig::for_test(exarchate);
         config.tools = Toolset::offered(false);
         config.fuel = 1;
         config.provider_source = Arc::new(ProviderSource::scripted(self.spare));
@@ -139,7 +139,7 @@ impl Scenario {
         let (host, _) = Host::start(config, "system".into(), engine, provider, recorded, stage)
             .map_err(|e| e.to_string())?;
         if let Some((_, there)) = self.past {
-            let log = run.path().join("record.jsonl");
+            let log = exarchate.path().join("record.jsonl");
             let has = || {
                 std::fs::read_to_string(&log)
                     .is_ok_and(|log| log.contains(there))
@@ -148,7 +148,7 @@ impl Scenario {
             eventually(Duration::from_secs(10), has).unwrap();
         }
         (self.before)(&host);
-        Ok((host, run.clone()))
+        Ok((host, exarchate.clone()))
     }
 
     fn asking(mut self, asks: impl IntoIterator<Item = Request>) -> Self {
@@ -158,14 +158,20 @@ impl Scenario {
 
     /// To the end; `on` sees each update, and may ask.
     fn run(mut self, tag: &str, on: impl FnMut(&Value, &Asker)) -> Outcome {
-        let run = OwnDir::for_test(tag).unwrap();
+        let exarchate = OwnDir::for_test(tag).unwrap();
         let shop = workshop(tag);
         std::fs::write(shop.path().join("a.txt"), "one\n").unwrap();
         let first = std::mem::take(&mut self.first);
         let far = self.far.take();
-        let (dir, own) = (shop.path().to_path_buf(), run.clone());
+        let (dir, own) = (shop.path().to_path_buf(), exarchate.clone());
         let (to, held) = mpsc::channel();
-        let out = hear(&run, first, far, move || self.start(&own, &dir, &to), on);
+        let out = hear(
+            &exarchate,
+            first,
+            far,
+            move || self.start(&own, &dir, &to),
+            on,
+        );
         // One that is left still writes in the folder, which goes now.
         let scratch = held.recv().unwrap();
         let ended = held.recv_timeout(Duration::from_secs(10));
@@ -181,9 +187,9 @@ impl Scenario {
     }
 }
 
-/// Open a conversation on the run returned by `start`.
+/// Open a conversation on the exarchate returned by `start`.
 fn hear(
-    run: &OwnDir,
+    exarchate: &OwnDir,
     first: Vec<Request>,
     far: Option<Far>,
     start: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
@@ -198,7 +204,7 @@ fn hear(
     let notify = move || drop(news.send(InboxMessage::WindowEvent));
     let (opening, location) = match far {
         Some(far) => {
-            let run = ral_core::path::basename(run.path().to_str().unwrap()).to_owned();
+            let run = ral_core::path::basename(exarchate.path().to_str().unwrap()).to_owned();
             let place = "box".into();
             let opening = scripted_elsewhere(start, notify, far.last, far.said);
             (opening, Location::Elsewhere { place, run })
@@ -216,10 +222,11 @@ fn hear(
     if !late.is_empty() {
         updates.push(json!({"type": "back", "messages": late, "why": end.why_unsent()}));
     }
-    let mut log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
+    let mut log =
+        std::fs::read_to_string(exarchate.path().join("record.jsonl")).unwrap_or_default();
     // One that is left may still write.
     log.truncate(log.rfind('\n').map_or(0, |end| end + 1));
-    let saved = exarch::provider::state::load(run);
+    let saved = exarch::provider::state::load(exarchate);
     Outcome {
         updates,
         log,
@@ -308,7 +315,7 @@ impl Outcome {
     }
 }
 
-/// The nth change of the run is briefed at this line.
+/// The nth change of the exarchate is briefed at this line.
 const BRIEF: &str = "{\"briefed\":{\"brief\"";
 
 fn ask(page: &Asker, ask: Request) {
@@ -398,7 +405,7 @@ fn a_landed_model_switch_is_saved_in_the_project() {
     scenario.spare.push(Script::new());
     let out = scenario.run("attend-switch", |update, page| {
         match update["type"].as_str().unwrap() {
-            // A switch asked before the run has begun is given back.
+            // A switch asked before the exarchate has begun is given back.
             "opening" => ask(page, switch_via("other-model", &upstream())),
             "model_changed" => ask(page, Request::End),
             _ => {}
@@ -920,7 +927,7 @@ fn a_disk_that_fails_leaves_the_folder_shown_as_shared() {
 }
 
 #[test]
-fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
+fn an_end_during_the_start_gives_the_words_back_and_ends_the_exarchate() {
     let out = scenario(Script::new())
         .asking([send("a"), Request::End, send("b")])
         .run("attend-early-end", |_, _| {});
@@ -931,9 +938,9 @@ fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
 
 #[test]
 fn a_start_that_fails_says_why_and_gives_the_words_back() {
-    let run = OwnDir::for_test("attend-failed").unwrap();
+    let exarchate = OwnDir::for_test("attend-failed").unwrap();
     let failed = hear(
-        &run,
+        &exarchate,
         vec![send("a")],
         None,
         || Err("no machine".into()),
@@ -1089,7 +1096,7 @@ fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were
 }
 
 #[test]
-fn a_panic_on_the_page_s_side_ends_the_run_and_gives_the_words_back() {
+fn a_panic_on_the_page_s_side_ends_the_exarchate_and_gives_the_words_back() {
     let mut once = true;
     let out = scenario(Script::new())
         .asking([send("kept")])
@@ -1138,7 +1145,7 @@ fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() 
         } else if *queue == json!(["x"]) {
             breaker.recv().unwrap()();
             ask(page, Request::Recall);
-            // The run hears of the failure once its model has answered.
+            // The exarchate hears of the failure once its model has answered.
             drop(go.take());
         }
     });

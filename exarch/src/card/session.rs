@@ -1,4 +1,4 @@
-//! The session card, which opens a view of a run.
+//! The session card, which opens a view of an exarchate.
 
 use super::{Card, Field, FieldVal, Mark, Role, Span as CardSpan};
 use crate::SessionInfo;

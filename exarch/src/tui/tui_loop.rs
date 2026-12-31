@@ -36,11 +36,11 @@ struct Tui {
     app: App,
 }
 
-/// How a window was left that did not lose its run.
+/// How a window was left that did not lose its exarchate.
 pub(crate) enum WindowExit {
-    /// The run is over.
+    /// The exarchate is over.
     Ended,
-    /// The run was told to end, and has not said that it has.
+    /// The exarchate was told to end, and has not said that it has.
     Quit,
     Detached,
     /// For a window on this.
@@ -49,12 +49,12 @@ pub(crate) enum WindowExit {
     Picked(Box<PickByName>, UserMessage),
 }
 
-/// Show the run's agents in `window` until the run is over or the user leaves.
+/// Show the exarchate's agents in `window` until the exarchate is over or the user leaves.
 /// The terminal is taken from `screen` once there is a conversation to show;
 /// `begin` then speaks to the first agent, and gives what is still unsent.
 ///
 /// # Errors
-/// Returns `Err` if the run is lost, or the terminal input/render loop fails.
+/// Returns `Err` if the exarchate is lost, or the terminal input/render loop fails.
 pub(crate) fn run(
     screen: impl FnOnce() -> Result<TerminalGuard, String>,
     mut window: Window,
@@ -112,7 +112,7 @@ fn open(window: Window, first: AgentId, vi: bool) -> (App, Receiver<Job>) {
     (app, inbox)
 }
 
-/// How long a window that is left waits for the run to settle what it asked.
+/// How long a window that is left waits for the exarchate to settle what it asked.
 const PARTING: Duration = Duration::from_secs(5);
 
 /// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
@@ -197,7 +197,7 @@ impl From<io::Error> for Exit {
     }
 }
 
-/// Take up to `max` window events and return their count and whether the run ended.
+/// Take up to `max` window events and return their count and whether the exarchate ended.
 fn take_window_events(
     tui: &mut Tui,
     paste: &mut PasteBurst,
@@ -225,7 +225,7 @@ fn take_window_events(
     Ok((max, ControlFlow::Continue(())))
 }
 
-/// The merged render + input loop, on the UI thread.  Returns once the run is
+/// The merged render + input loop, on the UI thread.  Returns once the exarchate is
 /// over.
 fn ui_loop(
     tui: &mut Tui,

@@ -1,4 +1,4 @@
-//! The builders of a decision, which hold the run's policy: what each chooses,
+//! The builders of a decision, which hold the exarchate's policy: what each chooses,
 //! beside what it copies from the state before it. [`Line::apply`] does not
 //! re-make a choice, so changing one leaves older logs readable.
 //!

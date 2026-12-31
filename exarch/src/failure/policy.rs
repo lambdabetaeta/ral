@@ -10,7 +10,7 @@ pub(crate) enum PolicyFailure {
         "could not pin exarch's own binary at startup (is it missing or unreadable?), so cannot exclude it from exec"
     )]
     OwnBinaryUnpinned,
-    /// Why there is no folder of the runs' sockets, or of the credentials, to exclude.
+    /// Why there is no folder of the exarchates' sockets, or of the credentials, to exclude.
     #[error(
         "could not keep from the agents the folders of your keys, of your config files and \
          of the sockets that exarchates listen on: {0}"

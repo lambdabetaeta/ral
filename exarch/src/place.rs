@@ -84,7 +84,7 @@ pub(crate) enum Task {
     Run { run: Token, id: Token },
     /// End engines and say of each whether it is gone.
     End { run: Token, ids: Vec<Token> },
-    /// Clear what a run that has ended leaves.
+    /// Clear what an exarchate that has ended leaves.
     Clear { run: Token },
     /// Be the engine, on descriptor 3.
     Engine { scratch: String },
@@ -119,15 +119,15 @@ fn asked() -> Result<Task, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let verb = words.iter().rposition(|&word| word == "place");
     match verb.map_or(&[][..], |place| &words[place + 1..]) {
-        ["run", run, id] => Ok(Task::Run {
-            run: run.parse()?,
+        ["run", name, id] => Ok(Task::Run {
+            run: name.parse()?,
             id: id.parse()?,
         }),
-        ["end", run, ids @ ..] => Ok(Task::End {
-            run: run.parse()?,
+        ["end", name, ids @ ..] => Ok(Task::End {
+            run: name.parse()?,
             ids: ids.iter().map(|id| id.parse()).collect::<Result<_, _>>()?,
         }),
-        ["clear", run] => Ok(Task::Clear { run: run.parse()? }),
+        ["clear", name] => Ok(Task::Clear { run: name.parse()? }),
         _ => Err("`exarch place` keeps engines for an exarch elsewhere: start that one with `exarch --at NAME`".into()),
     }
 }

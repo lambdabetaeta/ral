@@ -274,13 +274,13 @@ pub struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    /// Redirect fd 2 to `stderr.log` in `run`, then enter the terminal modes.
+    /// Redirect fd 2 to `stderr.log` in `dir`, then enter the terminal modes.
     ///
     /// # Errors
     /// If saving stderr, opening the log, redirecting to it, or entering
     /// terminal modes fails; nothing is left half-done.
-    pub fn enter(run: &OwnDir) -> io::Result<Self> {
-        let stderr = stderr_to(run)?;
+    pub fn enter(dir: &OwnDir) -> io::Result<Self> {
+        let stderr = stderr_to(dir)?;
         let modes = RestoreOnDrop;
         let term = enter_terminal_modes()?;
         Ok(Self {

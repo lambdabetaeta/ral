@@ -26,7 +26,7 @@ pub(crate) const NO_MODEL: &str = "There is no agent without a model: /model pic
 pub(crate) struct Launcher {
     pub(crate) matches: ArgMatches,
     pub(crate) launch: cli::Launch,
-    /// Where the run works.
+    /// Where the exarchate works.
     pub(crate) folder: CwdPath,
     pub(crate) stores: ProviderStores,
     pub(crate) provider_source: Arc<ProviderSource>,
@@ -98,16 +98,16 @@ impl Launcher {
         start::opened(flags, &self.stores.store.lock_ignore_poison(), stop)
     }
 
-    /// The exarchate of `run`, which `--resume` means; attached to if it lives.
-    pub(crate) fn resumed(&self, run: &OwnDir, deadline: Instant) -> Result<NextWindow, String> {
-        let name = crate::name_of(run);
+    /// The exarchate of `dir`, which `--resume` means; attached to if it lives.
+    pub(crate) fn resumed(&self, dir: &OwnDir, deadline: Instant) -> Result<NextWindow, String> {
+        let name = crate::name_of(dir);
         let Some(window) = attach::living(app::EXARCH, &name)? else {
-            exarchates::released(run, deadline)?;
-            return Ok(self.restored(run, &["resume", "file", "vi"]));
+            exarchates::released(dir, deadline)?;
+            return Ok(self.restored(dir, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "ask", "file", "vi"];
         // Its agents work there.
-        if recover::launch_header(run).is_ok_and(|head| head.location == self.launch.location()) {
+        if recover::launch_header(dir).is_ok_and(|head| head.location == self.launch.location()) {
             less.extend(["at", "vm", "chat"]);
         }
         let flags = cli::again(&self.matches, &less);
@@ -121,9 +121,9 @@ impl Launcher {
         ))
     }
 
-    fn restored(&self, run: &OwnDir, less: &[&str]) -> NextWindow {
+    fn restored(&self, dir: &OwnDir, less: &[&str]) -> NextWindow {
         let mut flags = cli::again(&self.matches, less);
-        flags.push(resume_flag(run));
+        flags.push(resume_flag(dir));
         NextWindow::Flags(flags)
     }
 
@@ -153,9 +153,9 @@ impl Launcher {
             words_follow: false,
         };
         let options = resume_options(&EXARCH_PRODUCT, served, None);
-        let (run, location) = (self.folder(name)?, self.launch.location());
+        let (dir, location) = (self.folder(name)?, self.launch.location());
         let deadline = app::ExarchateLock::deadline();
-        let claimed = exarchates::claim(app::EXARCH, run, options, &location, deadline)?;
+        let claimed = exarchates::claim(app::EXARCH, dir, options, &location, deadline)?;
         claimed.runnable(&self.provider_source)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();
@@ -166,9 +166,9 @@ impl Launcher {
     }
 }
 
-pub(crate) fn resume_flag(run: &OwnDir) -> OsString {
+pub(crate) fn resume_flag(dir: &OwnDir) -> OsString {
     let mut flag = OsString::from("--resume=");
-    flag.push(run.path());
+    flag.push(dir.path());
     flag
 }
 

@@ -5,7 +5,7 @@
 //! sign-ins from their plan's catalog. A listing carries each model's context
 //! window when the response reports one. The listing is the authority on which
 //! models an account serves: a model it does not name is not newly chosen on
-//! that account, though a resumed run keeps its own. It is kept on the
+//! that account, though a resumed exarchate keeps its own. It is kept on the
 //! credential that was told it.
 //!
 //! All network I/O sits behind [`ModelSource`], so tests drive the resolution

@@ -28,7 +28,7 @@ pub enum Guest {
     /// As `Spawns`, but no reap of it certifies.
     Lingers,
     /// As `Spawns`, but over a link that carries nothing while this holds, and is never lost.
-    /// The run's log names its engines.
+    /// The log names its engines.
     Freezes(Arc<AtomicBool>),
     /// Nobody: an engine that died at birth.
     Closes,
@@ -53,7 +53,7 @@ impl FakeFactory {
         Self::answering(ShellLocation::Machine, guests)
     }
 
-    /// As `new`, but the run's files are here to be resumed.
+    /// As `new`, but the exarchate's files are here to be resumed.
     #[must_use]
     pub fn here(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
         Self::answering(ShellLocation::Here, guests)

@@ -34,8 +34,8 @@ const SETTLE: Duration = Duration::from_secs(10);
 const SWEEP: Duration = Duration::from_secs(25);
 const TICK: Duration = Duration::from_millis(20);
 
-/// `exarch place run`: keep the engine `id` of `run`, under the ceiling in `restrict`.
-pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), String> {
+/// `exarch place run`: keep the engine `id` of `name`, under the ceiling in `restrict`.
+pub(crate) fn run(name: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), String> {
     // Nobody else of this user may read the secret out of this process.
     seal();
     set_child_subreaper(Some(getpid()))
@@ -52,11 +52,11 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
         .read_exact(&mut secret)
         .map_err(|e| format!("the agent sent no secret: {e}"))?;
 
-    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+    let shared_scratch = SharedScratch::enter(name.as_str()).map_err(|e| unprepared(&e))?;
     let (scratch, made) = shared_scratch.scratch().map_err(|e| unprepared(&e))?;
     // The engine reads them again; here a mistake can still be told.
     if let Err(why) = house(restrict, &scratch) {
-        // A scratch found may hold what a live run left.
+        // A scratch found may hold what a live exarchate left.
         if made {
             shared_scratch.clear(Duration::ZERO);
         }
@@ -299,9 +299,9 @@ fn here() -> Result<MachineBoot, String> {
     })
 }
 
-/// `exarch place end`: have the engines `ids` of `run` ended, and say what is left of each.
-pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
-    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+/// `exarch place end`: have the engines `ids` of `name` ended, and say what is left of each.
+pub(crate) fn end(name: &Token, ids: &[Token]) -> Result<(), String> {
+    let shared_scratch = SharedScratch::enter(name.as_str()).map_err(|e| unprepared(&e))?;
     let marks = ids
         .iter()
         .map(|id| match shared_scratch.mark(id.as_str()) {
@@ -330,10 +330,10 @@ pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
     Ok(())
 }
 
-/// `exarch place clear`: the `run` has ended, so its scratch goes, once its last keepers have.
+/// `exarch place clear`: the exarchate has ended, so its scratch goes, once its last keepers have.
 /// The agent is answered first, and waits for none of it.
-pub(crate) fn clear(run: &Token) -> Result<(), String> {
-    let shared_scratch = SharedScratch::enter(run.as_str()).map_err(|e| unprepared(&e))?;
+pub(crate) fn clear(name: &Token) -> Result<(), String> {
+    let shared_scratch = SharedScratch::enter(name.as_str()).map_err(|e| unprepared(&e))?;
     answer(&encode_line(()))?;
     shared_scratch.clear(SWEEP);
     linger();

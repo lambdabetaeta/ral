@@ -30,7 +30,7 @@ fn prompt(vi: bool) -> PromptState {
     PromptState::new(vi, crate::tui::prompt::History::default())
 }
 
-/// The hub of a test's run, on a thread of its own: it serves while this is
+/// The hub of a test's exarchate, on a thread of its own: it serves while this is
 /// held, and its thread ends once this and every window are gone.
 pub(in crate::tui) struct Served(pub(in crate::tui) Box<Dial<'static>>);
 
@@ -61,7 +61,7 @@ pub(in crate::tui) fn serve(
     }))
 }
 
-/// A window on `served`'s run, on its first tab and caught up.
+/// A window on `served`'s exarchate, on its first tab and caught up.
 pub(in crate::tui) fn open(served: &Served) -> App {
     let mut window = Window::open(&*served.0).expect("the hub greets");
     let first = loop {
@@ -75,7 +75,7 @@ pub(in crate::tui) fn open(served: &Served) -> App {
     let mut app = App::new(window, first, prompt(false), notes);
     while !app.window.caught_up() {
         let event = app.window.within(WAIT).expect("the log is told");
-        let _ = app.hear(event).expect("the run is not lost");
+        let _ = app.hear(event).expect("the exarchate is not lost");
     }
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::CopyExtent::Whole)));
     app
@@ -85,13 +85,13 @@ pub(in crate::tui) fn open(served: &Served) -> App {
 pub(in crate::tui) fn until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     loop {
         while let Some(event) = app.window.within(Duration::ZERO) {
-            let _ = app.hear(event).expect("the run is not lost");
+            let _ = app.hear(event).expect("the exarchate is not lost");
         }
         if done(app) {
             return;
         }
         let event = app.window.within(WAIT).expect("the awaited event");
-        let _ = app.hear(event).expect("the run is not lost");
+        let _ = app.hear(event).expect("the exarchate is not lost");
     }
 }
 
@@ -133,7 +133,7 @@ fn a_window_attached_later_counts_who_had_ended() {
     assert_eq!(open(&served).ended(), 1);
 }
 
-/// An app on the run of one directly driven `agent`.
+/// An app on the exarchate of one directly driven `agent`.
 pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
     let served = serve(
         AgentDirectory::new(agent.fleet.exarchate.clone()),
@@ -219,7 +219,7 @@ fn a_writer_failure_cuts_even_independent_roots_and_freezes_the_view() {
     }
 }
 
-/// Hear the run out: how often each agent's fault was told, each before its
+/// Hear the exarchate out: how often each agent's fault was told, each before its
 /// death, and those that died.
 fn faults_until(
     app: &mut App,
@@ -240,7 +240,7 @@ fn faults_until(
             }
             _ => {}
         }
-        let _ = app.hear(event).expect("the run is not lost");
+        let _ = app.hear(event).expect("the exarchate is not lost");
     }
     (faults, died)
 }
@@ -296,7 +296,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(host.directory().selected(id).is_none());
     }
     loop {
-        let event = app.window.within(WAIT).expect("the run is over");
+        let event = app.window.within(WAIT).expect("the exarchate is over");
         if app.hear(event).unwrap().is_break() {
             break;
         }
@@ -809,7 +809,7 @@ fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
 }
 
 #[test]
-fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
+fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_exarchate_ends() {
     for ended in [false, true] {
         let mut root = Agent::for_test("system").unwrap();
         let (mut app, _served) = app_of(&root);

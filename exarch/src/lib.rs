@@ -174,9 +174,9 @@ pub fn run(product: &'static Product) -> u8 {
     done.is_err().into()
 }
 
-/// The name of `run`'s folder, which is the run's own.
-fn name_of(run: &OwnDir) -> String {
-    ral_core::path::file_name(run.path()).map_or_default(ral_core::path::shown)
+/// The name of the folder `dir`, which is the exarchate's own.
+fn name_of(dir: &OwnDir) -> String {
+    ral_core::path::file_name(dir.path()).map_or_default(ral_core::path::shown)
 }
 
 #[cfg(test)]

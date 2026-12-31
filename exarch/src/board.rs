@@ -38,7 +38,7 @@ VALUES (max(?1, (SELECT coalesce(max(id), 0) + 1 FROM post)), ?2) RETURNING id";
 const VISIBLE: &str = "(said->>'audience' = 'public' OR said->>'author' = ?1
     OR ?1 IN (SELECT value FROM json_each(said, '$.mentions')))";
 
-/// The posts of an exarchate. Whoever holds its lock may take the run's, never the other way.
+/// The posts of an exarchate. Whoever holds its lock may take the exarchate's, never the other way.
 pub(crate) struct Board {
     dir: OwnDir,
     /// Opened at the first use, or why the board is shut.

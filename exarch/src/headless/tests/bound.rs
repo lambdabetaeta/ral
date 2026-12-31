@@ -342,7 +342,7 @@ fn a_thought_that_followed_another_block_is_not_sent_back() {
 }
 
 #[test]
-fn a_fresh_run_sends_when_it_began_then_the_prompt_both_marked() {
+fn a_fresh_exarchate_sends_when_it_began_then_the_prompt_both_marked() {
     let server = claude([&[Say("so")]]);
     let mut root = testkit::trunk(false);
     set_provider(

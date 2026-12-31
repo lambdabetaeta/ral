@@ -626,15 +626,15 @@ mod tests {
         let label = identity::label(&admitted, &[]);
         let host = testkit::host(testkit::trunk(false));
         let (mut app, _served) = app_for_host(&host);
-        let run = host.dir();
-        let before = run.read(RECORD).unwrap();
+        let dir = host.dir();
+        let before = dir.read(RECORD).unwrap();
         app.prompt_state.set_prompt("/login");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx());
         assert!(matches!(app.overlay.take(), Some(Overlay::Login(_))));
 
         note_login(&mut app, &admitted.id, &label, false);
 
-        assert_eq!(run.read(RECORD).unwrap(), before);
+        assert_eq!(dir.read(RECORD).unwrap(), before);
         assert_eq!(host.end(), [] as [String; 0]);
     }
 

@@ -1,4 +1,4 @@
-//! Render one agent's transcript from a bounded run prefix.
+//! Render one agent's transcript from a bounded log prefix.
 
 use super::block::{BlockState, Drawn, RowAbove};
 use super::dial::Detail;
@@ -94,7 +94,7 @@ fn write_new(dest: &Path, text: &str) -> io::Result<()> {
     )?)
 }
 
-/// Export a run, living or not, up to its last whole line. It needs no lock: a
+/// Export an exarchate, living or not, up to its last whole line. It needs no lock: a
 /// published record only grows, but for a torn tail that a resume cuts off.
 pub(crate) fn export_exarchate(
     managed: &ExarchateDir,

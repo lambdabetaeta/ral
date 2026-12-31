@@ -13,7 +13,7 @@ pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> boo
         .expect("the fixture holds such a post")
 }
 
-/// A physical line sealing `body`, which need not be one a run would write.
+/// A physical line sealing `body`, which need not be one an exarchate would write.
 pub(crate) fn sealed(body: &str) -> String {
     format!(
         "{{\"sum\":\"{}\",\"commit\":{body}}}\n",

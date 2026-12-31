@@ -68,7 +68,7 @@ pub(crate) fn control() -> std::io::Result<std::os::unix::net::UnixStream> {
     Ok(std::io::stdin().as_fd().try_clone_to_owned()?.into())
 }
 
-pub(crate) fn certified(run: &OwnDir, commit: u64, end: u64) {
+pub(crate) fn certified(dir: &OwnDir, commit: u64, end: u64) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     if !ENABLED.get_or_init(|| ral_core::host::var_os(POWER_LOSS).is_some_and(|value| value == "1"))
     {
@@ -78,7 +78,7 @@ pub(crate) fn certified(run: &OwnDir, commit: u64, end: u64) {
         let mut entry = [0; 16];
         entry[..8].copy_from_slice(&commit.to_le_bytes());
         entry[8..].copy_from_slice(&end.to_le_bytes());
-        run.append(SIDECAR)?.write_all(&entry)
+        dir.append(SIDECAR)?.write_all(&entry)
     };
-    write().unwrap_or_else(|error| panic!("{run}/{SIDECAR}: capture {commit} at {end}: {error}"));
+    write().unwrap_or_else(|error| panic!("{dir}/{SIDECAR}: capture {commit} at {end}: {error}"));
 }

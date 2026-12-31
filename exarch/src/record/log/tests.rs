@@ -307,7 +307,7 @@ fn start_in(dir: &OwnDir) {
     drop(draft.publish().unwrap());
 }
 
-/// A resume of [`start_in`]'s run with a prompt, planned and not committed.
+/// A resume of [`start_in`]'s exarchate with a prompt, planned and not committed.
 fn planned(dir: &OwnDir) -> Recovery {
     let mut tree = scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
     let options = ResumeOptions {
@@ -448,7 +448,7 @@ fn helper(child: AgentId, actor: AgentId, rows: Vec<SideRow>) -> Decision {
     })
 }
 
-/// A run on disk with something for every decision to restate.
+/// An exarchate on disk with something for every decision to restate.
 struct Seeded {
     dir: ral_core::own::TestDir,
     log: Log,
@@ -562,21 +562,21 @@ macro_rules! forged {
 
 #[test]
 fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
-    let mut run = Seeded::new();
-    let (close_command, surface, human) = (run.close, run.surface, run.human);
-    let pre = run.log.pre(AT);
+    let mut exarchate = Seeded::new();
+    let (close_command, surface, human) = (exarchate.close, exarchate.surface, exarchate.human);
+    let pre = exarchate.log.pre(AT);
     let pay = pre.pay_stopped(CHILD).unwrap();
     let close = pre
         .close(CHILD, Some(close_command), Cause::Ended, "closed".into())
         .unwrap();
     let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
-    let clear = pre.clear(ROOT, run.clear).unwrap();
+    let clear = pre.clear(ROOT, exarchate.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
     let fire = pre.fire(ROOT, "cron", false).unwrap();
     let open = pre
         .open(
-            &run.context,
-            Some(run.seed),
+            &exarchate.context,
+            Some(exarchate.seed),
             "note".into(),
             String::new(),
             Vec::new(),
@@ -607,27 +607,27 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         forged!(open, Open.imported => |imported| imported.clear()),
         forged!(open, Open.imported => |imported| imported.push(imported[0])),
         forged!(open, Open.discarded => |discarded| discarded.clear()),
-        forged!(open, Open.discarded => |discarded| discarded.push(run.seed)),
+        forged!(open, Open.discarded => |discarded| discarded.push(exarchate.seed)),
         forged!(open, Open.reserved => |reserved| *reserved = None),
         forged!(open, Open.reserved => |reserved| *reserved = Some(human)),
         forged!(open, Open.report => |report| *report = Some((CHILD, "lost".into()))),
     ];
-    let before = run.facts();
+    let before = exarchate.facts();
     for (field, decision) in forgeries {
-        run.assert_refused(Line::Decision(decision), &format!("field `{field}`"));
-        assert_eq!(run.facts(), before, "{field}");
+        exarchate.assert_refused(Line::Decision(decision), &format!("field `{field}`"));
+        assert_eq!(exarchate.facts(), before, "{field}");
     }
 }
 
 #[test]
 fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
-    let mut run = Seeded::new();
+    let mut exarchate = Seeded::new();
     let unborn = AgentId::new(3);
-    let task = |run: &Seeded, agent, wanted: fn(&Sender) -> bool| {
-        crate::record::tests::pending_post(run.log.control(agent).unwrap(), wanted)
+    let task = |exarchate: &Seeded, agent, wanted: fn(&Sender) -> bool| {
+        crate::record::tests::pending_post(exarchate.log.control(agent).unwrap(), wanted)
     };
     let of_agent: fn(&Sender) -> bool = |sender| matches!(sender, Sender::Agent { .. });
-    let owed = task(&run, CHILD, of_agent);
+    let owed = task(&exarchate, CHILD, of_agent);
     let withdraw = |agent, post| {
         let posts = NonEmpty::one(post);
         local(agent, LocalRow::Control(LocalControl::Withdrawn { posts }))
@@ -646,14 +646,19 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             rows: Vec::new(),
         })
     };
-    let once = run.log.control(ROOT).unwrap().schedules().booked("once");
+    let once = exarchate
+        .log
+        .control(ROOT)
+        .unwrap()
+        .schedules()
+        .booked("once");
     let own_decision = "withdrawn only inside the decision of its sender";
     let seed = |agent| (agent, SeedKind::Prompt, "go".to_owned());
     let twice = NonEmpty {
         first: seed(ROOT),
         rest: vec![seed(ROOT)],
     };
-    let command = run.new;
+    let command = exarchate.new;
     let forbidden = [
         (
             Decision::Start {
@@ -688,7 +693,12 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "differs from the requested name",
         ),
         (
-            named("requested", BirthKind::New { command: run.clear }),
+            named(
+                "requested",
+                BirthKind::New {
+                    command: exarchate.clear,
+                },
+            ),
             "not the pending command",
         ),
         (
@@ -743,7 +753,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     };
     let forbidden_rows = [
         (withdraw(CHILD, owed), own_decision),
-        (withdraw(ROOT, run.seed), own_decision),
+        (withdraw(ROOT, exarchate.seed), own_decision),
         (withdraw(ROOT, owed), "is not pending"),
         (
             booking(CHILD, "reset", None, ScheduleOrigin::ProviderReset),
@@ -764,23 +774,27 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "at most one new post",
         ),
     ];
-    let before = run.facts();
+    let before = exarchate.facts();
     for (line, reason) in forbidden.into_iter().chain(forbidden_rows) {
-        run.assert_refused(line, reason);
-        assert_eq!(run.facts(), before, "{reason}");
+        exarchate.assert_refused(line, reason);
+        assert_eq!(exarchate.facts(), before, "{reason}");
     }
 
     // Settled calls are no longer owed, reports belong to their sender, and closed agents are absent.
-    let append = |run: &mut Seeded, line| run.log.append(line, None, AT).unwrap();
-    let pay = |run: &Seeded| Line::Decision(run.log.pre(AT).pay_stopped(GRAND).unwrap());
-    let untaken = task(&run, GRAND, of_agent);
+    let append = |exarchate: &mut Seeded, line| exarchate.log.append(line, None, AT).unwrap();
+    let pay =
+        |exarchate: &Seeded| Line::Decision(exarchate.log.pre(AT).pay_stopped(GRAND).unwrap());
+    let untaken = task(&exarchate, GRAND, of_agent);
     let taken = LocalControl::Taken {
         posts: NonEmpty::one(untaken),
     };
-    drop(append(&mut run, local(GRAND, LocalRow::Control(taken))));
-    let paid = pay(&run);
-    drop(append(&mut run, paid.clone()));
-    run.assert_refused(paid, "field `report`");
+    drop(append(
+        &mut exarchate,
+        local(GRAND, LocalRow::Control(taken)),
+    ));
+    let paid = pay(&exarchate);
+    drop(append(&mut exarchate, paid.clone()));
+    exarchate.assert_refused(paid, "field `report`");
     let clear = |agent| {
         let sender = LocalSender::Command(AgentCommand::Clear);
         let text = "/clear".into();
@@ -791,42 +805,42 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         });
         local(agent, LocalRow::Control(row))
     };
-    let command = PostId::of(&append(&mut run, clear(CHILD)).commits[0]);
-    let mut unpaid = run.log.pre(AT).clear(CHILD, command).unwrap();
+    let command = PostId::of(&append(&mut exarchate, clear(CHILD)).commits[0]);
+    let mut unpaid = exarchate.log.pre(AT).clear(CHILD, command).unwrap();
     let Decision::Clear { withdrawn, .. } = &mut unpaid else {
         unreachable!("a clear was built")
     };
     withdrawn.push(owed);
-    run.assert_refused(Line::Decision(unpaid), "a request of the owner's parent");
+    exarchate.assert_refused(Line::Decision(unpaid), "a request of the owner's parent");
     let posts = NonEmpty::one(owed);
     let take = LocalRow::Control(LocalControl::Taken { posts });
-    drop(append(&mut run, local(CHILD, take)));
-    let clear = run.log.pre(AT).clear(CHILD, command).unwrap();
-    run.assert_refused(Line::Decision(clear), "no taken parent request");
-    let report = task(&run, CHILD, |sender| {
+    drop(append(&mut exarchate, local(CHILD, take)));
+    let clear = exarchate.log.pre(AT).clear(CHILD, command).unwrap();
+    exarchate.assert_refused(Line::Decision(clear), "no taken parent request");
+    let report = task(&exarchate, CHILD, |sender| {
         matches!(sender, Sender::Report { .. })
     });
-    run.assert_refused(withdraw(CHILD, report), own_decision);
-    let closed = run
+    exarchate.assert_refused(withdraw(CHILD, report), own_decision);
+    let closed = exarchate
         .log
         .pre(AT)
         .close(GRAND, None, Cause::Ended, "closed".into())
         .unwrap();
-    drop(append(&mut run, Line::Decision(closed)));
+    drop(append(&mut exarchate, Line::Decision(closed)));
     let late = SideRow::Forensic(Forensic::Cancelled);
-    run.assert_refused(local(GRAND, LocalRow::Authored(late.into())), "or closed");
+    exarchate.assert_refused(local(GRAND, LocalRow::Authored(late.into())), "or closed");
 }
 
 /// A builder of `decision` that chose otherwise than today's.
 type Choose = fn(&mut Seeded) -> Decision;
 
 /// The root's opening as built today, then changed by `edit`.
-fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
-    let pre = run.log.pre(AT);
+fn opening(exarchate: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
+    let pre = exarchate.log.pre(AT);
     let mut open = pre
         .open(
-            &run.context,
-            Some(run.seed),
+            &exarchate.context,
+            Some(exarchate.seed),
             "note".into(),
             String::new(),
             Vec::new(),
@@ -838,8 +852,11 @@ fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
 }
 
 /// The root's cron fire as built today, its wakeup then changed by `edit`.
-fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)) -> Decision {
-    let pre = run.log.pre(AT);
+fn firing(
+    exarchate: &Seeded,
+    edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>),
+) -> Decision {
+    let pre = exarchate.log.pre(AT);
     let mut fire = pre.fire(ROOT, "cron", false).unwrap();
     let Decision::Fire { wakeup, .. } = &mut fire else {
         unreachable!("a fire was built")
@@ -851,25 +868,25 @@ fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)
 #[test]
 fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
     let rows: [(&str, Choose); 8] = [
-        ("Clear.withdrawn", |run| {
-            let mut clear = run.log.pre(AT).clear(ROOT, run.clear).unwrap();
+        ("Clear.withdrawn", |exarchate| {
+            let mut clear = exarchate.log.pre(AT).clear(ROOT, exarchate.clear).unwrap();
             let Decision::Clear { withdrawn, .. } = &mut clear else {
                 unreachable!("a clear was built")
             };
-            *withdrawn = vec![run.human];
+            *withdrawn = vec![exarchate.human];
             clear
         }),
-        ("Rebind.withdrawn", |run| {
-            let pre = run.log.pre(AT);
+        ("Rebind.withdrawn", |exarchate| {
+            let pre = exarchate.log.pre(AT);
             let mut rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
             let Decision::Rebind { withdrawn, .. } = &mut rebind else {
                 unreachable!("a rebind was built")
             };
-            *withdrawn = vec![run.human];
+            *withdrawn = vec![exarchate.human];
             rebind
         }),
-        ("Open.imported and Open.discarded", |run| {
-            opening(run, |open| {
+        ("Open.imported and Open.discarded", |exarchate| {
+            opening(exarchate, |open| {
                 let Decision::Open {
                     imported,
                     discarded,
@@ -881,52 +898,59 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
                 std::mem::swap(imported, discarded);
             })
         }),
-        ("Open.interrupted", |run| {
-            opening(run, |open| {
+        ("Open.interrupted", |exarchate| {
+            opening(exarchate, |open| {
                 let Decision::Open { interrupted, .. } = open else {
                     unreachable!("an opening was built")
                 };
                 *interrupted = false;
             })
         }),
-        ("an opening with nothing to settle", |run| {
-            let first = Line::Decision(opening(run, |_| {}));
-            let _ = run.log.append(first, Some(&mut run.context), AT).unwrap();
-            opening(run, |_| {})
+        ("an opening with nothing to settle", |exarchate| {
+            let first = Line::Decision(opening(exarchate, |_| {}));
+            let _ = exarchate
+                .log
+                .append(first, Some(&mut exarchate.context), AT)
+                .unwrap();
+            opening(exarchate, |_| {})
         }),
-        ("Fire.wakeup, none though none is pending", |run| {
-            firing(run, |wakeup| *wakeup = None)
+        ("Fire.wakeup, none though none is pending", |exarchate| {
+            firing(exarchate, |wakeup| *wakeup = None)
         }),
-        ("Fire.wakeup, a second one", |run| {
-            let first = Line::Decision(firing(run, |_| {}));
-            let _ = run.log.append(first, None, AT).unwrap();
-            firing(run, |wakeup| {
+        ("Fire.wakeup, a second one", |exarchate| {
+            let first = Line::Decision(firing(exarchate, |_| {}));
+            let _ = exarchate.log.append(first, None, AT).unwrap();
+            firing(exarchate, |wakeup| {
                 *wakeup = Some((ScheduleOrigin::Agent, "again".into()));
             })
         }),
-        ("Fire.wakeup's origin", |run| {
-            firing(run, |wakeup| {
+        ("Fire.wakeup's origin", |exarchate| {
+            firing(exarchate, |wakeup| {
                 *wakeup = Some((ScheduleOrigin::ProviderReset, "wake".into()));
             })
         }),
     ];
     for (field, choose) in rows {
-        let mut run = Seeded::new();
-        let line = Line::Decision(choose(&mut run));
-        let written = run.log.append(line, Some(&mut run.context), AT);
+        let mut exarchate = Seeded::new();
+        let line = Line::Decision(choose(&mut exarchate));
+        let written = exarchate.log.append(line, Some(&mut exarchate.context), AT);
         let written = written.expect(field).commits;
-        let tree = scan(run.dir.open_update(RECORD).unwrap(), &run.dir).expect(field);
-        assert_eq!(tree.replay.written(), run.log.written(), "{field}");
+        let tree = scan(exarchate.dir.open_update(RECORD).unwrap(), &exarchate.dir).expect(field);
+        assert_eq!(tree.replay.written(), exarchate.log.written(), "{field}");
         for id in [ROOT, CHILD, GRAND] {
-            assert_eq!(tree.replay.forest().get(id), run.log.node(id), "{field}");
+            assert_eq!(
+                tree.replay.forest().get(id),
+                exarchate.log.node(id),
+                "{field}"
+            );
             assert_eq!(
                 Some(tree.replay.control(id)),
-                run.log.control(id),
+                exarchate.log.control(id),
                 "{field}"
             );
         }
         let scanned = tree.replay.context(ROOT).expect("an open root");
-        assert_eq!(scanned.rows(), run.context.rows());
+        assert_eq!(scanned.rows(), exarchate.context.rows());
         for commit in written {
             let read: Vec<_> = tree
                 .records(commit.agent())
@@ -1084,10 +1108,10 @@ fn what_an_asking_and_its_answer_leave_shared() {
 /// Which posts and bookings outlive an epoch, a payment and a close.
 #[test]
 fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
-    let mut run = Seeded::new();
+    let mut exarchate = Seeded::new();
     let control = |agent, row| local(agent, LocalRow::Control(row));
     let mut append = |line| {
-        let mut appended = run.log.append(line, None, AT).unwrap();
+        let mut appended = exarchate.log.append(line, None, AT).unwrap();
         PostId::of(&appended.commits.pop().unwrap())
     };
     let _ = append(booking(
@@ -1098,27 +1122,27 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     ));
     let from_child = append(Line::Decision(post_line(CHILD, vec![ROOT], Vec::new())));
     let mut fire = |agent| {
-        let pre = run.log.pre(AT);
+        let pre = exarchate.log.pre(AT);
         let fire = pre.fire(agent, "cron", false);
         let line = Line::Decision(fire.unwrap());
-        PostId::of(&run.log.append(line, None, AT).unwrap().commits[0])
+        PostId::of(&exarchate.log.append(line, None, AT).unwrap().commits[0])
     };
     let (root_wakeup, child_wakeup) = (fire(ROOT), fire(CHILD));
     for agent in [ROOT, CHILD] {
-        let posts = run.log.control(agent).unwrap().mail().pending();
+        let posts = exarchate.log.control(agent).unwrap().mail().pending();
         let asked = posts
             .filter(|(_, post)| matches!(post.sender, Sender::Seed(_) | Sender::Agent { .. }))
             .map(|(id, _)| id)
             .find(|&id| id != from_child);
         let posts = NonEmpty::one(asked.unwrap());
         let taken = control(agent, LocalControl::Taken { posts });
-        drop(run.log.append(taken, None, AT).unwrap());
+        drop(exarchate.log.append(taken, None, AT).unwrap());
     }
     let next = (ROOT, SeedKind::Prompt, "next".to_owned());
     let next = Line::Decision(Decision::Stage(NonEmpty::one(next)));
-    let staged = PostId::of(&run.log.append(next, None, AT).unwrap().commits[0]);
+    let staged = PostId::of(&exarchate.log.append(next, None, AT).unwrap().commits[0]);
 
-    let pre = run.log.pre(AT);
+    let pre = exarchate.log.pre(AT);
     let after = |decision, agent| -> (Vec<PostId>, bool) {
         let stepped = Line::Decision(decision).apply(&pre).unwrap();
         let state = &stepped.touched[&agent];
@@ -1126,10 +1150,10 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         (pending, state.schedules().is_empty())
     };
     let everything = vec![
-        run.surface,
-        run.human,
-        run.clear,
-        run.new,
+        exarchate.surface,
+        exarchate.human,
+        exarchate.clear,
+        exarchate.new,
         from_child,
         root_wakeup,
         staged,
@@ -1137,22 +1161,28 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     assert_eq!(
         after(pre.rebind(ROOT, "again".into()).unwrap(), ROOT),
         (
-            vec![run.human, run.clear, run.new, root_wakeup, staged],
+            vec![
+                exarchate.human,
+                exarchate.clear,
+                exarchate.new,
+                root_wakeup,
+                staged
+            ],
             false
         )
     );
     assert_eq!(
-        after(pre.clear(ROOT, run.clear).unwrap(), ROOT),
-        (vec![run.human, run.new, staged], true)
+        after(pre.clear(ROOT, exarchate.clear).unwrap(), ROOT),
+        (vec![exarchate.human, exarchate.new, staged], true)
     );
     let paid = pre.pay_stopped(ROOT).unwrap();
     assert_eq!(after(paid, ROOT), (everything, false));
     let (pending, no_bookings) = after(pre.pay_stopped(CHILD).unwrap(), CHILD);
-    assert!(no_bookings && pending.contains(&run.close) && !pending.contains(&child_wakeup));
+    assert!(no_bookings && pending.contains(&exarchate.close) && !pending.contains(&child_wakeup));
     let closed = pre.close(CHILD, None, Cause::Ended, "done".into()).unwrap();
     assert_eq!(after(closed, CHILD), (vec![], true));
 
-    let root_of = |agent| run.log.node(agent).unwrap().root;
+    let root_of = |agent| exarchate.log.node(agent).unwrap().root;
     assert_eq!([CHILD, GRAND].map(root_of), [ROOT, ROOT]);
 }
 
@@ -1219,9 +1249,9 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
 /// Side rows belong to the line but not to the folds.
 #[test]
 fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
-    let run = Seeded::new();
+    let exarchate = Seeded::new();
     let unborn = AgentId::new(3);
-    let pre = run.log.pre(AT);
+    let pre = exarchate.log.pre(AT);
     let owners = |decision: &Decision| -> Vec<AgentId> {
         let rows = Line::Decision(decision.clone()).project().into_iter();
         rows.map(|(agent, _)| agent).collect()
@@ -1230,7 +1260,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         .close(CHILD, None, Cause::Ended, "closed".into())
         .unwrap();
     assert_eq!(owners(&close), [GRAND, CHILD, CHILD, CHILD, ROOT]);
-    let clear = pre.clear(ROOT, run.clear).unwrap();
+    let clear = pre.clear(ROOT, exarchate.clear).unwrap();
     assert_eq!(owners(&clear)[..2], [GRAND, CHILD]);
 
     type Build<'a> = &'a dyn Fn(Vec<SideRow>) -> Decision;
@@ -1243,7 +1273,9 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
             child: unborn,
             actor: ROOT,
             started,
-            kind: BirthKind::New { command: run.new },
+            kind: BirthKind::New {
+                command: exarchate.new,
+            },
             system: "system".into(),
             rows,
         })
@@ -1252,7 +1284,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
     let open = |rows| {
         pre.open(
-            &run.context,
+            &exarchate.context,
             None,
             "note".into(),
             String::new(),
@@ -1285,7 +1317,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
 
 #[test]
 fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
-    let mut run = Seeded::new();
+    let mut exarchate = Seeded::new();
     let line = Line::Local {
         agent: ROOT,
         rows: NonEmpty {
@@ -1296,43 +1328,56 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
         },
     };
     assert!(
-        line.apply(&run.log.pre(AT)).is_ok(),
+        line.apply(&exarchate.log.pre(AT)).is_ok(),
         "only the context, which admits after encoding, refuses this line"
     );
-    let before = run.facts();
-    run.assert_refused(line, "there is no turn 99");
-    assert_eq!(run.facts(), before);
+    let before = exarchate.facts();
+    exarchate.assert_refused(line, "there is no turn 99");
+    assert_eq!(exarchate.facts(), before);
     let job = || local(ROOT, LocalRow::Control(LocalControl::JobOpened));
-    assert!(run.log.append(job(), Some(&mut run.context), AT).is_ok());
-    run.assert_refused(job(), "an idle or interrupted session");
+    assert!(
+        exarchate
+            .log
+            .append(job(), Some(&mut exarchate.context), AT)
+            .is_ok()
+    );
+    exarchate.assert_refused(job(), "an idle or interrupted session");
 
     // A settlement says what the fold says of its job.
-    let open = run.log.control(ROOT).unwrap().mail().job().unwrap();
+    let open = exarchate.log.control(ROOT).unwrap().mail().job().unwrap();
     let settled = |stopped| {
         let row = LocalControl::JobSettled { job: open, stopped };
         local(ROOT, LocalRow::Control(row))
     };
-    run.assert_refused(settled(true), "stopped: true");
+    exarchate.assert_refused(settled(true), "stopped: true");
     let stop = local(ROOT, LocalRow::Control(LocalControl::Stopped));
-    assert!(run.log.append(stop, Some(&mut run.context), AT).is_ok());
-    run.assert_refused(settled(false), "stopped: false");
+    assert!(
+        exarchate
+            .log
+            .append(stop, Some(&mut exarchate.context), AT)
+            .is_ok()
+    );
+    exarchate.assert_refused(settled(false), "stopped: false");
 }
 
 #[test]
-fn a_ledger_alone_folds_what_the_run_folded() {
-    let mut run = Seeded::new();
+fn a_ledger_alone_folds_what_the_exarchate_folded() {
+    let mut exarchate = Seeded::new();
     let mut append = |line: fn(&Seeded) -> Line| {
-        let line = line(&run);
-        let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
+        let line = line(&exarchate);
+        let _ = exarchate
+            .log
+            .append(line, Some(&mut exarchate.context), AT)
+            .unwrap();
     };
     append(|_| {
         let window = "1".repeat(Token::LEN).parse().unwrap();
         let row = LocalControl::Asked { window, action: 1 };
         local(CHILD, LocalRow::Control(row))
     });
-    append(|run| Line::Decision(opening(run, |_| {})));
-    append(|run| {
-        let turn = run.context.next_id();
+    append(|exarchate| Line::Decision(opening(exarchate, |_| {})));
+    append(|exarchate| {
+        let turn = exarchate.context.next_id();
         local(
             ROOT,
             LocalRow::Authored(
@@ -1345,8 +1390,8 @@ fn a_ledger_alone_folds_what_the_run_folded() {
             ),
         )
     });
-    append(|run| {
-        let anchor = run.context.current_turn().unwrap();
+    append(|exarchate| {
+        let anchor = exarchate.context.current_turn().unwrap();
         local(
             ROOT,
             LocalRow::Authored(LocalTranscript::Rewound { anchor }.into()),
@@ -1362,28 +1407,36 @@ fn a_ledger_alone_folds_what_the_run_folded() {
         });
         local(ROOT, LocalRow::Control(row))
     });
-    append(|run| {
-        let mail = run.log.control(ROOT).unwrap().mail();
+    append(|exarchate| {
+        let mail = exarchate.log.control(ROOT).unwrap().mail();
         let (command, _) = mail.pending().last().unwrap();
-        Line::Decision(run.log.pre(AT).clear(ROOT, command).unwrap())
+        Line::Decision(exarchate.log.pre(AT).clear(ROOT, command).unwrap())
     });
 
-    let bytes = run.dir.read(RECORD).unwrap();
+    let bytes = exarchate.dir.read(RECORD).unwrap();
     let mut ledger = Ledger::new();
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         drop(ledger.read(line, |_, _| {}).unwrap());
     }
-    assert_eq!(ledger.written(), run.log.written());
+    assert_eq!(ledger.written(), exarchate.log.written());
     for agent in [ROOT, CHILD, GRAND] {
-        assert_eq!(ledger.control(agent), run.log.control(agent), "{agent}");
-        assert_eq!(ledger.forest().get(agent), run.log.node(agent), "{agent}");
-        assert_eq!(ledger.waits(agent), run.log.waits(agent), "{agent}");
+        assert_eq!(
+            ledger.control(agent),
+            exarchate.log.control(agent),
+            "{agent}"
+        );
+        assert_eq!(
+            ledger.forest().get(agent),
+            exarchate.log.node(agent),
+            "{agent}"
+        );
+        assert_eq!(ledger.waits(agent), exarchate.log.waits(agent), "{agent}");
     }
 }
 
 #[test]
 fn a_listeners_birth_gives_it_what_it_hears_and_each_post_moves_the_cursor() {
-    let mut run = Seeded::new();
+    let mut exarchate = Seeded::new();
     let child = AgentId::new(3);
     let born_to_hear = Line::Decision(Decision::Birth(Birth {
         child,
@@ -1397,8 +1450,9 @@ fn a_listeners_birth_gives_it_what_it_hears_and_each_post_moves_the_cursor() {
         rows: Vec::new(),
     }));
     drop(
-        run.log
-            .append(born_to_hear, Some(&mut run.context), AT)
+        exarchate
+            .log
+            .append(born_to_hear, Some(&mut exarchate.context), AT)
             .unwrap(),
     );
     let heard = |cursor: Option<&str>| {
@@ -1414,21 +1468,30 @@ fn a_listeners_birth_gives_it_what_it_hears_and_each_post_moves_the_cursor() {
         local(child, LocalRow::Control(post))
     };
     let at = |log: &Log| log.control(child).unwrap().listening().cloned();
-    assert_eq!(at(&run.log), Some(listening("a")));
-    assert_eq!(run.log.control(child).unwrap().mail().pending().count(), 0);
-    drop(run.log.append(heard(Some("b")), None, AT).unwrap());
-    assert_eq!(at(&run.log), Some(listening("b")));
-    drop(run.log.append(heard(None), None, AT).unwrap());
-    assert_eq!(at(&run.log), None);
-    run.assert_refused(heard(Some("c")), "does not listen");
+    assert_eq!(at(&exarchate.log), Some(listening("a")));
+    assert_eq!(
+        exarchate
+            .log
+            .control(child)
+            .unwrap()
+            .mail()
+            .pending()
+            .count(),
+        0
+    );
+    drop(exarchate.log.append(heard(Some("b")), None, AT).unwrap());
+    assert_eq!(at(&exarchate.log), Some(listening("b")));
+    drop(exarchate.log.append(heard(None), None, AT).unwrap());
+    assert_eq!(at(&exarchate.log), None);
+    exarchate.assert_refused(heard(Some("c")), "does not listen");
 
     let mut ledger = Ledger::new();
-    let bytes = run.dir.read(RECORD).unwrap();
+    let bytes = exarchate.dir.read(RECORD).unwrap();
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         drop(ledger.read(line, |_, _| {}).unwrap());
     }
-    assert_eq!(ledger.control(child), run.log.control(child));
-    let lineage = run.log.node(child).unwrap().lineage;
+    assert_eq!(ledger.control(child), exarchate.log.control(child));
+    let lineage = exarchate.log.node(child).unwrap().lineage;
     assert_eq!(lineage, Lineage::Listener { parent: ROOT });
 }
 
@@ -1439,15 +1502,15 @@ fn forensic(agent: AgentId, row: Forensic) -> Line {
 #[test]
 fn spent_counts_each_request_without_an_end_as_unreported() {
     type Next = fn(&Seeded) -> Line;
-    let prompt: Next = |run| {
-        let (turn, text) = (run.context.next_id(), "more".into());
+    let prompt: Next = |exarchate| {
+        let (turn, text) = (exarchate.context.next_id(), "more".into());
         let voice = crate::record::Voice::Human;
         let row = LocalTranscript::UserPrompt { turn, text, voice };
         local(ROOT, LocalRow::Authored(row.into()))
     };
-    let answer: Next = |run| {
+    let answer: Next = |exarchate| {
         let row = LocalTranscript::AssistantMessage {
-            turn: run.context.next_id(),
+            turn: exarchate.context.next_id(),
             message: ChatMessage::assistant("done"),
             stop_reason: None,
             reply_author: None,
@@ -1458,8 +1521,9 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
         let error = ProviderError::Cancelled;
         forensic(CHILD, Forensic::ProviderError { error })
     };
-    let dismissal: Next = |run| Line::Decision(run.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
-    let resume: Next = |run| Line::Decision(opening(run, |_| {}));
+    let dismissal: Next =
+        |exarchate| Line::Decision(exarchate.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
+    let resume: Next = |exarchate| Line::Decision(opening(exarchate, |_| {}));
     let cases: [(AgentId, &[Next], [u32; 2]); 5] = [
         (ROOT, &[prompt, answer], [0, 0]),
         (CHILD, &[failure], [0, 0]),
@@ -1468,16 +1532,19 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
         (CHILD, &[], [0, 1]),
     ];
     for (case, (agent, after, unreported)) in cases.into_iter().enumerate() {
-        let mut run = Seeded::new();
-        let turn = run.context.next_id();
+        let mut exarchate = Seeded::new();
+        let turn = exarchate.context.next_id();
         let (tuning, via) = (Tuning::default(), None);
         let asked = forensic(agent, Forensic::TurnStarted { turn, tuning, via });
-        let _ = run.log.append(asked, None, AT).unwrap();
+        let _ = exarchate.log.append(asked, None, AT).unwrap();
         for next in after {
-            let line = next(&run);
-            let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
+            let line = next(&exarchate);
+            let _ = exarchate
+                .log
+                .append(line, Some(&mut exarchate.context), AT)
+                .unwrap();
         }
-        let ledger = &run.log.ledger;
+        let ledger = &exarchate.log.ledger;
         let counted = [ledger.usage(), ledger.spent()].map(|usage| usage.unreported);
         assert_eq!(
             counted, unreported,
@@ -1488,7 +1555,7 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
 
 #[test]
 fn a_post_is_not_told_to_an_ancestor_that_has_begun_afresh() {
-    let mut run = Seeded::new();
+    let mut exarchate = Seeded::new();
     let posting = Posting {
         id: PostingId(1),
         author: GRAND,
@@ -1502,11 +1569,21 @@ fn a_post_is_not_told_to_an_ancestor_that_has_begun_afresh() {
         };
         to
     };
-    assert_eq!(told(&run.log), [ROOT]);
-    let clear = run.log.pre(AT).clear(ROOT, run.clear).unwrap();
+    assert_eq!(told(&exarchate.log), [ROOT]);
+    let clear = exarchate.log.pre(AT).clear(ROOT, exarchate.clear).unwrap();
     let line = Line::Decision(clear);
-    drop(run.log.append(line, Some(&mut run.context), AT).unwrap());
+    drop(
+        exarchate
+            .log
+            .append(line, Some(&mut exarchate.context), AT)
+            .unwrap(),
+    );
     let born = Line::Decision(helper(AgentId::new(3), ROOT, Vec::new()));
-    drop(run.log.append(born, Some(&mut run.context), AT).unwrap());
-    assert_eq!(told(&run.log), [AgentId::new(3)]);
+    drop(
+        exarchate
+            .log
+            .append(born, Some(&mut exarchate.context), AT)
+            .unwrap(),
+    );
+    assert_eq!(told(&exarchate.log), [AgentId::new(3)]);
 }

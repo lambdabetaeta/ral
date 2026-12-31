@@ -3,7 +3,7 @@ use crate::agent::testkit::{HeldWorker, replying};
 use crate::agent_directory::commits;
 
 #[test]
-fn headless_recording_failure_ends_the_run_in_both_formats() {
+fn headless_recording_failure_ends_the_exarchate_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let root = frontend_root(Script::new(), true);
         let root_id = root.id();

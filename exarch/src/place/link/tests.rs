@@ -165,9 +165,9 @@ fn a_link_has_no_terminal_and_its_group_ends_with_it() {
 }
 
 /// A name that leads to one machine and then to another, as a balanced one does, and at the
-/// run's end to nobody who answers.
+/// exarchate's end to nobody who answers.
 #[test]
-fn a_runs_engines_are_all_on_one_machine() {
+fn an_exarchates_engines_are_all_on_one_machine() {
     let dir = OwnDir::for_test("place-elsewhere").unwrap();
     let greeting = |machine: &str| {
         let said = ral_core::data::json::to_datum_vec(Greeting {
@@ -253,7 +253,7 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
     assert!(dir.path().join("alone").exists());
 }
 
-/// An answered `clear` goes on after the run has ended, and a refused engine's link is heard.
+/// An answered `clear` goes on after the exarchate has ended, and a refused engine's link is heard.
 #[test]
 fn a_link_is_heard_when_unreaped_and_left_to_clear_when_answered() {
     let dir = OwnDir::for_test("place-leave").unwrap();

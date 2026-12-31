@@ -273,7 +273,7 @@ impl Failure {
         Self { cause, kind }
     }
 
-    /// The writer of the run in `dir` failed at `stage`.
+    /// The writer of the log in `dir` failed at `stage`.
     pub(crate) fn recording(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> Self {
         Self::new(
             Cause::Recording(RecordingFailure::Recording {
@@ -543,7 +543,7 @@ pub(crate) struct AgentActivity {
     pub(crate) last_activity: u64,
 }
 
-/// The folds of an accepted prefix of a run.
+/// The folds of an accepted prefix of a log.
 pub(crate) struct Replay {
     ledger: Ledger,
     /// The transcripts of the open agents.
@@ -566,7 +566,7 @@ impl Replay {
         self.ledger.postings()
     }
 
-    /// The replay of no line, of the run in `dir`.
+    /// The replay of no line, of the log in `dir`.
     pub(crate) fn new(dir: OwnDir) -> Self {
         Self {
             ledger: Ledger::new(),
@@ -676,7 +676,7 @@ impl Replay {
         self.sandbox.as_ref()
     }
 
-    /// Every engine there since the run was last started or resumed.
+    /// Every engine there since the exarchate was last started or resumed.
     #[cfg(unix)]
     pub(crate) fn engines(&self) -> &[RemoteEngine] {
         &self.engines
@@ -738,7 +738,7 @@ impl Draft {
         }
     }
 
-    /// The draft of a run in `dir` that does not yet exist.
+    /// The draft of an exarchate in `dir` that does not yet exist.
     pub(crate) fn starting(dir: &OwnDir, at: u64) -> Self {
         Self::new(Replay::new(dir.clone()), at)
     }
@@ -785,7 +785,7 @@ impl Draft {
         }
     }
 
-    /// Publish the draft as a new run's record, atomically.
+    /// Publish the draft as a new exarchate's record, atomically.
     pub(crate) fn publish(self) -> Result<Recovered, Unwritten> {
         let dir = self.replay.dir();
         let write = || dir.write_new(RECORD, &self.bytes, Visibility::Private);
@@ -812,7 +812,7 @@ impl Draft {
     }
 }
 
-/// The single writer of a run.
+/// The single writer of an exarchate.
 pub(crate) struct Log {
     ledger: Ledger,
     dir: OwnDir,
@@ -973,7 +973,7 @@ impl Log {
         self.ledger.forest.subtree(agent)
     }
 
-    /// The run directory.
+    /// The exarchate's directory.
     pub(crate) fn dir(&self) -> &OwnDir {
         &self.dir
     }
@@ -984,22 +984,22 @@ impl Log {
         move || ral_core::own::sync_file(&file)
     }
 
-    /// `agent`'s state as replaying the run's lines gives it.
+    /// `agent`'s state as replaying the log's lines gives it.
     #[cfg(test)]
     pub(crate) fn replayed(&self, agent: AgentId) -> ControlState {
-        let written = usize::try_from(self.written().end).expect("the run log fits in memory");
-        let log = self.dir.read(RECORD).expect("the run log reads");
+        let written = usize::try_from(self.written().end).expect("the log fits in memory");
+        let log = self.dir.read(RECORD).expect("the log reads");
         let mut ledger = Ledger::new();
         for line in log[..written].split_inclusive(|&byte| byte == b'\n') {
             drop(
                 ledger
                     .read(line, |_, _| {})
-                    .expect("the run holds lines that apply"),
+                    .expect("the log holds lines that apply"),
             );
         }
         ledger
             .control(agent)
-            .expect("the run births the agent")
+            .expect("the log births the agent")
             .clone()
     }
 

@@ -127,7 +127,7 @@ pub(crate) fn offline(ceiling: &Ceiling) -> bool {
 }
 
 /// What a config file's words mean in `folder`, asked outside a session: `scratch` is then a
-/// folder beside those of all runs.
+/// folder beside those of all exarchates.
 pub(crate) fn without_session(folder: &CwdPath) -> GrantResolver {
     let scratch = (EXARCH.xdg_dir(XdgKind::Cache))
         .and_then(|cache| Some(utf8(&cache.join(BINDING).join("run")).ok()?.to_owned()));
@@ -1008,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_working_in_scratch_gets_no_repository_above_it() {
+    fn an_exarchate_working_in_scratch_gets_no_repository_above_it() {
         use crate::app::{EXARCH, Scratch};
         use ral_core::authority::policy::FsOp;
 

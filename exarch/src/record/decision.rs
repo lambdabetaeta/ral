@@ -39,7 +39,7 @@ impl Refusal {
     }
 }
 
-/// One physical line: an act of the run, or rows one agent writes alone.
+/// One physical line: an act of the exarchate, or rows one agent writes alone.
 /// The log's enums are tagged externally: an internally tagged one is read
 /// through serde's buffer, which recurses on the native stack.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,7 +137,7 @@ impl Birth {
     }
 }
 
-/// Where the agents of a run work. A launch with the same [`flag`](Self::flag) resumes the run.
+/// Where the agents of an exarchate work. A launch with the same [`flag`](Self::flag) resumes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShellLocation {
     Here,
@@ -169,24 +169,24 @@ impl ShellLocation {
     }
 }
 
-/// One act of the run. `closed` holds the proper open descendants of the
+/// One act of the exarchate. `closed` holds the proper open descendants of the
 /// closing agent, children before their parents.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
-    // An older run is refused at its first line, since the log bears no other number.
+    // An older log is refused at its first line, since the log bears no other number.
     #[serde(rename = "start_33")]
     Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
         tools: bool,
-        /// The place where the run's shells are, if not here.
+        /// The place where the exarchate's shells are, if not here.
         #[serde(skip_serializing_if = "Option::is_none")]
         place: Option<String>,
         /// A headless run: one that returns a reply.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         returns: bool,
-        /// The run's shells were in a virtual machine.
+        /// The exarchate's shells were in a virtual machine.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         machine: bool,
         system: String,

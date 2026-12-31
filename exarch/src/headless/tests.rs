@@ -87,7 +87,7 @@ fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
     }
 }
 
-/// The run's commits, once they and its agents' states are as `done` wants.
+/// The exarchate's commits, once they and its agents' states are as `done` wants.
 fn until_run(host: &Host, mut done: impl FnMut(&[Commit], &[LiveUpdate]) -> bool) -> Vec<Commit> {
     testkit::until_lines(
         &host.fleet().exarchate,
@@ -108,7 +108,7 @@ fn has_fact(commits: &[Commit], id: AgentId, wanted: impl Fn(&Record) -> bool) -
     count(commits, id, wanted) > 0
 }
 
-/// The run's commits, once the root has settled `jobs` jobs.
+/// The exarchate's commits, once the root has settled `jobs` jobs.
 fn wait_settled(host: &Host, jobs: usize) -> Vec<Commit> {
     let root = host.children()[0];
     let settled = |record: &Record| matches!(record, Record::Control(Control::JobSettled { .. }));
@@ -161,7 +161,7 @@ fn died(reason: Cause, fault: Option<&str>) -> Transient {
     }
 }
 
-/// A run's live states, as headless looks at them.
+/// An exarchate's live states, as headless looks at them.
 #[derive(Default)]
 struct Looks(LiveStates, SentStates);
 
@@ -257,34 +257,34 @@ fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
     ] {
         let (mut out, mut err) = (io::sink(), Vec::new());
         let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, terminal);
-        let mut run = Looks::default();
-        run.happen(ROOT, said("lost"));
-        run.look(&mut h, &[]);
-        run.happen(ROOT, Transient::Boundary);
-        run.look(&mut h, &[]);
-        run.happen(ROOT, said("one "));
-        run.look(&mut h, &[]);
-        run.happen(HELPER, died(Cause::Ended, Some("!")));
-        run.look(&mut h, &[]);
+        let mut exarchate = Looks::default();
+        exarchate.happen(ROOT, said("lost"));
+        exarchate.look(&mut h, &[]);
+        exarchate.happen(ROOT, Transient::Boundary);
+        exarchate.look(&mut h, &[]);
+        exarchate.happen(ROOT, said("one "));
+        exarchate.look(&mut h, &[]);
+        exarchate.happen(HELPER, died(Cause::Ended, Some("!")));
+        exarchate.look(&mut h, &[]);
         // Its end is committed before anyone looks.
-        run.happen(ROOT, said("two"));
-        run.look(&mut h, &[answer(1, "one two")]);
-        run.happen(ROOT, Transient::Boundary);
-        run.happen(ROOT, said("who"));
-        run.look(&mut h, &[]);
-        run.look(&mut h, &[answer(2, "whole")]);
+        exarchate.happen(ROOT, said("two"));
+        exarchate.look(&mut h, &[answer(1, "one two")]);
+        exarchate.happen(ROOT, Transient::Boundary);
+        exarchate.happen(ROOT, said("who"));
+        exarchate.look(&mut h, &[]);
+        exarchate.look(&mut h, &[answer(2, "whole")]);
         // All of it comes and goes between two looks.
-        run.happen(ROOT, said("at once"));
-        run.look(&mut h, &[answer(3, "at once")]);
+        exarchate.happen(ROOT, said("at once"));
+        exarchate.look(&mut h, &[answer(3, "at once")]);
         // An attempt breaks, and the next one is whole before anyone looks.
-        run.happen(ROOT, said("ag"));
-        run.look(&mut h, &[]);
-        run.happen(ROOT, Transient::Boundary);
+        exarchate.happen(ROOT, said("ag"));
+        exarchate.look(&mut h, &[]);
+        exarchate.happen(ROOT, Transient::Boundary);
         let retried = Forensic::Retried {
             error: crate::provider::ProviderError::Cancelled,
         };
         let retried = row(ROOT, 4, Record::Forensic(retried));
-        run.look(&mut h, &[retried, answer(5, "again")]);
+        exarchate.look(&mut h, &[retried, answer(5, "again")]);
         let err = String::from_utf8(err).unwrap();
         let retry = " request failed, and is made again for up to 10 minutes: cancelled";
         assert_eq!(err.replace(retry, ""), shown);
@@ -296,11 +296,11 @@ fn what_the_root_does_after_its_reply_is_not_shown() {
     let (mut out, mut err) = (io::sink(), Vec::new());
     let mut h = Headless::new(ROOT, seed_post(), &mut out, &mut err, true);
     take_seed(&mut h);
-    let mut run = Looks::default();
+    let mut exarchate = Looks::default();
     let reply = status_row(ROOT, 5, Status::Replied(FOValue::Unit));
     // It goes on with a helper's report before anyone looks.
-    run.happen(ROOT, Transient::Token("noted".into()));
-    run.look(&mut h, &[reply, answer(6, "")]);
+    exarchate.happen(ROOT, Transient::Token("noted".into()));
+    exarchate.look(&mut h, &[reply, answer(6, "")]);
     assert_eq!(h.verdict(certifies), Ok(FOValue::Unit));
     assert_eq!(String::from_utf8(err).unwrap(), "");
 }
@@ -314,9 +314,9 @@ fn cards_and_faults_reach_stderr_and_fail_nothing() {
     }]);
     h.commit(&row(ROOT, 1, Record::Display(ViewEvent::Card { card })));
     // A helper that began and ended between two looks.
-    let mut run = Looks::default();
-    run.happen(HELPER, died(Cause::Ended, Some("disk is full")));
-    run.look(&mut h, &[]);
+    let mut exarchate = Looks::default();
+    exarchate.happen(HELPER, died(Cause::Ended, Some("disk is full")));
+    exarchate.look(&mut h, &[]);
     take_seed(&mut h);
     h.commit(&status_row(ROOT, 5, Status::Replied(FOValue::Unit)));
     assert_eq!(h.verdict(certifies), Ok(FOValue::Unit));
@@ -379,9 +379,9 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     assert!(!h.finished());
     take_seed(&mut h);
     h.commit(&status_row(helper, 5, Status::Stopped));
-    let mut run = Looks::default();
-    run.happen(helper, died(Cause::Panicked("helper".into()), None));
-    run.look(&mut h, &[]);
+    let mut exarchate = Looks::default();
+    exarchate.happen(helper, died(Cause::Panicked("helper".into()), None));
+    exarchate.look(&mut h, &[]);
     assert!(!h.finished());
     h.commit(&status_row(root, 6, Status::Replied(FOValue::Unit)));
     h.commit(&status_row(root, 7, Status::Stopped));
@@ -443,7 +443,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
     }
 }
 
-/// A builtin `test-break-sync`, which has the next sync of `recorder`'s run fail.
+/// A builtin `test-break-sync`, which has the next sync of `recorder`'s log fail.
 fn sync_breaking(recorder: Arc<OnceLock<Emitter>>) -> Arc<[BuiltinEntry]> {
     Arc::new([BuiltinEntry::new(
         "test-break-sync".into(),

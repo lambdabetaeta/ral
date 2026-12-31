@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 /// How long a place may take over its first line: a connection, then a sweep.
 const PATIENCE: Duration = LIVENESS.patience;
-/// How long it may take for an agent that has been stopped, or a run that has ended.
+/// How long it may take for an agent that has been stopped, or an exarchate that has ended.
 const PARTING: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(20);
 /// How many engines one dial ends: fewer than a process may open files, or an argv hold words.
@@ -36,29 +36,29 @@ const AT_ONCE: usize = 256;
 /// More than a first line holds, for each engine that it is of.
 const ROOM: usize = 4096;
 
-/// Reaches one place for one run.
+/// Reaches one place for one exarchate.
 #[derive(Clone)]
 struct Route {
     name: String,
     place: Place,
-    run: Token,
+    exarchate: Token,
     dir: OwnDir,
 }
 
-/// Makes a run's engines, all where the first one is: they share its scratch, and may be born
+/// Makes an exarchate's engines, all where the first one is: they share its scratch, and may be born
 /// from its image.
 struct Dialler {
     route: Route,
     machine: String,
     scratch: String,
-    /// Dialled to learn the two, and made into the run's first engine.
+    /// Dialled to learn the two, and made into the first engine.
     first: Mutex<Option<Dialled>>,
 }
 
 /// Cancellation scope and maximum wait from the start.
 type Stop<'a> = (&'a Scope, Duration);
 
-/// A run's engines at `place`, under `ceiling`; the first is dialled already, unless `stop` ends
+/// An exarchate's engines at `place`, under `ceiling`; the first is dialled already, unless `stop` ends
 /// the wait.
 pub(crate) fn launch(
     name: &str,
@@ -78,7 +78,7 @@ fn dialler(name: &str, place: Place, dir: OwnDir, stop: &Scope) -> Result<Dialle
     let route = Route {
         name: name.to_owned(),
         place,
-        run: mint(name)?,
+        exarchate: mint(name)?,
         dir,
     };
     // Nobody has the engine yet, so nothing is lost with the link.
@@ -91,7 +91,7 @@ fn dialler(name: &str, place: Place, dir: OwnDir, stop: &Scope) -> Result<Dialle
     })
 }
 
-/// Have the `engines` that a run's log still names ended, before the run is resumed there. Where
+/// Have the `engines` that the log still names ended, before the exarchate is resumed there. Where
 /// the place cannot say that all of them are gone, what it says instead.
 ///
 /// # Errors
@@ -109,7 +109,7 @@ pub(crate) fn retire(
     let route = Route {
         name: name.to_owned(),
         place,
-        run: run.clone(),
+        exarchate: run.clone(),
         dir,
     };
     let unsaid = match route.end(engines, Some((stop, PARTING)))? {
@@ -121,7 +121,7 @@ pub(crate) fn retire(
     Ok(unsaid)
 }
 
-/// The run is over.
+/// The exarchate is over.
 impl Drop for Dialler {
     fn drop(&mut self) {
         // An engine never asked for ends first: it runs in the scratch.
@@ -181,7 +181,7 @@ impl Route {
             route: self.clone(),
             link: Mutex::new(Some(link)),
             engine: RemoteEngine {
-                run: self.run.clone(),
+                run: self.exarchate.clone(),
                 id,
                 proof: proof(secret.as_str()),
                 here,
@@ -220,7 +220,7 @@ impl Route {
         Ok(judged)
     }
 
-    /// The run's scratch goes, if the place is to be had.
+    /// The exarchate's scratch goes, if the place is to be had.
     fn clear(&self) {
         // Once it has answered, it is clearing.
         if let Ok((link, ..)) = self.ask::<()>("clear", &[], None, PARTING, None) {
@@ -228,7 +228,7 @@ impl Route {
         }
     }
 
-    /// Run `exarch place VERB` there for this run and its engine `ids`, and read its first line,
+    /// Run `exarch place VERB` there for this exarchate and its engine `ids`, and read its first line,
     /// for which it has `patience`, or less if `within` stops the wait.
     fn ask<T: Datum>(
         &self,
@@ -238,7 +238,7 @@ impl Route {
         patience: Duration,
         within: Option<Stop<'_>>,
     ) -> Result<(Link, channel::Stream, T), LocationError> {
-        let words: Vec<&str> = (["place", verb, self.run.as_str()].into_iter())
+        let words: Vec<&str> = (["place", verb, self.exarchate.as_str()].into_iter())
             .chain(ids.iter().map(|id| id.as_str()))
             .collect();
         let (near, link) =
@@ -260,7 +260,7 @@ impl Route {
             .map_err(|cause| self.failed(cause))
     }
 
-    /// Keep what a finished link said on stderr in the run's `engine.log`, if anything.
+    /// Keep what a finished link said on stderr in the exarchate's `engine.log`, if anything.
     fn log(&self, link: &Link) {
         let words = link.last_words();
         if !words.is_empty()

@@ -44,7 +44,7 @@ pub(crate) enum Silent {
     /// to admit it before any grant exists.  It raises no card: no model named it.
     #[cfg(feature = "vm")]
     SharedFolder,
-    /// The mode of a run's own socket, in the folder that only its user enters.
+    /// The mode of an exarchate's own socket, in the folder that only its user enters.
     #[cfg(unix)]
     SocketMode,
     /// This binary again, as an exarchate with `--serve`.  It raises no card: the user's own

@@ -22,12 +22,15 @@ fn submit(app: &mut App, text: &str) -> Option<Handoff> {
 }
 
 /// Hear the window up to the first event at which `done` holds, and no end of
-/// the run before it.
+/// the exarchate before it.
 fn hear_until(app: &mut App, mut done: impl FnMut(&App, &WindowEvent) -> bool) {
     loop {
         let event = app.window.within(WAIT).expect("the awaited event");
         let finished = done(app, &event);
-        let ended = app.hear(event).expect("the run is not lost").is_break();
+        let ended = app
+            .hear(event)
+            .expect("the exarchate is not lost")
+            .is_break();
         if finished {
             return;
         }
@@ -40,7 +43,7 @@ fn died(event: &WindowEvent, agent: AgentId) -> bool {
 }
 
 #[test]
-fn quit_asks_the_run_to_end_for_its_host_to_join() {
+fn quit_asks_the_exarchate_to_end_for_its_host_to_join() {
     let host = testkit::host(testkit::trunk(false));
     let (mut app, _served) = app_for_host(&host);
 
@@ -50,9 +53,9 @@ fn quit_asks_the_run_to_end_for_its_host_to_join() {
 }
 
 #[test]
-fn without_a_link_nothing_waits_for_the_run_and_the_words_are_kept() {
+fn without_a_link_nothing_waits_for_the_exarchate_and_the_words_are_kept() {
     ral_core::isolated!(
-        without_a_link_nothing_waits_for_the_run_and_the_words_are_kept,
+        without_a_link_nothing_waits_for_the_exarchate_and_the_words_are_kept,
         || {
             let state = tempfile::tempdir().unwrap();
             // SAFETY: the test has a process of its own.
@@ -181,15 +184,15 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
 }
 
 #[test]
-fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
-    let run = OwnDir::for_test("tui-resumed-roots").unwrap();
+fn a_resumed_exarchate_shows_every_root_with_its_note_in_its_first_frame() {
+    let dir = OwnDir::for_test("tui-resumed-roots").unwrap();
     let config = || LaunchConfig {
         tools: Toolset::offered(false),
-        ..LaunchConfig::for_test(&run)
+        ..LaunchConfig::for_test(&dir)
     };
     let provider = scripted("test-model", Script::new());
-    let lock = crate::app::ExarchateLock::try_acquire(&run).unwrap();
-    let scratch = Arc::new(crate::app::Scratch::start(crate::app::EXARCH, &run, lock).unwrap());
+    let lock = crate::app::ExarchateLock::try_acquire(&dir).unwrap();
+    let scratch = Arc::new(crate::app::Scratch::start(crate::app::EXARCH, &dir, lock).unwrap());
     let (host, _) = Host::start(
         config(),
         "system".into(),
@@ -217,7 +220,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     drop((app, served));
 
     drop(scratch);
-    let (lock, mut tree) = crate::exarchates::locked_scan(&run, std::time::Instant::now())
+    let (lock, mut tree) = crate::exarchates::locked_scan(&dir, std::time::Instant::now())
         .unwrap()
         .unwrap();
     let options = crate::record::recover::ResumeOptions {
@@ -228,7 +231,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         shells: crate::record::recover::OldShellStatus::Here,
     };
     let admitted = crate::exarchates::admit_resume(&mut tree, &options).unwrap();
-    let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
+    let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &dir, lock).unwrap());
     let (host, staged) = Host::resume(
         config(),
         "system".into(),

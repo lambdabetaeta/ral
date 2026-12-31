@@ -1,6 +1,6 @@
 //! The model picker's orchestration (`/model`), in a session or before one.
 //!
-//! [`Picker`] is display and input only; this module opens it and sends the pick to the run, which
+//! [`Picker`] is display and input only; this module opens it and sends the pick to the exarchate, which
 //! records the switch if accepted.
 //! [`super::login`] mirrors the split.
 

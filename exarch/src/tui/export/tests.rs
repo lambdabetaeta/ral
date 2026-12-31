@@ -10,13 +10,13 @@ use ral_core::own::{OwnDir, TestDir};
 fn managed(tag: &str) -> (ExarchateDir, TestDir) {
     let state = OwnDir::for_test(tag).unwrap();
     let project = state.make_dir("project").unwrap();
-    let run = project.make_dir("run").unwrap();
+    let dir = project.make_dir("run").unwrap();
     (
         ExarchateDir {
             app: crate::app::EXARCH,
             state: (*state).clone(),
             project,
-            dir: run,
+            dir,
         },
         state,
     )
@@ -63,8 +63,8 @@ fn append(out: &mut impl Write, line: &Line) {
     out.write_all(b"\n").unwrap();
 }
 
-fn conversation(run: &OwnDir) {
-    let mut file = run.open_write(RECORD).unwrap();
+fn conversation(dir: &OwnDir) {
+    let mut file = dir.open_write(RECORD).unwrap();
     append(&mut file, &head());
     let answer = Authored::Transcript(LocalTranscript::AssistantMessage {
         turn: 2,
@@ -102,7 +102,8 @@ fn conversation(run: &OwnDir) {
 }
 
 #[test]
-fn export_of_a_held_run_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation() {
+fn export_of_a_held_exarchate_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation()
+ {
     let (held, _state) = managed("export");
     let _lock = ExarchateLock::try_acquire(&held.dir).unwrap();
     conversation(&held.dir);

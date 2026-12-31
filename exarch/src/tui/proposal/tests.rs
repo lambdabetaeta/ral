@@ -10,7 +10,7 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 
-/// An app on a root that may propose, and the answers that reach its run.
+/// An app on a root that may propose, and the answers that reach its exarchate.
 pub(in crate::tui) fn app() -> (App, impl Sized, TestAgent, mpsc::Receiver<bool>) {
     let fleet = Fleet::for_test();
     let root = test_agent(&fleet, "main", None).unwrap();

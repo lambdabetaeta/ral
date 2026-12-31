@@ -1,4 +1,4 @@
-//! The durable topology of a run.
+//! The durable topology of an exarchate.
 
 use super::{AgentId, Lineage};
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,10 +1,10 @@
-//! An engine at a place, as the run's log names it.
+//! An engine at a place, as the log names it.
 
 use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-/// 128 random bits in hexadecimal, which no shell on the way need quote: the name of a run, of
+/// 128 random bits in hexadecimal, which no shell on the way need quote: the name of an exarchate, of
 /// an engine at a place or of a window, or the secret an engine's keeper shares with the agent.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -70,7 +70,7 @@ impl MachineBoot {
     }
 }
 
-/// An engine at a place, as the run's log names it before it is sent a command: by this a resume
+/// An engine at a place, as the log names it before it is sent a command: by this a resume
 /// has it ended, or learns that nobody can say so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

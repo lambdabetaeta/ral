@@ -578,7 +578,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
                 pictures: std::mem::take(&mut app.prompt_state.pictures),
             };
             if app.window.started() {
-                // The run refuses a line whose agent has ended, and it comes back.
+                // The exarchate refuses a line whose agent has ended, and it comes back.
                 app.window.post(focused, message);
             } else {
                 app.push_error(focused, &format!("Your message waits. {NO_MODEL}"));
@@ -592,8 +592,8 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
 /// `/export`, `/thinking`) is this window's own, `/export` dialling the exarchate
 /// for its copy, so it runs here on the UI thread; `/quit` and `/detach` leave the frontend, the first having asked the
-/// run to end. An [`AgentCommand`] is sent to the run for the focused agent.  `/rewind` is both:
-/// its picker runs here, and the choice is sent to the run.
+/// exarchate to end. An [`AgentCommand`] is sent there for the focused agent.  `/rewind` is both: its
+/// picker runs here, and the choice is sent there.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let sessionless = matches!(
         command,

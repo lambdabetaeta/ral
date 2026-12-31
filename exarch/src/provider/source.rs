@@ -93,7 +93,7 @@ pub struct Choice {
     pub via: Option<UpstreamList>,
 }
 
-/// A model and its tuning, as a person picks them: the run finds the account.
+/// A model and its tuning, as a person picks them: the exarchate finds the account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PickByName {

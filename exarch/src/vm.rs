@@ -707,7 +707,7 @@ impl Guest {
         &self.host
     }
 
-    /// Shut down the host fleet, hypervisor, and network proxy in order, and then let go the run's
+    /// Shut down the host fleet, hypervisor, and network proxy in order, and then let go the exarchate's
     /// `lock`; every failure of these is returned.
     ///
     /// # Panics
@@ -910,7 +910,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_machine_not_seen_to_stop_keeps_the_lock_of_its_run() {
+    fn a_machine_not_seen_to_stop_keeps_the_lock_of_its_exarchate() {
         end_a_guest(true);
     }
 
@@ -920,7 +920,7 @@ mod tests {
         use crate::provider::{Provider, scripted::Script};
         use ral_core::path::EnginePath;
 
-        let dir = OwnDir::for_test("guest-end").expect("run directory");
+        let dir = OwnDir::for_test("guest-end").expect("exarchate directory");
         let machine = FakeMachine::default();
         machine.stuck.store(stuck, Ordering::SeqCst);
         let factory = MachineFactory::new(Box::new(machine.clone()));
@@ -954,7 +954,7 @@ mod tests {
         let (directory, root) = (guest.host().directory(), guest.root());
         assert!(directory.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
-        let lock = ExarchateLock::try_acquire(&dir).expect("the run's lock");
+        let lock = ExarchateLock::try_acquire(&dir).expect("the exarchate's lock");
         assert_eq!(!guest.end(lock).is_empty(), stuck);
         assert_eq!(directory.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn a_machine_that_ends_takes_its_tunnels_with_it() {
-        let dir = OwnDir::for_test("guest-tunnels").expect("run directory");
+        let dir = OwnDir::for_test("guest-tunnels").expect("exarchate directory");
         let hypervisor = FakeHypervisor::default();
         let (_booted, gate) = boot_with(&hypervisor, net_config(&dir)).expect("a fake boots");
         let tunnels = hypervisor.0.lock_ignore_poison().take().expect("booted");
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_machine_ends_before_its_tunnels() {
-        let dir = OwnDir::for_test("guest-tunnels-last").expect("run directory");
+        let dir = OwnDir::for_test("guest-tunnels-last").expect("exarchate directory");
         let gate = Gate::new(net_config(&dir));
         let (guest, host) = local_pair().expect("a tunnel");
         gate.admit(host);
@@ -1012,7 +1012,7 @@ mod tests {
     /// meanwhile shares nothing with it.
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
-        let dir = OwnDir::for_test("guest-start-failure").expect("run directory");
+        let dir = OwnDir::for_test("guest-start-failure").expect("exarchate directory");
         let shared = shared_of(&[SharedFolder::for_test(dir.path())]);
         for given_up in [false, true] {
             let machine = FakeMachine::default();
@@ -1044,7 +1044,7 @@ mod tests {
 
     #[test]
     fn the_console_is_captured_at_the_first_loss_only() {
-        let dir = OwnDir::for_test("guest-capture-once").expect("run directory");
+        let dir = OwnDir::for_test("guest-capture-once").expect("exarchate directory");
         let factory = MachineFactory::new(Box::new(FakeMachine::default()));
         let cause = ral_core::carrier::Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
             ral_core::fact::ConnectionClosed::TransportDropped,

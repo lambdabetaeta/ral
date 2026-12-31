@@ -1,5 +1,5 @@
-//! One [`App`] owns the window on the run, the tabs, scrollbacks, prompt and
-//! gesture state.  [`App::hear`] folds the window's events into them; what the run
+//! One [`App`] owns the window on the exarchate, the tabs, scrollbacks, prompt and
+//! gesture state.  [`App::hear`] folds the window's events into them; what the exarchate
 //! holds is asked of the window and kept nowhere else.
 
 use super::DEMOTE_IDLE;
@@ -52,7 +52,7 @@ pub(crate) struct CommandCtx<'a> {
     pub(crate) reread: &'a dyn Fn(),
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
-    /// A second stream to the run, for `/export`.
+    /// A second stream to the exarchate, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
     /// `/resume` uses the launcher to open another exarchate; `exarch attach` has none.
     pub(crate) launcher: Option<&'a Launcher>,
@@ -104,9 +104,9 @@ pub(super) enum Handoff {
     Dissolve(String),
     /// Compose the draft in `$EDITOR`.
     Compose,
-    /// Leave, having asked the run to end.
+    /// Leave, having asked the exarchate to end.
     Quit,
-    /// Leave the run to itself.
+    /// Leave the exarchate to itself.
     Detach,
 }
 
@@ -490,10 +490,10 @@ impl App {
         pending || !self.focused_waiting()
     }
 
-    /// Apply a window event; return `Break` when the run ends.
+    /// Apply a window event; return `Break` when the exarchate ends.
     ///
     /// # Errors
-    /// The window lost the run.
+    /// The window lost the exarchate.
     pub(super) fn hear(&mut self, event: WindowEvent) -> io::Result<ControlFlow<()>> {
         match event {
             WindowEvent::Born(id) => self.born(id),
@@ -729,7 +729,7 @@ impl App {
         self.push_chrome(id, Chrome::Event(Event::error(message)));
     }
 
-    /// Show each error once, whether it comes from the run or this window's accounts.
+    /// Show each error once, whether it comes from the exarchate or this window's accounts.
     fn trouble(&mut self, why: &str) {
         if self.unread.insert(why.to_owned()) {
             self.push_error(self.tabs.focused(), why);
