@@ -374,3 +374,38 @@ fn a_release_past_its_call_begins_nothing_over_a_socket() {
         Agent::socket_for_test(launch, FakeFactory::new([Guest::Spawns]))
     });
 }
+
+/// A worker's write is in the log before what it asks next.
+fn a_workers_write_stands_before_its_question<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
+    let (mut session, _kept) = made(TestLaunch::new("system"));
+    let dir = ral_core::own::OwnDir::for_test("gather").unwrap();
+    let file = ral_core::path::shown(dir.path().join("wrote"));
+    let file = ral_core::syntax::quote_word(&file);
+    let since = here(&session.fleet.log);
+    let worker = format!("to-string x > {file}; exarch-agents `stop 'ghost'");
+    let source = format!("gather {{ await !{{spawn \"asks\" {{ {worker} }}}} }}");
+    let told = run(&mut session, &source).text;
+    let rows = records_after(&session.fleet.log, since);
+    let at = |wanted: fn(&ViewEvent) -> bool| {
+        (rows.iter()).position(|row| matches!(row, Record::Display(event) if wanted(event)))
+    };
+    let wrote = at(|event| matches!(event, ViewEvent::Change { .. }));
+    let asked = at(|event| matches!(event, ViewEvent::HarnessCall { .. }));
+    assert!(wrote.is_some() && wrote < asked, "{told}: {rows:?}");
+}
+
+#[test]
+fn a_workers_write_is_told_before_its_question_in_this_process() {
+    a_workers_write_stands_before_its_question(|launch| {
+        (Agent::for_test_with(launch).unwrap(), ())
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workers_write_is_told_before_its_question_over_a_socket() {
+    use crate::test_helper::{FakeFactory, Guest};
+    a_workers_write_stands_before_its_question(|launch| {
+        Agent::socket_for_test(launch, FakeFactory::new([Guest::Spawns]))
+    });
+}

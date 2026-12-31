@@ -662,6 +662,25 @@ fn a_folder_asked_back_is_not_shared_after_any_cut() {
     }
 }
 
+#[test]
+fn a_cut_command_is_resumed_with_the_file_it_wrote_and_the_program_it_ran() {
+    let fixture = Fixture::new();
+    let run = fixture.make_run(FRESH);
+    cut(
+        &fixture,
+        FRESH,
+        Action::Effects,
+        Point::BatchCall2Started,
+        false,
+    );
+    finish(&fixture, FRESH, Action::Rest);
+    let account = &tool_results(&scan(&run))[1].content;
+    assert!(
+        account.contains("wrote.txt") && account.contains("/usr/bin/env"),
+        "{account}"
+    );
+}
+
 fn tool_results(tree: &recover::ValidatedTree) -> Vec<ToolResult> {
     records(tree)
         .into_iter()

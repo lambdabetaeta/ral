@@ -47,6 +47,7 @@ pub(super) enum Action {
     RetrySource,
     Batch,
     DressedBatch,
+    Effects,
     Term,
     Rest,
     Resume,
@@ -253,7 +254,11 @@ pub(super) fn scripted_child() {
     let (host, _bar) = match action {
         Action::Rest | Action::Resume => held(resume(&run, matches!(action, Action::Resume))),
         Action::Post | Action::RetrySource => held(start(&run, action)),
-        Action::DressedBatch => (dressed_batch(&run), None),
+        Action::DressedBatch => (dressed_batch(&run, MARKER), None),
+        Action::Effects => {
+            let second = format!("to-string 'x' > wrote.txt; /usr/bin/env true; {MARKER}");
+            (dressed_batch(&run, &second), None)
+        }
         Action::Tree => (tree(&run), None),
         Action::Timer => (timer(&run), None),
         _ => (released(start(&run, action)), None),
@@ -269,7 +274,7 @@ pub(super) fn scripted_child() {
             };
             host.fleet().log.address(ROOT).unwrap().say(text).unwrap();
         }
-        Action::Batch | Action::DressedBatch | Action::Term | Action::Spawn => {
+        Action::Batch | Action::DressedBatch | Action::Effects | Action::Term | Action::Spawn => {
             if matches!(action, Action::Term) {
                 let deadline = Instant::now() + WAIT;
                 while host.fleet().log.scope().cause() != Some(CancelCause::Terminated) {
@@ -456,9 +461,9 @@ fn dressed_owner(run: &OwnDir) -> Agent {
     .unwrap()
 }
 
-fn dressed_batch(run: &OwnDir) -> Host {
+fn dressed_batch(run: &OwnDir, second: &str) -> Host {
     let mut owner = dressed_owner(run);
-    testkit::set_provider(&mut owner, batch(MARKER));
+    testkit::set_provider(&mut owner, batch(second));
     owner.seed(BATCH_PROMPT.into());
     testkit::host(owner)
 }
