@@ -1,4 +1,5 @@
 use super::super::block::Chrome;
+use super::super::matrix;
 use super::*;
 use crate::record::Event;
 
@@ -32,4 +33,14 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
     tabs.tick();
     assert!(tabs.scrollback(child).is_none());
     assert_eq!(tabs.scrollback(root).unwrap().probe_figures().blocks, 1);
+
+    let list = |height| {
+        let rows = tabs.rows(|_| None);
+        let lines = matrix::strip(&rows, root, None, height, tabs.ended());
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let roomy = list(8);
+    assert_eq!(roomy.len(), 2);
+    assert_eq!(roomy[1], " 1 ended");
+    assert_eq!(list(1), roomy[..1]);
 }

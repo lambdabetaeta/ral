@@ -85,6 +85,7 @@ pub(super) fn strip(
     focused: AgentId,
     cursor: Option<AgentId>,
     height: usize,
+    ended: usize,
 ) -> Vec<Line<'static>> {
     // The ramp is relative to this frame's heaviest spender, because token
     // counts dwarf `rail::value_step`'s line-count thresholds.
@@ -121,6 +122,11 @@ pub(super) fn strip(
         lines.push(more_line('↕', hidden));
     } else if v.below > 0 {
         lines.push(more_line('↓', v.below));
+    }
+    // Only a line no agent wants: the count is the first to give way.
+    if ended > 0 && lines.len() < height {
+        let style = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
+        lines.push(Line::styled(format!(" {ended} ended"), style));
     }
     lines
 }

@@ -121,16 +121,15 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
     let prompt_hint = prompt_hint(app);
     let queued_lines = queued_lines(app, area);
     let navigating = app.matrix_navigating();
-    let tabs = if navigating || rows.len() > 1 {
-        rows.len()
-    } else {
-        0
-    };
+    // An ended count is a line, so a second agent keeps the list up for good.
+    let ended = app.tabs.ended();
+    let listed = rows.len() + usize::from(ended > 0);
+    let tabs = if navigating || listed > 1 { listed } else { 0 };
     let prompt_h = prompt_height(app, area, queued_lines.len() + tabs.min(2));
     let taken = usize::from(prompt_h) + queued_lines.len();
     let tab_h = matrix::height(area.height.into(), taken, tabs);
     let cursor = app.matrix_cursor(&rows);
-    let matrix_lines = (tab_h > 0).then(|| matrix::strip(&rows, focused, cursor, tab_h));
+    let matrix_lines = (tab_h > 0).then(|| matrix::strip(&rows, focused, cursor, tab_h, ended));
     let prompt_status = app
         .is_steerable()
         .then(|| {
