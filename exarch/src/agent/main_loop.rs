@@ -316,7 +316,7 @@ impl Agent {
     fn answered(&self) -> Option<FOValue> {
         let request = self.address().inspect(|view| view.mail().answering());
         let (run, topic) = (self.address().run(), Topic::Answers(request.ok()??));
-        let found = run.board().find(Some(self.id()), &topic, None);
+        let found = run.board().find(self.id(), &topic, None);
         let post = found.ok()?.into_iter().next()?;
         Some(post.value.unwrap_or(FOValue::String { value: post.text }))
     }

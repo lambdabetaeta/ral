@@ -1,11 +1,10 @@
 //! The model picker's orchestration (`/model`), in a session or before one.
 //!
-//! [`Picker`] is display and input only; this module, its one caller, asks what it is to show, and
-//! sends the pick to the run, which records the switch if accepted.
+//! [`Picker`] is display and input only; this module opens it and sends the pick to the run, which
+//! records the switch if accepted.
 //! [`super::login`] mirrors the split.
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
-use super::commands::ask;
 use super::picker::Picker;
 use crate::provider::pricing;
 use crate::record::{AgentCommand, AgentId};
@@ -22,15 +21,6 @@ pub(super) fn pick_model(app: &mut App, ctx: &CommandCtx<'_>) {
         pricing::caps_or_default,
     );
     app.open(Overlay::Picker(picker, tab));
-}
-
-/// Ask what an open picker lacks.
-pub(super) fn ask_for_picker(app: &mut App, ctx: &CommandCtx<'_>) {
-    if let Some(Overlay::Picker(picker, _)) = &mut app.overlay
-        && let Some(question) = picker.question()
-    {
-        ask(app, ctx, app.overlay_gen, question);
-    }
 }
 
 /// Cancel closes the picker. A pick switches models or starts an exarchate.

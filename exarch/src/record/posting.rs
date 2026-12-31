@@ -7,6 +7,7 @@ use ral_core::syntax::printable;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// What an agent says.
@@ -19,21 +20,26 @@ pub(crate) struct Said {
     pub value: Option<FOValue>,
 }
 
-/// A post on the board. In its file the row has the ID.
-#[derive(Serialize, Deserialize)]
+/// A post on the board. In its file the row has the ID, and the JSON none.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Posting {
-    #[serde(skip)]
+pub struct Posting {
+    #[serde(default, skip_serializing_if = "is_default")]
     pub id: PostingId,
     pub at_ms: u64,
     pub author: AgentId,
     pub name: String,
     pub audience: Audience,
-    pub answers: Option<PostId>,
+    /// The line of the request that this answers, and the post that the line names.
+    pub answers: Option<(PostId, Option<PostingId>)>,
     pub mentions: BTreeMap<String, AgentId>,
     pub themes: BTreeSet<String>,
     pub text: String,
     pub value: Option<FOValue>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// A post of agent 1, `a`, that tags nobody.
@@ -53,21 +59,29 @@ pub(crate) fn draft(audience: Audience, text: &str) -> Posting {
     }
 }
 
-/// The names after `@`, and the themes after `#` in lower case.
-pub(crate) fn tags(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+/// The tags in `text`, where they stand with their sign: whether it is a name, and the word.
+pub(crate) fn tagged(text: &str) -> impl Iterator<Item = (Range<usize>, bool, &str)> {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:^|[^\p{L}\p{N}`\\/&@#])([@#])([\p{L}\p{N}_-]*[\p{L}\p{N}])")
             .expect("the pattern of a tag is valid")
     });
-    let (mut names, mut themes) = (BTreeSet::new(), BTreeSet::new());
-    for (_, [sigil, tag]) in TAG.captures_iter(text).map(|found| found.extract()) {
-        if sigil == "@" {
-            let _ = names.insert(tag.to_owned());
-        } else if tag.contains(char::is_alphabetic) {
-            let _ = themes.insert(tag.to_lowercase());
-        }
-    }
-    (names, themes)
+    TAG.captures_iter(text).filter_map(|found| {
+        let (sign, word) = (found.get(1)?, found.get(2)?);
+        let name = sign.as_str() == "@";
+        (name || word.as_str().contains(char::is_alphabetic))
+            .then(|| (sign.start()..word.end(), name, word.as_str()))
+    })
+}
+
+/// The names after `@`, and the themes after `#` in lower case.
+pub(crate) fn tags(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (names, themes): (Vec<_>, Vec<_>) = tagged(text).partition(|&(_, name, _)| name);
+    (
+        names.into_iter().map(|(.., word)| word.into()).collect(),
+        (themes.into_iter())
+            .map(|(.., word)| word.to_lowercase())
+            .collect(),
+    )
 }
 
 /// `line` on one line of a terminal, at most 120 characters of it, and whether it was cut.

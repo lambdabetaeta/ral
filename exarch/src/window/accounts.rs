@@ -1,13 +1,14 @@
 //! What a window asks of an exarchate's accounts, and the answers, which hold no credential. Before
 //! there is an exarchate, the window has the same answers from the stores of its own machine.
 
-use crate::card::Card;
+use crate::board::{Page, Posts};
 use crate::provider::allowance::Allowance;
 use crate::provider::credential::CredentialStore;
 use crate::provider::identity::{Account, label};
 use crate::provider::listing::{ModelsState, fetch_lists};
 use crate::provider::models::{ModelSource as _, ProviderEndpoint, names};
 use crate::provider::{ProviderStores, accounts, unrecorded};
+use crate::record::posting::Posting;
 use ral_core::sync::LockExt as _;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -22,8 +23,11 @@ pub enum Question {
         model: String,
     },
     Limits,
-    /// The words after `/board`.
-    Board(String),
+    /// Posts of the board, read by the person, who sees all.
+    Board {
+        of: Posts,
+        page: Page,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -37,7 +41,7 @@ pub enum Answer {
     },
     /// What each account, by its label, says is left of its ration.
     Limits(Vec<(String, Result<Vec<Allowance>, String>)>),
-    Card(Card),
+    Board(Result<Vec<Posting>, String>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,7 +80,7 @@ pub(crate) fn answer(
             tell(Answer::Limits(stores.survey_allowances()));
         }
         // Asked of an exarchate alone.
-        Question::Board(_) => {}
+        Question::Board { .. } => {}
     }
 }
 
@@ -174,8 +178,13 @@ mod tests {
             two.ask(1, Question::Limits);
             assert!(matches!(answered(&mut two), Answer::Limits(_)));
             let before = host.directory().reach().written;
-            two.ask(1, Question::Board(String::new()));
-            assert!(matches!(answered(&mut two), Answer::Card(_)));
+            let newest = Question::Board {
+                of: Posts::All,
+                page: Page::Before(None),
+            };
+            two.ask(1, newest);
+            let answer = answered(&mut two);
+            assert!(matches!(answer, Answer::Board(Ok(posts)) if posts.is_empty()));
             assert_eq!(host.directory().reach().written, before);
             let question = Question::Upstreams {
                 account: "fake".into(),

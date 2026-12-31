@@ -11,10 +11,14 @@ use ral_core::sync::LockExt;
 use ral_core::ty::Typed;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, Params, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 /// The most bytes that a post's text and value may have together.
 const LARGEST: usize = 1 << 20;
+
+/// The most posts of one answer.
+pub const PAGE: usize = 20;
 
 const SETUP: &str = "
 PRAGMA journal_mode = DELETE;
@@ -30,8 +34,8 @@ COMMIT;";
 const INSERT: &str = "INSERT INTO post
 VALUES (max(?1, (SELECT coalesce(max(id), 0) + 1 FROM post)), ?2) RETURNING id";
 
-/// Whom a post is shown to: `?1`, or the person if that is NULL.
-const VISIBLE: &str = "(?1 IS NULL OR said->>'audience' = 'public' OR said->>'author' = ?1
+/// Whether a post is shown to agent `?1`.
+const VISIBLE: &str = "(said->>'audience' = 'public' OR said->>'author' = ?1
     OR ?1 IN (SELECT value FROM json_each(said, '$.mentions')))";
 
 /// The posts of an exarchate. Whoever holds its lock may take the run's, never the other way.
@@ -41,7 +45,28 @@ pub(crate) struct Board {
     db: Mutex<Result<Option<Connection>, String>>,
 }
 
-/// The posts that a reader browses.
+/// What a person reads at one time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Posts {
+    All,
+    /// A theme, without `#`, in lower case.
+    Tag(String),
+    By(AgentId),
+    /// What this post answers, the post, and what answers it.
+    Thread(PostingId),
+}
+
+/// At most [`PAGE`] posts: those before one, or the newest, from the newest down; or those after
+/// one, from the oldest up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Page {
+    Before(Option<PostingId>),
+    After(PostingId),
+}
+
+/// The posts that an agent browses.
 #[derive(Datum, Typed)]
 pub(crate) enum Of {
     All,
@@ -50,12 +75,16 @@ pub(crate) enum Of {
     Tag(String),
 }
 
-/// Which posts are asked for.
+/// Which posts an agent asks for.
 pub(crate) enum Topic {
     Of(Of),
     Id(PostingId),
     /// The reader's own posts that answer the request at this line.
     Answers(PostId),
+}
+
+fn number(n: u64) -> Value {
+    Value::Integer(n.cast_signed())
 }
 
 impl From<rusqlite::Error> for BoardFailure {
@@ -80,13 +109,14 @@ impl Board {
     /// other post is made.
     pub(crate) fn post<T>(
         &self,
-        new: Posting,
+        mut new: Posting,
         tell: impl FnOnce(Posting) -> T,
     ) -> Result<T, BoardFailure> {
         let json = |value| serialize_structural(value, JsonFormat::Compact).len();
         if new.text.len() + new.value.as_ref().map_or(0, json) > LARGEST {
             return Err(BoardFailure::TooLong);
         }
+        let least = std::mem::take(&mut new.id).0.cast_signed();
         let said = String::from_utf8(serialize_structural(&new, JsonFormat::Compact))
             .expect("JSON is UTF-8");
         let mut db = self.db.lock_ignore_poison();
@@ -95,7 +125,6 @@ impl Board {
         }
         let transaction = (self.connection(&mut db)?)
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let least = new.id.0.cast_signed();
         let id: i64 = transaction.query_row(INSERT, params![least, said], |row| row.get(0))?;
         if let Err(why) = transaction.commit() {
             // It may stand, whatever the fault.
@@ -112,15 +141,38 @@ impl Board {
         Ok(told)
     }
 
-    /// Of what `reader` may see (`None` is the person), twenty of `topic` before `before`, the
+    /// The person's question: of all posts, those `of` that `page` asks for.
+    pub(crate) fn read(&self, of: &Posts, page: &Page) -> Result<Vec<Posting>, BoardFailure> {
+        let (clause, key) = match of {
+            Posts::All => ("?1 IS NULL", Value::Null),
+            Posts::Tag(theme) => (
+                "?1 IN (SELECT value FROM json_each(said, '$.themes'))",
+                Value::Text(theme.clone()),
+            ),
+            Posts::By(author) => ("said->>'author' = ?1", number(author.get())),
+            Posts::Thread(PostingId(id)) => (
+                "(id = ?1 OR said->>'$.answers[1]' = ?1
+                    OR id = (SELECT said->>'$.answers[1]' FROM post WHERE id = ?1))",
+                number(*id),
+            ),
+        };
+        let signed = |id: PostingId| id.0.cast_signed();
+        let (side, from) = match *page {
+            Page::Before(id) => ("id < ?2 ORDER BY id DESC", id.map_or(i64::MAX, signed)),
+            Page::After(id) => ("id > ?2 ORDER BY id", signed(id)),
+        };
+        let rows = format!("{clause} AND {side} LIMIT {PAGE}");
+        self.select(&rows, params![key, from])
+    }
+
+    /// An agent's question: of what `reader` may see, [`PAGE`] of `topic` before `before`, the
     /// newest first.
     pub(crate) fn find(
         &self,
-        reader: Option<AgentId>,
+        reader: AgentId,
         topic: &Topic,
         before: Option<PostingId>,
     ) -> Result<Vec<Posting>, BoardFailure> {
-        let number = |n: u64| Value::Integer(n.cast_signed());
         let (clause, key) = match topic {
             Topic::Of(Of::All) => ("?2 IS NULL", Value::Null),
             Topic::Id(PostingId(id)) => ("id = ?2", number(*id)),
@@ -133,13 +185,13 @@ impl Board {
                 Value::Text(theme.trim_start_matches('#').to_lowercase()),
             ),
             Topic::Answers(line) => (
-                "said->>'answers' = ?2 AND said->>'author' = ?1",
+                "said->>'$.answers[0]' = ?2 AND said->>'author' = ?1",
                 number(line.get()),
             ),
         };
-        let reader = reader.map(|agent| agent.get().cast_signed());
+        let reader = reader.get().cast_signed();
         let before = before.map_or(i64::MAX, |id| id.0.cast_signed());
-        let rows = format!("{VISIBLE} AND {clause} AND id < ?3 ORDER BY id DESC LIMIT 20");
+        let rows = format!("{VISIBLE} AND {clause} AND id < ?3 ORDER BY id DESC LIMIT {PAGE}");
         self.select(&rows, params![reader, key, before])
     }
 

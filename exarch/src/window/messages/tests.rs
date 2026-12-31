@@ -11,12 +11,13 @@ use crate::provider::listing::ModelsState;
 use crate::provider::models::ProviderEndpoint;
 use crate::provider::{PickByName, Tuning, UpstreamList};
 use crate::record::{
-    AgentCommand, AgentId, AgentState, Authored, BirthKind, Cursor, Decision, FolderChange,
-    Forensic, JobId, Line, LocalControl, LocalRow, LocalTranscript, Resumed, SideRow, Survivors,
-    Token, ViewEvent, commit_line, sample_lines,
+    AgentCommand, AgentId, AgentState, Audience, Authored, BirthKind, Cursor, Decision,
+    FolderChange, Forensic, JobId, Line, LocalControl, LocalRow, LocalTranscript, PostId,
+    PostingId, Resumed, SideRow, Survivors, Token, ViewEvent, commit_line, sample_lines,
 };
-use crate::window::{AccountModels, Answer, Question};
+use crate::window::{AccountModels, Answer, Page, Posting, Posts, Question};
 use jiff::Timestamp;
+use ral_core::data::FOValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -61,7 +62,7 @@ kinds! {
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
-    answer: Answer { Models, Upstreams, Limits, Card }
+    answer: Answer { Models, Upstreams, Limits, Board }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -188,6 +189,7 @@ fn to_run() -> Vec<ToRun> {
         },
         ToRun::Quit {},
     ]);
+    let board = |of, page| Question::Board { of, page };
     let questions = [
         Question::Models,
         Question::Upstreams {
@@ -195,7 +197,13 @@ fn to_run() -> Vec<ToRun> {
             model: "m".into(),
         },
         Question::Limits,
-        Question::Board("17".into()),
+        board(Posts::All, Page::Before(None)),
+        board(
+            Posts::Tag("parser".into()),
+            Page::Before(Some(PostingId(2))),
+        ),
+        board(Posts::By(AgentId::new(0)), Page::After(PostingId(1))),
+        board(Posts::Thread(PostingId(1)), Page::Before(None)),
     ];
     all_sampled(&questions, |asked| ("question", question(asked)));
     to_run.extend(questions.map(|question| ToRun::Ask {
@@ -253,6 +261,18 @@ fn to_window() -> Vec<ToWindow> {
             resets_at: None,
         },
     ];
+    let posting = Posting {
+        id: PostingId(2),
+        at_ms: 1,
+        author: AgentId::new(0),
+        name: "a".into(),
+        audience: Audience::Private,
+        answers: Some((PostId::at(1), Some(PostingId(1)))),
+        mentions: BTreeMap::from([("b".into(), AgentId::new(1))]),
+        themes: BTreeSet::from(["parser".into()]),
+        text: "@b see #parser".into(),
+        value: Some(FOValue::Unit),
+    };
     let answers = [
         Answer::Models(models.into()),
         upstreams(Ok(vec![endpoint])),
@@ -261,7 +281,8 @@ fn to_window() -> Vec<ToWindow> {
             ("openrouter".into(), Ok(allowances.into())),
             ("codex".into(), Err("why".into())),
         ]),
-        Answer::Card(Card(vec![Mark::heading("board")])),
+        Answer::Board(Ok(vec![posting])),
+        Answer::Board(Err("why".into())),
     ];
     all_sampled(&answers, |said| ("answer", answer(said)));
     let mut to_window = vec![

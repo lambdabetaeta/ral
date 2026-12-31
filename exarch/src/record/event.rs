@@ -26,7 +26,7 @@ const PRINT: PrintParams = PrintParams {
 };
 
 /// `text`, a stranger's, with nothing but `\n` that moves the cursor or reorders the line.
-pub(crate) fn inert(text: &str) -> String {
+fn inert(text: &str) -> String {
     text.replace(|c| c == '\t' || is_hidden(c), " ")
 }
 

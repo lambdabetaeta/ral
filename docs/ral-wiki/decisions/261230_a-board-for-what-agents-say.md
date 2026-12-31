@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 58f68d0da
 verified_at_date: 2026-12-30
-anchors: [Board::post, Board::find, Posting, Decision::Post, Actor::post, AgentMailbox::reply, PreState::post, ResumeEvidence]
+anchors: [Board::post, Board::find, Board::read, Posting, Decision::Post, Actor::post, AgentMailbox::reply, PreState::post, ResumeEvidence]
 ---
 
 # A board for what agents say
@@ -40,4 +40,4 @@ Agents wrote to each other by name, one text to one agent, and only a parent cou
 
 - `exarch/src/board.rs` (`Board`), `exarch/src/record/posting.rs` (`Posting`, the tags and the notice), `exarch/src/failure/board.rs`.
 - `exarch/src/bus/mailbox/board.rs` (`Actor::post`), `exarch/src/record/decision.rs` (`Decision::Post`), `exarch/src/record/decision/build.rs` (whom a line tells).
-- `exarch/src/host.rs` and `exarch/src/record/recover.rs` (a resume), `exarch/src/window/board.rs` (what the person reads).
+- `exarch/src/host.rs` and `exarch/src/record/recover.rs` (a resume), `exarch/src/tui/board.rs` (what the person reads, through `Board::read`).

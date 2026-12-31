@@ -49,7 +49,6 @@ pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
-pub(crate) use event::inert;
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};

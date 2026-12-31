@@ -83,7 +83,13 @@ fn a_post_answers_the_request_that_its_authors_own_turn_had_taken() {
         from.post(said, turn).unwrap().answers
     };
     assert_eq!(answers(&helper, true), None, "the request waits unread");
-    let _task = take_with(&mut helper, FollowUp::Job);
-    assert!(answers(&helper, true).is_some());
+    let task = take_with(&mut helper, FollowUp::Job);
+    assert!(matches!(answers(&helper, true), Some((_, None))), "a birth");
     assert_eq!(answers(&helper, false), None);
+    helper.deliver_report(Status::Stopped).unwrap();
+    let more = format!("@{} more", helper.address().name());
+    let asked = root.post(said(Audience::Private, more), true).unwrap();
+    drop(task);
+    let _task = take_with(&mut helper, FollowUp::Job);
+    assert_eq!(answers(&helper, true).unwrap().1, Some(asked.id));
 }

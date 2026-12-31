@@ -174,6 +174,8 @@ impl ShellLocation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
+    // An older run is refused at its first line, since the log bears no other number.
+    #[serde(rename = "start_33")]
     Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
@@ -720,7 +722,7 @@ pub(crate) struct LineEffect {
     pub(super) delta: ForestDelta,
     pub(crate) touched: BTreeMap<AgentId, ControlState>,
     /// The post that the line names.
-    pub(super) postings: PostingId,
+    pub(super) posting: Option<PostingId>,
 }
 
 impl LineEffect {
@@ -939,7 +941,7 @@ impl LineEffect {
                 if !rows.is_empty() {
                     let _ = self.touch(pre, *from)?;
                 }
-                self.postings = *posting;
+                self.posting = Some(*posting);
                 let (from, audience) = (*from, *audience);
                 let agent = || Sender::Agent { from, audience };
                 (to.iter()).try_for_each(|&to| self.post(pre, to, agent(), text.clone()))
@@ -968,7 +970,7 @@ impl LineEffect {
                 if parent.is_some() {
                     state.schedules.clear();
                 }
-                self.postings = posting.unwrap_or_default();
+                self.posting = *posting;
                 self.report(pre, "payment", *agent, report.as_ref(), replied)
             }
             Decision::Close {

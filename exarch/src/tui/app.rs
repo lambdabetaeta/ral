@@ -4,7 +4,8 @@
 
 use super::DEMOTE_IDLE;
 use super::block::Chrome;
-use super::commands;
+use super::board::BoardOverlay;
+use super::commands::{self, ask};
 use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
@@ -34,7 +35,7 @@ use ral_core::path::{CwdPath, Visibility, XdgKind};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{collections::BTreeSet, io, ops::ControlFlow, sync::mpsc};
+use std::{io, ops::ControlFlow, sync::mpsc};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -211,6 +212,7 @@ pub(super) enum Overlay {
     Providers(ProvidersOverlay),
     Runs(RunsOverlay),
     Proposal(ProposalOverlay),
+    Board(BoardOverlay),
 }
 
 /// Who a left press hands the gesture to, until release.
@@ -239,8 +241,8 @@ pub(crate) struct App {
     pub(super) unshown: Vec<String>,
     /// Told already, and still so at the last reading of the accounts.
     unread: StoreErrors,
-    /// The tab and the command of each `/limits` or `/board` that is not answered yet.
-    pub(super) awaiting: Vec<(AgentId, &'static str)>,
+    /// The tab of each `/limits` that is not answered yet.
+    pub(super) awaiting: Vec<AgentId>,
     /// At most one, a later one taking its place.
     pending_copy: Option<PendingCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -248,6 +250,8 @@ pub(crate) struct App {
     pub(super) overlay: Option<Overlay>,
     /// Counts overlays opened, so a [`Job`] can tell whether its overlay is still up.
     pub(super) overlay_gen: u64,
+    /// Numbers a board's questions, so that no answer passes for a later one's.
+    asks: u64,
     /// Background work sends a [`Job`] here to apply its result.
     pub(super) jobs: mpsc::Sender<Job>,
     pub(super) gesture: GestureState,
@@ -291,6 +295,7 @@ impl App {
             pending_copy: None,
             overlay: None,
             overlay_gen: 0,
+            asks: 0,
             jobs,
             gesture: GestureState::new(),
             mouse_owner: None,
@@ -422,6 +427,22 @@ impl App {
         self.overlay_gen += 1;
     }
 
+    /// Ask what the open dialog lacks.
+    pub(super) fn ask_for_dialog(&mut self, ctx: &CommandCtx<'_>) {
+        let (number, question) = match &mut self.overlay {
+            Some(Overlay::Picker(picker, _)) => (self.overlay_gen, picker.question()),
+            Some(Overlay::Board(board)) => {
+                self.asks += 1;
+                let newest = self.window.log().postings();
+                (self.asks, board.question(self.asks, newest))
+            }
+            _ => return,
+        };
+        if let Some(question) = question {
+            ask(self, ctx, number, question);
+        }
+    }
+
     /// Hand `input` to the open overlay; it stays open unless its handler closes it.
     pub(super) fn overlay_input(&mut self, input: &Input, ctx: &CommandCtx<'_>) -> Option<Handoff> {
         let mut overlay = self.overlay.take()?;
@@ -439,6 +460,7 @@ impl App {
                 }
             },
             Overlay::Proposal(p) => proposal::input(p, input, self),
+            Overlay::Board(b) => b.input(input),
         };
         if keep {
             self.overlay = Some(overlay);
@@ -447,12 +469,13 @@ impl App {
     }
 
     /// What the clock alone changes on the screen: the rows' idle minutes, whether
-    /// the copy's message still shows, and the ages in the menu of `/resume`.
+    /// the copy's message still shows, and the ages in the menu of `/resume` or on the board.
     pub(super) fn clock(&self) -> (Vec<Option<u64>>, bool, Vec<String>) {
         let minutes = |row: &TabRow<'_>| row.demoted.map(|idle| idle.as_secs() / 60);
         let ages = self.rows().iter().map(minutes).collect();
         let listed = match &self.overlay {
             Some(Overlay::Runs(menu)) => menu.ages(),
+            Some(Overlay::Board(board)) => board.ages(self.window.now()),
             _ => Vec::new(),
         };
         (ages, self.gesture.toast().is_some(), listed)
@@ -543,27 +566,23 @@ impl App {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// What was asked over a lost link is not answered.
+    /// What was asked over a lost link is not answered; an open dialog asks again.
     fn link_changed(&mut self) {
-        if self.window.lost_link().is_some() {
-            let lost = std::mem::take(&mut self.awaiting);
-            for command in BTreeSet::from_iter(lost.into_iter().map(|(_, command)| command)) {
-                let lost = format!("the link was lost before {command} was answered");
-                self.push_error(self.tabs.focused(), &lost);
+        if self.window.lost_link().is_none() {
+            match &mut self.overlay {
+                Some(Overlay::Picker(picker, _)) => picker.ask_anew(),
+                Some(Overlay::Board(board)) => board.ask_anew(),
+                _ => {}
             }
-        } else if let Some(Overlay::Picker(picker, _)) = &mut self.overlay {
-            picker.ask_anew();
+        } else if !std::mem::take(&mut self.awaiting).is_empty() {
+            let lost = "the link was lost before /limits was answered";
+            self.push_error(self.tabs.focused(), lost);
         }
     }
 
-    fn heard(&mut self, answered: (AgentId, &str)) {
-        if let Some(at) = self.awaiting.iter().position(|&asked| asked == answered) {
-            let _ = self.awaiting.swap_remove(at);
-        }
-    }
-
-    /// Show an answer. The `number` of what a picker asked is its [`Self::overlay_gen`], so that a
-    /// later one hears nothing of it; that of a `/limits` or `/board` is its tab's.
+    /// Show an answer. The `number` of what a picker asked is its [`Self::overlay_gen`] and that of
+    /// a board's is of [`Self::asks`], so that a later one hears nothing of it; that of a `/limits`
+    /// is its tab's.
     pub(super) fn answered(&mut self, number: u64, answer: Answer) {
         let picker = match &mut self.overlay {
             Some(Overlay::Picker(picker, _)) if number == self.overlay_gen => Some(picker),
@@ -572,16 +591,16 @@ impl App {
         match (answer, picker) {
             (Answer::Limits(readings), _) => {
                 let tab = AgentId::new(number);
-                self.heard((tab, "/limits"));
+                if let Some(at) = self.awaiting.iter().position(|&asked| asked == tab) {
+                    let _ = self.awaiting.swap_remove(at);
+                }
                 if !self.tabs.lingering(tab) {
                     self.push_chrome(tab, Chrome::Framed(commands::limits_card(&readings)));
                 }
             }
-            (Answer::Card(card), _) => {
-                let tab = AgentId::new(number);
-                self.heard((tab, "/board"));
-                if !self.tabs.lingering(tab) {
-                    self.push_chrome(tab, Chrome::Framed(card));
+            (Answer::Board(posts), _) => {
+                if let Some(Overlay::Board(board)) = &mut self.overlay {
+                    board.take(number, posts);
                 }
             }
             (Answer::Models(accounts), Some(picker)) => picker.set_accounts(accounts),
@@ -978,6 +997,15 @@ impl App {
         self.reconcile_input_focus();
         if me.kind != MouseEventKind::Moved {
             self.prefix = None;
+        }
+        // The wheel is a key to the board, and nothing else of the mouse reaches it.
+        if let Some(Overlay::Board(board)) = &mut self.overlay {
+            match me.kind {
+                MouseEventKind::ScrollUp => _ = board.input(&Input::Key(KeyCode::Up)),
+                MouseEventKind::ScrollDown => _ = board.input(&Input::Key(KeyCode::Down)),
+                _ => {}
+            }
+            return;
         }
         if !self.gesture.drawn_for(self.tabs.focused()) {
             self.cancel_mouse();

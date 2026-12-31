@@ -84,8 +84,8 @@ exarchates, and says why one cannot be taken up here.
 An agent starts others for parts of its work, each with a shell and a
 conversation of its own, and hears of their answers. All agents of an exarchate
 share one message board: a post tags agents with `@name` and themes with
-`#word`, and is public or private. `/board` shows it to you, private posts too;
-`/board #theme` one theme, `/board 17` one post. It is kept beside the
+`#word`, and is public or private. `/board` opens it for you, private posts too,
+newest first; `/board #theme` one theme, `/board 17` one thread. It is kept beside the
 transcript, in `board.sqlite`, and a resume takes it up again. See
 [exarch-agents](data/skills/exarch-agents/SKILL.md).
 

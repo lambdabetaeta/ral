@@ -894,7 +894,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             decision(r#"{"retire":{}}"#),
-            r#"field "line": tag "decision": unknown tag "retire"; expected "start", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+            r#"field "line": tag "decision": unknown tag "retire"; expected "start_33", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
         ),
         (
             local(r#"{"record":{}}"#),

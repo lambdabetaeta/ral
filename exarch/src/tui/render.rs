@@ -313,6 +313,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<bool> {
             Some(Overlay::Providers(p)) => p.render(f, area),
             Some(Overlay::Runs(r)) => r.render(f, area),
             Some(Overlay::Proposal(p)) => p.render(window, f, area),
+            Some(Overlay::Board(b)) => b.render(window.now(), f, area),
             None => {}
         }
     });

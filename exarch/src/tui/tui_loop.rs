@@ -21,7 +21,6 @@ use std::ops::ControlFlow;
 use super::{
     App,
     app::{CommandCtx, Handoff, Job},
-    model_picker::ask_for_picker,
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
@@ -265,7 +264,7 @@ fn ui_loop(
             })?;
             dirty = true;
         }
-        ask_for_picker(&mut tui.app, ctx);
+        tui.app.ask_for_dialog(ctx);
         dirty |= taken > 0;
         // `tick` runs on every due frame, painted or not: it ages dying tabs
         // out on its own clock, independent of what gates the redraw.

@@ -3,7 +3,6 @@
 //! window that does not read delays only itself.
 
 use super::accounts::{Answer, Question, answer};
-use super::board;
 use super::messages::{
     Greeting, NumberedAction, Past, RunInfo, SHAPE, Session, ToRun, ToWindow, measured, send,
     shape_of,
@@ -393,9 +392,10 @@ impl Hub {
         let stores = self.provider_source.stores().cloned();
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
         let reading = thread::Builder::new().spawn(move || {
-            if let Some((window, number, Question::Board(words))) = &asked {
+            if let Some((window, number, Question::Board { of, page })) = &asked {
                 if let Some(hub) = hub.upgrade() {
-                    let answer = Answer::Card(board::readout(hub.directory.board(), words));
+                    let posts = hub.directory.board().read(of, page);
+                    let answer = Answer::Board(posts.map_err(|why| why.to_string()));
                     let number = *number;
                     hub.reply(*window, ToWindow::Answer { number, answer });
                 }

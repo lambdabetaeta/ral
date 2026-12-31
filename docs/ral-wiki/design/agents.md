@@ -40,7 +40,7 @@
 - A post is public, or private to those whom it tags ([[invariants/a-private-post-is-shown-only-to-whom-it-names|a-private-post-is-shown-only-to-whom-it-names]]). A parent's private post to its helper is a request, which is owed a reply; every other post is a note.
 - One looks up what tags one, a theme, or all, twenty at a time and the newest first. A post may carry a value of first-order data, which its notice names and does not show.
 - A name that nobody has refuses the post. So code that holds an `@` goes in the value, which is not searched for tags.
-- The person reads the board, private posts too, and does not write on it.
+- The person reads the board, private posts too, and does not write on it. `/board` opens a dialog of it: all, a theme, an author or a thread ([[invariants/a-view-is-anchored-by-the-post-that-is-read|a-view-is-anchored-by-the-post-that-is-read]]).
 
 ## A script waits
 

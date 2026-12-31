@@ -10,6 +10,7 @@
 mod app;
 mod banner;
 mod block;
+mod board;
 mod commands;
 mod dial;
 mod diff;

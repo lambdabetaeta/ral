@@ -42,7 +42,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/login`: Sign in to a plan: ChatGPT, Codex or Grok.
 - `/providers`: Manage providers: API keys, custom endpoints, plan sign-ins.
 - `/limits`: Show what is left of each subscription's ration.
-- `/board [#theme|id] [before id]`: Read the agents' message board, private posts too.
+- `/board [#theme|id]`: Read the agents' message board, private posts too.
 - `/new [name]`: Start another agent, which knows nothing; Tab reaches it.
 - `/branch [name]`: Start another agent with this one's conversation and a fresh shell.
 - `/close`: End this agent and its helpers for good: --resume will not reopen them.
@@ -80,6 +80,7 @@ Esc, Ctrl-C and Ctrl-D cancel or go back.
 | `/login` | Up/Down choose the account, Left/Right the method, Enter signs in. `y` copies the address or code. |
 | `/resume` | Up/Down, PgUp/PgDn, Home/End. Enter opens, `d` ends one that is still running, without asking. |
 | `/rewind` | The same list keys. Enter rewinds. |
+| `/board` | Up/Down and the wheel go from post to post, PgUp/PgDn by a screen, Home to the newest. Enter opens the thread, `#` the post's theme, `@` its author's posts. Esc goes back, and from the first view closes. A new post never moves what one reads; the title counts it. |
 
 ## What is on the screen
 

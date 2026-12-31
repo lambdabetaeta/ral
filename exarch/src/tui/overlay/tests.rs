@@ -5,7 +5,7 @@ use crate::provider::accounts::{AccountRow, CredentialSource};
 use crate::provider::listing::ModelsState;
 use crate::provider::pricing::ModelCaps;
 use crate::tui::picker::{Picker, tests::listing};
-use crate::tui::{proposal, providers, rewind, runs};
+use crate::tui::{board, proposal, providers, rewind, runs};
 use ratatui::{Frame, Terminal, backend::TestBackend};
 
 /// Each of `words` stands whole on the screen that `draw` paints.
@@ -98,4 +98,11 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
         "the code will not be changed.",
     ];
     shows(|f| menu.render(f, f.area()), &words);
+
+    let mut posts = board::BoardOverlay::open("17").expect("a number");
+    let words = [
+        "BOARD · thread of 17",
+        "↑↓ choose · enter open · # theme · @ author",
+    ];
+    shows(|f| posts.render(0, f, f.area()), &words);
 }

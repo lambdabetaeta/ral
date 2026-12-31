@@ -3,7 +3,7 @@
 use crate::provider::Usage;
 use crate::record::{
     AgentCommand, AgentId, Commit, Control, Cursor, JobId, Ledger, ModelSelection, Pins, PostId,
-    Proposal, Record, Sender, UserMessage, listed, said,
+    PostingId, Proposal, Record, Sender, UserMessage, listed, said,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -175,6 +175,11 @@ impl WindowLog {
         self.heads.get(&agent).map_or(Duration::ZERO, |head| {
             Duration::from_millis(now.saturating_sub(head.last))
         })
+    }
+
+    /// As [`Ledger::postings`].
+    pub(crate) fn postings(&self) -> PostingId {
+        self.ledger.postings()
     }
 
     pub(crate) fn usage(&self) -> Usage {

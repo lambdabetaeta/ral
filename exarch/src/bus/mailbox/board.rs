@@ -86,9 +86,13 @@ impl Actor {
         answers: Option<PostId>,
         line: impl FnOnce(&mut Guard<'_>, &Posting) -> Result<u64, Unavailable>,
     ) -> Result<Posting, ExarchFailure> {
+        let guard = self.run().lock()?;
+        // At least above what the log names, whatever became of the file.
+        let id = PostingId(guard.log.postings().0 + 1);
+        let answers = answers.map(|line| (line, guard.log.post_of(line)));
+        drop(guard);
         let new = Posting {
-            // At least above what the log names, whatever became of the file.
-            id: PostingId(self.run().lock()?.log.postings().0 + 1),
+            id,
             at_ms: now_unix_ms(),
             author: self.id(),
             name: self.name().into(),

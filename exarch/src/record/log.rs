@@ -352,8 +352,8 @@ pub(crate) struct Ledger {
     agents: BTreeMap<AgentId, ControlState>,
     /// The last line in which a human said anything to an agent, or zero.
     spoken: u64,
-    /// The greatest post on the board that a line has named, or zero.
-    postings: PostingId,
+    /// The post on the board that each line of a post or a payment names.
+    posts: BTreeMap<PostId, PostingId>,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
     usage: Usage,
@@ -391,7 +391,7 @@ impl Ledger {
             forest: Forest::default(),
             agents: BTreeMap::new(),
             spoken: 0,
-            postings: PostingId::default(),
+            posts: BTreeMap::new(),
             briefed: None,
             usage: Usage::default(),
             asking: BTreeSet::new(),
@@ -487,7 +487,8 @@ impl Ledger {
 
     /// The greatest post on the board that a line has named, or zero.
     pub(crate) fn postings(&self) -> PostingId {
-        self.postings
+        let last = self.posts.last_key_value();
+        last.map_or_default(|(_, &post)| post)
     }
 
     /// What all its lines say was spent.
@@ -505,7 +506,9 @@ impl Ledger {
     /// Step the folds over an applied line that ends at `written`.
     fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
-        self.postings = self.postings.max(stepped.postings);
+        if let Some(post) = stepped.posting {
+            let _ = self.posts.insert(PostId::at(written.commit), post);
+        }
         for commit in commits {
             self.usage += commit.usage();
         }
@@ -951,6 +954,11 @@ impl Log {
 
     pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {
         self.ledger.post(agent, id)
+    }
+
+    /// The post on the board that `line` names.
+    pub(crate) fn post_of(&self, line: PostId) -> Option<PostingId> {
+        self.ledger.posts.get(&line).copied()
     }
 
     /// The folders as they stand, for every agent.

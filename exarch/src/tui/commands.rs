@@ -4,8 +4,9 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use super::App;
-use super::app::{CommandCtx, Handoff};
+use super::app::{CommandCtx, Handoff, Overlay};
 use super::block::Chrome;
+use super::board::BoardOverlay;
 use super::export::export_to;
 use super::gesture::Toast;
 use super::login;
@@ -145,7 +146,7 @@ const COMMANDS: &[Spec] = &[
     Spec {
         name: "/board",
         aliases: &[],
-        arg: Arg::Optional("[#theme|id] [before id]"),
+        arg: Arg::Optional("[#theme|id]"),
         help: "Read the agents' message board, private posts too.",
         command: |a| Command::Board(a.into()),
     },
@@ -624,14 +625,13 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Model => pick_model(app, ctx),
         Command::Limits => {
             let tab = app.tabs.focused();
-            app.awaiting.push((tab, "/limits"));
+            app.awaiting.push(tab);
             ask(app, ctx, tab.get(), Question::Limits);
         }
-        Command::Board(asked) => {
-            let tab = app.tabs.focused();
-            app.awaiting.push((tab, "/board"));
-            app.window.ask(tab.get(), Question::Board(asked));
-        }
+        Command::Board(asked) => match BoardOverlay::open(&asked) {
+            Ok(board) => app.open(Overlay::Board(board)),
+            Err(why) => app.push_error(app.tabs.focused(), &why),
+        },
         Command::Login => change_accounts(app, ctx, |app, _, _| login::login(app)),
         Command::Providers => change_accounts(app, ctx, providers::providers),
         Command::Detach | Command::Resume
