@@ -302,7 +302,7 @@ fn launch(
             format!(
                 "{} cannot be reopened: its log does not record the permissions it worked \
                  under. Begin a new one, or name them with --base.",
-                resume.run
+                resume.dir
             )
         })?;
         c.base = Some(profile.to_string());
@@ -727,7 +727,7 @@ fn dir_of(
     // In this order, so that a refusal drops the lock before the folder is cleared.
     let (unbegun, dir, lock, from) = if let Some(resume) = resume {
         let from = (resume.tree, resume.admitted, resume.options);
-        (None, resume.run, resume.lock, Some(from))
+        (None, resume.dir, resume.lock, Some(from))
     } else {
         exarchates::sweep_unbegun(app, cwd);
         let (dir, lock) = app.new_dir(cwd)?;

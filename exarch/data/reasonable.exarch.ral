@@ -42,7 +42,7 @@ return [
     #     worktree's `gitdir` file, or `core.worktree` in `config`) — the entry itself
     #     sits in the tree this grant makes writable, so on its own it would
     #     choose the grant.  One nothing claims refuses the session.
-    #     A run working in its scratch finds only a git directory within it.
+    #     An exarchate working in its scratch finds only a git directory within it.
     #
     # `absolute P` names an absolute path; `.` as SUB is the anchor itself.
     #

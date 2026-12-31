@@ -677,7 +677,7 @@ impl From<exarchates::Summary> for ConversationRow {
             RuntimeMode::Host
         };
         Self {
-            run: entry.run,
+            run: entry.dir,
             words: entry.words,
             folders: folders.map(|folder| folder.name).collect(),
             age: entry.used.elapsed().unwrap_or_default().as_secs(),
@@ -1046,7 +1046,7 @@ mod tests {
         };
         let entry = exarchates::Summary {
             name: "a-run".into(),
-            run: "/state/a-run".into(),
+            dir: "/state/a-run".into(),
             machine: true,
             profile: Some(PolicyProfile::ReadOnly),
             words: Some("hello".into()),

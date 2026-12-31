@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 pub(in crate::tui) fn entry(name: &str, words: Option<&str>, age: u64) -> Summary {
     Summary {
         name: name.into(),
-        run: name.into(),
+        dir: name.into(),
         machine: false,
         profile: None,
         words: words.map(str::to_owned),

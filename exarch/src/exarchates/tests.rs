@@ -180,7 +180,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 (ShellLocation::Machine, &machine),
             ] {
                 let chosen = select(None, &location).unwrap();
-                assert!(chosen.run.same_directory(dir));
+                assert!(chosen.dir.same_directory(dir));
             }
             assert!(!scratch_path.exists(), "selection must not make scratch");
         },
@@ -620,7 +620,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_exarchates() {
                     deadline,
                 )
                 .unwrap()
-                .run
+                .dir
             };
             assert!(chosen(&["exarch", "--resume"], None).same_directory(&plain));
             let stage = Stage::Prompt("go".into());
@@ -675,7 +675,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
                 };
                 let listed = super::of_app(&product).unwrap().into_iter();
                 listed
-                    .map(|entry| (entry.run, entry.unfit.is_none()))
+                    .map(|entry| (entry.dir, entry.unfit.is_none()))
                     .collect::<Vec<_>>()
             };
             let all = |ends| {

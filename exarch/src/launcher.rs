@@ -162,7 +162,7 @@ impl Launcher {
         let mut less = vec!["resume", "carry_on", "file", "vi"];
         less.extend(["base", "extend", "restrict", "folders"]);
         less.extend(model.iter().map(String::as_str));
-        Ok(self.restored(&claimed.run, &less))
+        Ok(self.restored(&claimed.dir, &less))
     }
 }
 

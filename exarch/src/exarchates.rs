@@ -22,7 +22,7 @@ pub struct Summary {
     /// The name of its folder.
     pub name: String,
     /// Its folder, spelled as `Window::dir` spells it.
-    pub run: String,
+    pub dir: String,
     /// Its shells are in a virtual machine.
     pub machine: bool,
     /// The profile that an app shared under.
@@ -41,7 +41,7 @@ pub struct Summary {
 
 /// An exarchate claimed to be resumed: locked, scanned and admitted.
 pub(crate) struct Resume {
-    pub(crate) run: OwnDir,
+    pub(crate) dir: OwnDir,
     pub(crate) lock: app::ExarchateLock,
     /// `None` of one at a place or in a machine, whose scratch is there.
     pub(crate) scratch: Option<app::CheckedScratch>,
@@ -74,7 +74,7 @@ pub(crate) fn list(
         };
         let made = || Duration::from_secs(app::parse_dir_name(&name).map_or(0, |(made, ..)| made));
         let mut entry = Summary {
-            run: shown(project.path().join(&name)),
+            dir: shown(project.path().join(&name)),
             lives: socket::reach(app, &name).is_ok(),
             machine: false,
             profile: None,
@@ -214,7 +214,7 @@ pub(crate) fn claim(
         .transpose()
         .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
     Ok(Resume {
-        run: dir,
+        dir,
         lock,
         scratch,
         tree,
@@ -253,7 +253,7 @@ impl Resume {
             "{why}. To go on with it, type in the folder where it is to work: \
              exarch{} --resume {} --base {flags}",
             replay.location().flag(),
-            quoted_any(&self.run.to_string())
+            quoted_any(&self.dir.to_string())
         ))
     }
 
