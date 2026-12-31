@@ -38,6 +38,7 @@ fn next(parent: &mut Agent) -> Next<'_> {
 
 /// The next report: its post, its helper and what it says.
 fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
+    let log = std::sync::Arc::clone(&parent.fleet.log);
     let Next::Take {
         mut offered,
         exchange: _exchange,
@@ -58,12 +59,12 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
             sender: Sender::Report { child },
             ..
         },
-        Some(PostDetail::Ended { outcome, .. }),
+        Some(PostDetail::Ended { .. }),
     ) = single_input(unit)
     else {
         panic!("expected a report");
     };
-    (id, child, outcome)
+    (id, child, ended(&log, child))
 }
 
 fn next_join(parent: &mut Agent) -> AgentId {

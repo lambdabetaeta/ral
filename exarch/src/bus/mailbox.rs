@@ -8,7 +8,6 @@ use crate::record::{
     AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow, Status,
     Unavailable, ViewEvent,
 };
-use ral_core::data::FOValue;
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::ops::Deref;
@@ -40,7 +39,7 @@ pub(crate) enum PostDetail {
     /// A report's helper, as it ended.
     Ended {
         name: Arc<str>,
-        outcome: Status<FOValue>,
+        outcome: Status<()>,
         elapsed: Duration,
     },
     /// The worker completion a surface post announces.
@@ -58,7 +57,7 @@ impl PostDetail {
                 elapsed,
             } => Some(ViewEvent::SubagentDone {
                 name: name.to_string(),
-                outcome: outcome.as_ref().map(|_| ()),
+                outcome: outcome.clone(),
                 elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             }),
         }

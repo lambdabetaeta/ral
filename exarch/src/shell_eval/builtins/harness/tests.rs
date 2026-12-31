@@ -59,11 +59,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
             sender: Sender::Report { .. },
             ..
         },
-        Some(PostDetail::Ended {
-            outcome,
-            name: from,
-            ..
-        }),
+        Some(PostDetail::Ended { name: from, .. }),
     ) = input
     else {
         panic!("expected a child report");
@@ -72,7 +68,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
     let helper = session.fleet.log.named(name).expect("a live helper");
     let rests = || helper.inspect(|view| !view.working()).unwrap();
     eventually(WAIT, || rests().then_some(())).expect("the helper rests");
-    outcome
+    crate::agent::testkit::ended(&session.fleet.log, helper.id())
 }
 
 /// Every example the help gives is a request that works, on the turns it

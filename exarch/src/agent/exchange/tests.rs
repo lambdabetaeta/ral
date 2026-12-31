@@ -947,7 +947,7 @@ fn an_uncertified_engine_end_takes_precedence_over_cancellation_in_the_walk() {
     let mut session = Agent::for_test("system").unwrap();
     let calls = vec![ral_call("a", "return 1"), ral_call("b", "return 2")];
     open_tool_batch(&mut session, calls.clone());
-    session.lose(Loss::Uncertified);
+    session.lose();
     let exchange = SessionScope::default().child();
     exchange.cancel(CancelCause::Interrupted);
     let before = session.emitter().sync_count();

@@ -42,10 +42,10 @@ impl Agent {
     }
 
     /// Lose the engine without foreclosing repair of an in-flight batch.
-    pub(in crate::agent) fn lose(&mut self, loss: Loss) {
-        let displaced = mem::replace(&mut self.state, EngineState::Lost(loss));
+    pub(in crate::agent) fn lose(&mut self) {
+        let lost = EngineState::Lost(Loss::Uncertified);
+        let displaced = mem::replace(&mut self.state, lost);
         self.retire(displaced);
-        self.record_disconnect();
     }
 
     /// Record the engine's death, if that is how it was lost, and tell its location.
@@ -272,7 +272,7 @@ impl Agent {
         }
         // No withdrawal can certify that nothing survives an earlier uncertified teardown.
         if !self.body.failures.is_empty() {
-            self.lose(Loss::Uncertified);
+            self.lose();
             return self.ended();
         }
         recipe.engine.ceiling = grants;
@@ -301,7 +301,7 @@ impl Agent {
         self.body.gauges.context_edited();
         self.join_helpers();
         if !self.body.failures.is_empty() {
-            self.lose(Loss::Uncertified);
+            self.lose();
             return self.ended();
         }
         let home = self.address().home().clone();

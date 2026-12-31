@@ -1257,3 +1257,13 @@ pub(crate) fn answers(record: &Record, text: &str) -> bool {
     matches!(record, Record::Transcript(Transcript::AssistantMessage { message, .. })
         if crate::record::prose(message).as_deref() == Some(text))
 }
+
+/// How `helper` last ended, its reply and all, which a report does not carry.
+pub(crate) fn ended(
+    run: &crate::bus::Run,
+    helper: AgentId,
+) -> crate::record::Status<ral_core::data::FOValue> {
+    let state = run.control(helper);
+    let (_, status) = state.mail().status().expect("it has ended");
+    status.clone()
+}

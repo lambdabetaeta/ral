@@ -957,10 +957,10 @@ mod tests {
             assert_eq!(mailbox.address().queued_posts().len(), 1);
             let before = commit_count(&helper.body.log);
             let reply = Status::Replied(ral_core::data::FOValue::Unit);
-            mailbox.deliver_report(reply.clone()).unwrap();
+            mailbox.deliver_report(reply).unwrap();
             assert_eq!(commit_count(&helper.body.log), before + 1);
             assert!(
-                matches!(drain_one(&mut parent.mailbox), (_, Some(PostDetail::Ended { outcome, .. })) if outcome == reply)
+                matches!(drain_one(&mut parent.mailbox), (_, Some(PostDetail::Ended { outcome, .. })) if outcome == Status::Replied(()))
             );
             assert_eq!(mailbox.address().queued_posts(), []);
             assert_eq!(listed(mailbox), []);

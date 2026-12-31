@@ -7,19 +7,24 @@ use crate::record::Status;
 use ral_core::data::datum::UnsignedInt;
 use std::time::Duration;
 
-impl AgentInfo {
+impl RosterState {
     fn of(view: &View<'_>) -> Self {
-        let state = if view.working() {
+        if view.working() {
             if view.waits() && !view.active() {
-                RosterState::WaitingOnAgents
+                Self::WaitingOnAgents
             } else {
-                RosterState::Busy
+                Self::Busy
             }
         } else if matches!(view.report(), Some(Status::Replied(_))) {
-            RosterState::Replied
+            Self::Replied
         } else {
-            RosterState::Waiting
-        };
+            Self::Waiting
+        }
+    }
+}
+
+impl AgentInfo {
+    fn of(view: &View<'_>) -> Self {
         let idle = view.rest_since().map_or(Duration::ZERO, |at| at.elapsed());
         Self {
             name: view.who().name.to_string(),
@@ -28,7 +33,7 @@ impl AgentInfo {
                 .parent()
                 .map_or(Spawner::Human, |up| Spawner::Agent(up.name.to_string())),
             elapsed_s: UnsignedInt(view.elapsed().as_secs()),
-            state,
+            state: RosterState::of(view),
             idle_s: UnsignedInt(idle.as_secs()),
         }
     }
@@ -40,25 +45,14 @@ pub(crate) fn listing(fleet: &Fleet) -> Vec<AgentInfo> {
 pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
     let root = reader.who().root().id;
     let reader = reader.id();
-    fleet
-        .log
-        .survey(|view| {
-            let who = view.who();
-            (who.id != reader && who.root().id == root).then(|| {
-                who.parent_id() == Some(reader)
-                    && !view.working()
-                    && matches!(view.report(), Some(Status::Replied(_)))
-            })
+    let replied = fleet.log.survey(|view| {
+        let who = view.who();
+        (who.id != reader && who.root().id == root).then(|| {
+            who.parent_id() == Some(reader) && matches!(RosterState::of(view), RosterState::Replied)
         })
-        .into_iter()
-        .fold(
-            Summary {
-                live: UnsignedInt(0),
-                replied: UnsignedInt(0),
-            },
-            |sum, replied| Summary {
-                live: UnsignedInt(sum.live.0 + 1),
-                replied: UnsignedInt(sum.replied.0 + usize::from(replied)),
-            },
-        )
+    });
+    Summary {
+        live: UnsignedInt(replied.len()),
+        replied: UnsignedInt(replied.into_iter().filter(|&replied| replied).count()),
+    }
 }

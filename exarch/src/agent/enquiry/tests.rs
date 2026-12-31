@@ -169,11 +169,11 @@ fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
     match next_input(mailbox, fleet) {
         (
             Post {
-                sender: Sender::Report { .. },
+                sender: Sender::Report { child },
                 ..
             },
-            Some(crate::bus::PostDetail::Ended { outcome, .. }),
-        ) => outcome,
+            Some(crate::bus::PostDetail::Ended { .. }),
+        ) => crate::agent::testkit::ended(&fleet.log, child),
         _ => panic!("expected a helper's report"),
     }
 }

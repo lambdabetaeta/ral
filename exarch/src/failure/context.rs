@@ -115,7 +115,6 @@ pub enum ContextFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ContextOperation {
     RenderRequest,
-    AcceptUser,
     AcceptSteering,
     AppendAssistant,
     DispatchCall,
@@ -211,9 +210,6 @@ fn mutation(operation: ContextOperation, state: &ContextState) -> String {
     match operation {
         ContextOperation::RenderRequest => {
             format!("cannot render request while the session is {state}")
-        }
-        ContextOperation::AcceptUser => {
-            format!("cannot accept a new user prompt while the session is {state}")
         }
         ContextOperation::AcceptSteering => match state {
             ContextState::ReadyForUser => format!(

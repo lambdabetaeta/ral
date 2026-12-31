@@ -9,6 +9,7 @@ use crate::record::{
     AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record,
     Started,
 };
+use ral_core::data::FOValue;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::CancelCause;
 use ral_core::process::SessionScope;

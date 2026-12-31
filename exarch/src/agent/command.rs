@@ -61,10 +61,12 @@ pub(super) fn take_front(
                         }
                         _ => String::new(),
                     };
+                    let told =
+                        (error.advice().iter()).fold(earliest, |told, advice| told + "; " + advice);
                     refuse(
                         offered,
                         &mut body.log,
-                        format!("could not rewind to turn {anchor}: {error}{earliest}"),
+                        format!("could not rewind to turn {anchor}: {error}{told}"),
                     )?;
                 }
             }

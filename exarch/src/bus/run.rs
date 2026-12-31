@@ -1000,7 +1000,7 @@ impl Run {
         self.lock()?.decide(agent, context, None, at, build)
     }
 
-    pub(super) fn control(&self, agent: AgentId) -> ControlState {
+    pub(crate) fn control(&self, agent: AgentId) -> ControlState {
         let guard = self.lock().expect("run lock intact");
         guard.log.control(agent).expect("a born agent").clone()
     }

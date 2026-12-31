@@ -221,10 +221,12 @@ impl OfferedItems<'_> {
                 .live_agents
                 .get_mut(&owner)
                 .expect("a live owner has live state");
-            let index = live.joins.iter().position(|&join| join == id);
-            let _ = live
-                .joins
-                .remove(index.expect("an offered join stays in the live state"));
+            let first = live.joins.pop_front();
+            assert_eq!(
+                first,
+                Some(id),
+                "an offered join is the first that is queued"
+            );
             drop(units.pop_front());
             Ok(Some(id))
         })

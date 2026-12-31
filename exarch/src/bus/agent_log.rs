@@ -185,7 +185,8 @@ impl AgentLog {
     pub(crate) fn append_user(&mut self, text: String, voice: Voice) -> Result<(), Uncommitted> {
         if !self.context.is_ready() {
             return Err(Uncommitted::Refused(
-                self.context.mutation_failure(ContextOperation::AcceptUser),
+                self.context
+                    .mutation_failure(ContextOperation::AcceptSteering),
             ));
         }
         self.record_transcript(LocalTranscript::UserPrompt {
@@ -344,9 +345,7 @@ impl AgentLog {
         let answer = self
             .context
             .in_flight()
-            .map(|dispatch| {
-                self.interrupted_answer(dispatch, matches!(reason, QuiesceReason::Restarted))
-            })
+            .map(|dispatch| self.interrupted_answer(dispatch))
             .transpose()?;
         if let Some(line) = quiesce_rows(&self.context, reason, answer) {
             drop(self.record_line(line)?);
@@ -476,7 +475,7 @@ impl AgentLog {
         }
     }
 
-    fn interrupted_answer(&self, dispatch: &Locus, restarted: bool) -> Result<String, Unavailable> {
+    fn interrupted_answer(&self, dispatch: &Locus) -> Result<String, Unavailable> {
         let end = self.emitter.run().written()?;
         let dir = self.context.run_dir();
         let path = dir.path().join(RECORD);
@@ -487,7 +486,7 @@ impl AgentLog {
                 &path,
                 end,
                 &BTreeMap::from([(self.id(), dispatch.clone())]),
-                restarted,
+                false,
             )?;
             answers
                 .remove(&self.id())

@@ -82,13 +82,13 @@ impl Guard<'_> {
     fn report(
         &self,
         who: &Arc<AgentIdentity>,
-        status: Status<FOValue>,
+        status: &Status<FOValue>,
     ) -> Result<(String, PostDetail), Unavailable> {
         let elapsed = self.view(who)?.elapsed();
-        let text = notice(&who.name, &status, elapsed);
+        let text = notice(&who.name, status, elapsed);
         let extra = PostDetail::Ended {
             name: Arc::clone(&who.name),
-            outcome: status,
+            outcome: status.as_ref().map(|_| ()),
             elapsed,
         };
         Ok((text, extra))
@@ -105,7 +105,7 @@ impl Guard<'_> {
         posting: Option<&Posting>,
     ) -> Result<u64, Unavailable> {
         let id = who.id;
-        let (mut text, extra) = self.report(who, status.clone())?;
+        let (mut text, extra) = self.report(who, &status)?;
         if let Some(posting) = posting {
             text = format!("{text}\n{}", notice_text(posting));
         }
@@ -134,7 +134,7 @@ impl Guard<'_> {
             self.require_taken_post(id, take)?;
         }
         let closed = self.log.subtree(id);
-        let (text, extra) = self.report(&actor.who, Status::Failed(cause.clone()))?;
+        let (text, extra) = self.report(&actor.who, &Status::Failed(cause.clone()))?;
         let arrival = actor.who.parent_id().map(|parent| (parent, extra));
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
