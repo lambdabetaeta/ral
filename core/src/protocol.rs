@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 112;
+pub const PROTOCOL_VERSION: u32 = 113;
 
 // ── Session policies & identity ──────────────────────────────────────────
 
@@ -370,7 +370,7 @@ pub enum Event {
 }
 
 /// Engine → front-end traffic with no dispatch to ride: the attach verdict,
-/// teardown acknowledgment, and a worker's batch.
+/// teardown acknowledgment, and what a worker says.
 #[derive(Debug, Clone, PartialEq, Datum)]
 pub enum SessionEvent {
     /// The engine accepted `Attach` and can take dispatches.
@@ -379,8 +379,7 @@ pub enum SessionEvent {
     Refused(Fault),
     /// The engine and every session worker have torn down.
     Ended,
-    /// A deferred worker's surface batch, delivered when it settles and
-    /// rendered by the host at the next run boundary.
+    /// What a session worker surfaces, sent as it happens; its end comes last.
     DeferredSurface(Vec<Surfaced>),
     /// A worker's question, answered by `Frame::Answer`. `run` is the dispatch
     /// that it lies in; a loose worker lies in none.

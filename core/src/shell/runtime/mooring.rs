@@ -39,8 +39,8 @@ pub type EnquiryHandler<'a> = dyn Fn(FOValue, &Scope) -> Result<FOValue, Error> 
 ///
 /// Where absent, a worker's surface is dropped.
 pub trait SessionHost: Send + Sync {
-    /// Deliver surfaced values: a settled worker's whole batch, or one watched
-    /// line. A wait here ends with `scope`, the worker's.
+    /// Deliver what a worker surfaces, as it happens: its effects, its watched
+    /// lines and at last its end. A wait here ends with `scope`, the worker's.
     ///
     /// # Errors
     /// A line's write failed; a broken pipe says its reader has gone.

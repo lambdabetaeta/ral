@@ -137,12 +137,12 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     }
     let helper = launch_child(&parent, child, None);
     post_clear(&parent);
-    let (generation, begun) = (parent.generation(), std::time::Instant::now());
+    let begun = std::time::Instant::now();
     drive_clear(&mut parent, |address, _| {
         address.say("human before clear").unwrap();
         post(&peer.mailbox, address, "peer before clear");
         helper.as_owner().deliver_report(Status::Stopped).unwrap();
-        address.post_surface(generation, None, Vec::new());
+        address.post_note();
     })
     .unwrap();
     let anew = (parent.address()).inspect(|view| view.rest_since() >= Some(begun));
@@ -183,10 +183,9 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert_eq!(parent.address().queued_posts(), ids);
 }
 
-/// A worker's rows go on its post's line, but for its last completion, which
-/// is told when the post is taken up.
+/// A worker's effects are rows at once; each ending is a post, told when it is taken up.
 #[test]
-fn worker_delivery_groups_visible_records_without_syncing() {
+fn worker_delivery_writes_effects_and_posts_endings_without_syncing() {
     use crate::bus::PostDetail;
     use crate::card::{Card, Mark, RawBytes};
     use ral_core::data::datum::Datum as _;
@@ -229,19 +228,24 @@ fn worker_delivery_groups_visible_records_without_syncing() {
             ],
         )
         .unwrap();
-    let line = only_commit(&agent.fleet.log, since);
-    assert_eq!(line.agent(), agent.id());
-    assert!(matches!(line.values().as_slice(), [
-        Record::Control(Control::Posted(post)),
+    let commits = run_commits(&agent.fleet.log, Some(since));
+    let rows: Vec<_> = commits.iter().flat_map(Commit::values).collect();
+    assert!(
+        matches!(rows.as_slice(), [
         Record::Display(ViewEvent::Card { card: first }),
+        Record::Control(Control::Posted(one)),
         Record::Display(ViewEvent::Observation { value, deferred: true }),
+        Record::Control(Control::Posted(two)),
         Record::Display(ViewEvent::Card { card: last }),
-    ] if post.sender == Sender::Surface && bytes(first) == b"before" && bytes(last) == b"after"
-        && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
+    ] if one.sender == Sender::Surface && two.sender == Sender::Surface
+        && bytes(first) == b"before" && bytes(last) == b"after"
+        && Observation::decode(value).is_ok_and(|recorded| recorded == read)),
+        "{rows:?}"
+    );
     assert_eq!(agent.emitter().sync_count(), before);
     assert!(
         matches!(agent.mailbox.drain().unwrap().front(), Some(OfferedItem::Input { extra: Some(PostDetail::Done(event)), .. })
-        if *event == done(2))
+        if *event == done(1))
     );
 }
 
@@ -286,18 +290,23 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         say_a_card(&old);
         let delivery = only_commit(&run, since);
         assert_eq!(delivery.agent(), agent.id());
-        let delivered = here(&run);
         let line = delivery.values();
         assert!(matches!(
             line.as_slice(),
-            [
-                Record::Control(Control::Posted(_)),
-                Record::Display(ViewEvent::Card { .. }),
-            ]
+            [Record::Display(ViewEvent::Card { .. })]
         ));
         assert_eq!(recorder.sync_count(), before);
-        let posted = PostId::of(&delivery);
+        assert_eq!(address.queued_posts(), queued, "an effect posts nothing");
+        let ending = Surfaced::Done(ral_core::shell::runtime::DoneEvent {
+            id: ral_core::shell::runtime::WorkerId(1),
+            title: "build".into(),
+            elapsed_ms: 1,
+            outcome: ral_core::shell::runtime::Done::Ok(()),
+        });
+        old.deliver(&SessionScope::default(), vec![ending]).unwrap();
+        let posted = *address.queued_posts().last().unwrap();
         assert_eq!(address.queued_posts(), [queued, vec![posted]].concat());
+        let delivered = here(&run);
 
         let during = address.clone();
         let old_during = old.clone();
@@ -365,25 +374,18 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             panic!("{fence:?} withdraws the surface on its fence line: {line:?}");
         };
         assert!(posts.iter().copied().eq([posted]));
-        assert_eq!(cut.number(), delivery.number() + 1);
+        assert_eq!(cut.number(), delivery.number() + 2);
         let written = here(&run);
         let line = fresh.values();
         assert!(matches!(
             line.as_slice(),
-            [
-                Record::Control(Control::Posted(_)),
-                Record::Display(ViewEvent::Card { .. }),
-            ]
+            [Record::Display(ViewEvent::Card { .. })]
         ));
         assert_eq!(fresh.number(), cut.number() + 1);
         assert_eq!(agent.emitter().sync_targets().last(), Some(&cut.number()));
         assert_eq!(agent.generation(), 1);
         say_a_card(&old);
-        assert_eq!(
-            agent.address().queued_posts(),
-            [human, PostId::of(fresh)],
-            "the fresh post survives the swap"
-        );
+        assert_eq!(agent.address().queued_posts(), [human]);
         assert_eq!(agent.emitter().sync_count(), before + 1);
         assert_eq!(
             here(&run),
@@ -588,7 +590,7 @@ fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     let mut seeded = seeded();
     post_clear(&seeded.agent);
     let address = seeded.agent.address().clone();
-    address.post_surface(seeded.agent.generation(), None, Vec::new());
+    address.post_note();
     let queued = address.queued_posts();
     let emitter = seeded.agent.emitter().clone();
     assert!(drive_clear(&mut seeded.agent, |_, _| emitter.fail_after(1)).is_err());
@@ -728,7 +730,13 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
                 handle.is_live(),
                 "outgoing teardown must not end the new engine's life"
             );
-            handle.post_surface(old_generation, None, Vec::new());
+            let done = ral_core::shell::runtime::DoneEvent {
+                id: ral_core::shell::runtime::WorkerId(1),
+                title: "stale".into(),
+                elapsed_ms: 1,
+                outcome: ral_core::shell::runtime::Done::Ok(()),
+            };
+            handle.post_ending(old_generation, done);
             handle.say("during teardown").unwrap();
             release_old.send(()).unwrap();
         });

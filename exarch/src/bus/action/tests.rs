@@ -106,7 +106,7 @@ fn a_stop_ends_the_exchange_and_takes_back_what_is_queued() {
         .expect("an open job");
     let stop = || UserAction::Stop(Some(job));
     // A post that a stop does not take back.
-    agent.mailbox.post_surface(0, None, Vec::new());
+    agent.mailbox.post_note();
     agent.address().say("queued").unwrap();
 
     taken(&agent, &agents, 1, stop());

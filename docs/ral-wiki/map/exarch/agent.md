@@ -21,7 +21,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `bus/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the run), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{wait, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
-- `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`, `hear`; on `Actor`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the run's guard, `fire_due`.
+- `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_ending`, `stop_current`, `hear`; on `Actor`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the run's guard, `fire_due`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`. `bus/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
 - `bus/name.rs`: `NameReservation`, an agent's hold on its name and `Run::{reserve, hold_name}`.
 - `bus/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
@@ -48,7 +48,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 ## Engines, fleet, host
 
-- `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope, and `sever`; `session_host` makes the `ShellHost` of one generation, which posts what the shell's workers surface and answers what they ask. `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
+- `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope, and `sever`; `session_host` makes the `ShellHost` of one generation, which records what the shell's workers surface, posts their endings and answers what they ask. `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
 - `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `ShellLocation` a resume needs it; `LocalFactory`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a socket factory. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch and the `Run`), `Launch` (`Launch::{root, helper}` make every identity, `threads` holds every agent's until `Fleet::join`), `ChildThread`, a thread that yields its teardown failures, `Recipe::fresh`; `AGENT_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists; `Host::end` ends the fleet ([[map/exarch|exarch]]).

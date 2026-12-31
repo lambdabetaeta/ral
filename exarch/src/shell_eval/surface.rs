@@ -1,4 +1,4 @@
-//! Record rows for surfaced values, streamed live or delivered by a worker.
+//! Record rows for surfaced values, of a call or of a loose worker.
 
 use crate::bus::Emitter;
 use crate::card::{Card, Change, DrawnObservation, FileDiff, HostSurface, printed_card};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 /// The row `surfaced` is recorded as; none for an observation that
 /// `DrawnObservation::of` keeps off the rail.
-fn row(surfaced: Surfaced, deferred: bool) -> Option<SideRow> {
+pub(crate) fn row(surfaced: Surfaced, deferred: bool) -> Option<SideRow> {
     let card = |card| ViewEvent::Card { card }.into();
     let change = |change| ViewEvent::Change { change, deferred }.into();
     Some(match surfaced {
@@ -136,17 +136,4 @@ impl Host for SurfaceApplier {
     fn enquire(&mut self, _req: FOValue, _scope: &Scope) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())
     }
-}
-
-/// Keep a worker's rows in order, leaving its last completion for take-up.
-pub(crate) fn deferred(values: Vec<Surfaced>) -> (Vec<SideRow>, Option<DoneEvent>) {
-    let mut tail = Vec::new();
-    let mut done = None;
-    for value in values {
-        match value {
-            Surfaced::Done(event) => done = Some(event),
-            other => tail.extend(row(other, true)),
-        }
-    }
-    (tail, done)
 }

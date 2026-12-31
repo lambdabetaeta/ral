@@ -44,20 +44,15 @@ impl Source {
         matches!(self, Self::User | Self::Schedule)
     }
 }
-pub(crate) fn surface_notice(done: Option<&DoneEvent>) -> String {
-    done.map_or_else(
-        || "errand finished.".to_string(),
-        |done| {
-            let (how, detail) = done.outcome.parts();
-            let detail = detail.map_or_default(|detail| format!(": {detail}"));
-            format!(
-                "errand #{} ({}) finished after {} ({how}){detail}. If you kept its handle and \
-                 the result is still unclaimed, `await $h` replays its output and returns its \
-                 result, or its failure. `workers` shows current status; an ID cannot recover a handle.",
-                done.id.0,
-                done.title,
-                crate::clock::took(Duration::from_millis(done.elapsed_ms)),
-            )
-        },
+pub(crate) fn surface_notice(done: &DoneEvent) -> String {
+    let (how, detail) = done.outcome.parts();
+    let detail = detail.map_or_default(|detail| format!(": {detail}"));
+    format!(
+        "errand #{} ({}) finished after {} ({how}){detail}. If you kept its handle and \
+         the result is still unclaimed, `await $h` replays its output and returns its \
+         result, or its failure. `workers` shows current status; an ID cannot recover a handle.",
+        done.id.0,
+        done.title,
+        crate::clock::took(Duration::from_millis(done.elapsed_ms)),
     )
 }

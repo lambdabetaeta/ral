@@ -299,7 +299,7 @@ impl WorkerRegistry {
         self.live_workers() == 0
     }
 
-    /// Wait for worker tickets, which outlive each worker's `done` flush and shell.
+    /// Wait for worker tickets, which outlive each worker's `done` delivery and shell.
     fn drain(&self, deadline: Instant) {
         wait_ended(deadline, || self.is_drained());
     }

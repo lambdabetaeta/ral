@@ -358,11 +358,12 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
     front.dispatch(1, &format!("let h = spawn {{ sh -c '{wait}' }}"));
     front.report(1);
     std::fs::write(gate, "").unwrap();
-    let batch = front.expect(|f| match f {
-        Frame::Session(SessionEvent::DeferredSurface(batch)) => Some(batch.clone()),
+    front.expect(|f| match f {
+        Frame::Session(SessionEvent::DeferredSurface(batch)) => {
+            matches!(batch.last(), Some(Surfaced::Done(_))).then_some(())
+        }
         _ => None,
     });
-    assert!(matches!(batch.last(), Some(Surfaced::Done(_))), "{batch:?}");
     assert_eq!(front.hang_up(), 0);
 }
 

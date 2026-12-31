@@ -557,7 +557,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         let address = session.mailbox.address();
         address.say("before").unwrap();
         if surface {
-            address.post_surface(session.generation(), None, vec![]);
+            address.post_note();
         } else {
             worker
                 .mailbox
@@ -602,7 +602,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         assert!(posts.iter().eq(&expected));
         assert_eq!((before.as_str(), after.as_str()), ("before", "after"));
         if surface {
-            assert!(display.is_empty() && notice == "errand finished.");
+            assert!(display.is_empty() && notice == "note");
         } else {
             assert!(
                 matches!(display, [Record::Display(ViewEvent::SubagentDone { name, .. })] if name == "worker")
@@ -629,9 +629,7 @@ fn an_engine_lost_between_calls_is_replaced_before_the_next_request() {
         elapsed_ms: 10,
         outcome: Done::Ok(()),
     };
-    session
-        .address()
-        .post_surface(session.generation(), Some(done), vec![]);
+    session.address().post_ending(session.generation(), done);
     run_script(
         &mut session,
         calling(&[&["c1: 1"]]).then(Reply::text("recovered")),

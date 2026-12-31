@@ -50,6 +50,14 @@ impl AgentMailbox {
     }
 }
 
+impl AgentAddress {
+    /// A post of the shell's that bears no ending.
+    pub(crate) fn post_note(&self) {
+        let mut guard = self.run().lock().unwrap();
+        guard.surface_post(self.id(), "note".into(), Vec::new(), None, None);
+    }
+}
+
 const WAIT: Duration = Duration::from_secs(5);
 
 fn started(name: &str) -> Started {

@@ -1,44 +1,45 @@
-//! Deferred delivery of a worker's structured events.
+//! What a session worker surfaces, told to the host that outlives its run.
 
 use crate::process::Scope;
 use crate::shell::runtime::{DoneEvent, EventSink, SessionHost, Surfaced};
-use crate::sync::LockExt as _;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Cap on a worker's deferred surface: past it one [`Surfaced::Overflow`]
-/// marker is recorded and further events drop.
-const DEFERRED_SURFACE_CAP: usize = 4096;
+/// Cap on what one worker surfaces: past it one [`Surfaced::Overflow`]
+/// marker is told and further events drop.
+const WORKER_SURFACE_CAP: usize = 4096;
 
-/// A bounded buffer for workers that can outlive the run. Flush to the session's
-/// [`SessionHost`] after publishing the worker's terminal state.
-pub(crate) struct DeferredSurface {
-    buf: Mutex<Vec<Surfaced>>,
+/// The surface of a worker that can outlive the run: each event goes to the
+/// [`SessionHost`] as it happens.
+pub(crate) struct WorkerSurface {
+    told: AtomicUsize,
     session: Arc<dyn SessionHost>,
 }
 
-impl DeferredSurface {
+impl WorkerSurface {
     pub(crate) fn new(session: Arc<dyn SessionHost>) -> Self {
         Self {
-            buf: Mutex::default(),
+            told: AtomicUsize::new(0),
             session,
         }
     }
 
-    /// Deliver the buffer plus a final [`DoneEvent`] as one batch.
-    pub(crate) fn flush(&self, scope: &Scope, done: DoneEvent) {
-        let mut batch = std::mem::take(&mut *self.buf.lock_ignore_poison());
-        batch.push(Surfaced::Done(done));
-        let _ = self.session.deliver(scope, batch);
+    /// Tell the worker's end, once its terminal state is published.
+    pub(crate) fn done(&self, scope: &Scope, done: DoneEvent) {
+        self.tell(scope, Surfaced::Done(done));
+    }
+
+    fn tell(&self, scope: &Scope, ev: Surfaced) {
+        let _ = self.session.deliver(scope, vec![ev]);
     }
 }
 
-impl EventSink for DeferredSurface {
-    fn emit(&self, ev: Surfaced, _: &Scope) {
-        let mut buf = self.buf.lock_ignore_poison();
-        if buf.len() < DEFERRED_SURFACE_CAP {
-            buf.push(ev);
-        } else if buf.len() == DEFERRED_SURFACE_CAP {
-            buf.push(Surfaced::Overflow);
+impl EventSink for WorkerSurface {
+    fn emit(&self, ev: Surfaced, scope: &Scope) {
+        match self.told.fetch_add(1, Ordering::Relaxed) {
+            n if n < WORKER_SURFACE_CAP => self.tell(scope, ev),
+            WORKER_SURFACE_CAP => self.tell(scope, Surfaced::Overflow),
+            _ => {}
         }
     }
 }

@@ -121,7 +121,6 @@ gave the user 'poster.pdf'
 [EXARCH // it recorded no effect before the stop.]
 
 ## surface_notice
-errand finished.
 errand #4 (tests) finished after 47 secs (returned). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
 errand #4 (tests) finished after 47 secs (failed): exited with status 101. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
 errand #4 (tests) finished after 47 secs (ran `exit 3`). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.

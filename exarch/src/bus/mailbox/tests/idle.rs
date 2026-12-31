@@ -156,11 +156,11 @@ fn a_resting_agent_is_not_held_by_what_it_would_not_take_up() {
     let mut offered = helper.drain().unwrap();
     let _ = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap();
     drop(offered);
-    helper.address().post_surface(0, None, Vec::new());
+    helper.address().post_note();
     assert!(dissolves(&root), "it would not take that up");
 
     let (_dir, root) = mailbox();
-    root.address().post_surface(0, None, Vec::new());
+    root.address().post_note();
     assert!(!dissolves(&root), "an agent that converses would");
 }
 

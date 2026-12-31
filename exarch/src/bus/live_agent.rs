@@ -28,7 +28,7 @@ pub(super) struct LiveAgent {
     pub(super) offered_posts: BTreeSet<PostId>,
     /// Of pending posts, what each cannot say.
     pub(super) extras: BTreeMap<PostId, PostDetail>,
-    /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
+    /// Of pending surface posts, what each weighs; `None` for the one that says endings are cut.
     pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
     /// The helpers that scripts of its shell wait for, one entry a wait.
     pub(super) awaited: Vec<AgentId>,

@@ -70,7 +70,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let clear = address
         .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
-    address.post_surface(0, None, Vec::new());
+    address.post_note();
     address.say("human").unwrap();
     address
         .act(UserAction::Command(AgentCommand::Resources))
@@ -96,7 +96,7 @@ fn a_cancelled_exchange_does_not_take_steering() {
     let (_dir, mut root) = mailbox();
     let exchange = start(&mut root);
     let address = root.address().clone();
-    address.post_surface(0, None, Vec::new());
+    address.post_note();
     assert!(address.stop_current());
     assert!(root.drain().unwrap().front().is_none());
     assert!(exchange.is_cancelled());
@@ -113,64 +113,47 @@ fn a_cancelled_exchange_does_not_take_steering() {
     ));
 }
 
-/// Excess unread output is dropped with one notice. Worker completions still arrive.
+/// Unread endings are bounded: past the limit each is cut short, and none is lost.
 #[test]
-fn unread_surfaces_are_bounded_but_never_an_ending() {
-    use crate::record::{Forensic, Record, SideRow};
+fn unread_endings_are_cut_but_never_dropped() {
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 
-    let (_dir, journal, mut root) = journaled("unread");
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
-    let row = |text: String| -> Vec<SideRow> { vec![Forensic::SystemNote { text }.into()] };
-    let small = || row("small".into());
     let done = DoneEvent {
         id: WorkerId(1),
         title: "build".into(),
         elapsed_ms: 1,
         outcome: Done::Ok(()),
     };
-    // With nothing unread, a delivery over the limit is kept whole.
-    address.post_surface(
-        0,
-        None,
-        row("x".repeat(crate::bus::mailbox::ops::UNREAD_SURFACE)),
-    );
-    address.post_surface(0, None, small());
-    address.post_surface(0, None, small());
-    address.post_surface(0, Some(done.clone()), small());
-    let long = DoneEvent {
-        title: "t".repeat(1 << 20),
+    let titled = |bytes: usize| DoneEvent {
+        title: "t".repeat(bytes),
         ..done.clone()
     };
-    address.post_surface(0, Some(long), small());
+    // With nothing unread, an ending over the limit is kept whole.
+    address.post_ending(0, titled(crate::bus::mailbox::ops::UNREAD_SURFACE));
+    address.post_ending(0, titled(1 << 20));
+    address.post_ending(0, done.clone());
 
     let posts: Vec<_> = (0..depth(&root, Source::Surface))
         .map(|_| take(&mut root).0)
         .collect();
     let [
-        _,
+        (whole, _),
         (notice, None),
-        (_, Some(PostDetail::Done(ended))),
         (long, _),
+        (_, Some(PostDetail::Done(ended))),
     ] = &posts[..]
     else {
-        panic!(
-            "the delivery, the notice and two endings, not {}",
-            posts.len()
-        );
+        panic!("the notice and three endings, not {}", posts.len());
     };
-    assert!(long.text.len() < 8 << 10, "an ending's words are cut too");
-    assert!(notice.text.contains("dropped"), "{}", notice.text);
+    assert!(whole.text.len() > crate::bus::mailbox::ops::UNREAD_SURFACE);
+    assert!(notice.text.contains("cut short"), "{}", notice.text);
+    assert!(long.text.len() < 8 << 10, "an ending's words are cut");
     assert_eq!(*ended, done);
-    let written = crate::bus::commits(&journal)
-        .iter()
-        .flat_map(|commit| commit.records().iter())
-        .any(|row| {
-            matches!(row.value(), Record::Forensic(Forensic::SystemNote { text }) if text == "small")
-        });
-    assert!(!written, "nothing past the limit is written");
 
-    // Once read, it is bounded afresh.
-    address.post_surface(0, None, small());
-    assert_eq!(depth(&root, Source::Surface), 1);
+    // Once read, they are bounded afresh.
+    address.post_ending(0, titled(1 << 20));
+    let (post, _) = take(&mut root).0;
+    assert!(post.text.len() > 1 << 20);
 }

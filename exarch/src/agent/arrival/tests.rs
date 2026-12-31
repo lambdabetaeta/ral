@@ -4,12 +4,10 @@ use crate::agent::testkit::{
     only_commit, take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
-use crate::bus::PostDetail;
-use crate::card::testkit::card_value;
-use crate::record::{Cause, Commit, Control, Record, Sender, Status, Transcript};
+use crate::bus::{PostDetail, run_commits};
+use crate::record::{Cause, Commit, Control, PostId, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
-use ral_core::shell::runtime::Surfaced;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use ral_core::test_access::cancel_worker_for_cleanup;
 use ral_core::test_helper::eventually;
@@ -68,34 +66,35 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
     );
 }
 
+/// An effect is in the log while its worker still runs, and posts nothing.
 #[test]
-fn surface_batch_without_done_event_records_cards_and_wakes_model() {
-    let mut session = Agent::for_test("system").unwrap();
-    let (tail, done) =
-        crate::shell_eval::surface::deferred(vec![Surfaced::Script(card_value(vec![]))]);
-    let recorder = session.emitter();
-    let before = recorder.sync_count();
+fn a_running_worker_has_its_edit_in_the_log() {
+    let held = HeldWorker::new("test-arrival-hold");
+    let builtins = held.builtins();
+    let mut session = dressed_trunk(move |runtime| runtime.install_captured_builtins(&builtins));
+    let _release = held.release_on_drop();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("made");
     let since = here(&session.fleet.log);
-    session
-        .mailbox
-        .address()
-        .post_surface(session.generation(), done, tail);
-    let delivery = only_commit(&session.fleet.log, since);
-    assert!(matches!(
-        delivery.values().as_slice(),
-        [
-            Record::Control(Control::Posted(_)),
-            Record::Display(ViewEvent::Card { .. }),
-        ]
-    ));
-    assert_eq!(recorder.sync_count(), before, "delivery does not sync");
-    let take = take_line(&mut session, true);
-    assert_eq!(take.number(), delivery.number() + 1);
-    assert!(matches!(take.values().as_slice(), [
-        Record::Control(Control::JobOpened),
-        Record::Control(Control::Taken { posts }),
-        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Relay, .. }),
-    ] if posts.iter().copied().eq([crate::record::PostId::of(&delivery)]) && text == "errand finished."));
+    let source = format!(
+        "let h = spawn \"edits\" {{ echo hi > '{}'\ntest-arrival-hold }}",
+        ral_core::path::shown(&file)
+    );
+    session.ral(&SessionScope::default().child(), &source, 10);
+    held.wait_entered();
+
+    let edited = run_commits(&session.fleet.log, Some(since))
+        .iter()
+        .flat_map(Commit::values)
+        .any(|record| {
+            matches!(record, Record::Display(ViewEvent::Change { change, deferred: true })
+                if change.path.ends_with("made"))
+        });
+    assert!(edited);
+    assert_eq!(session.address().queued_posts(), [] as [PostId; 0]);
+    for entry in workers(&session) {
+        cancel_worker_for_cleanup(&entry.handle);
+    }
 }
 
 fn spawned(session: &mut Agent, source: &str) -> PostId {
@@ -172,10 +171,8 @@ fn a_completion_without_its_worker_is_taken_without_a_prompt() {
         if lost {
             session.engine().transport().disconnect(dropped());
         }
-        let done = Some(surface(1, "absent"));
-        session
-            .address()
-            .post_surface(session.generation(), done, vec![]);
+        let done = surface(1, "absent");
+        session.address().post_ending(session.generation(), done);
         let take = take_line(&mut session, false);
         assert_eq!(take.values().len(), 1);
         assert!(at_rest(&session) && session.address().is_live());

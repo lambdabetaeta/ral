@@ -277,16 +277,14 @@ fn surface_notices() -> String {
     successors(Some(Done::Ok(())), after)
         .map(|outcome| {
             let (id, title) = (WorkerId(4), "tests".into());
-            surface_notice(Some(&DoneEvent {
+            surface_notice(&DoneEvent {
                 id,
                 title,
                 elapsed_ms: 47_000,
                 outcome,
-            }))
+            })
         })
-        .fold(surface_notice(None) + "\n", |told, line| {
-            told + &line + "\n"
-        })
+        .fold(String::new(), |told, line| told + &line + "\n")
 }
 
 fn status_notices() -> String {

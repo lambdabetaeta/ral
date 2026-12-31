@@ -186,14 +186,14 @@ impl Deferred {
         (sink, mooring)
     }
 
-    /// The first settled worker's batch without its `done`, and that `done`.
+    /// What the first settled worker delivered before its `done`, and that `done`.
     fn settled(&self) -> (Vec<Surfaced>, DoneEvent) {
         eventually(WITHIN, || {
-            let batches = self.batches.lock().unwrap();
-            batches.iter().find_map(|batch| {
-                let (last, before) = batch.split_last()?;
-                Some((before.to_vec(), done(last)?.clone()))
-            })
+            let mut told = self.batches.lock().unwrap().concat();
+            let at = told.iter().position(|ev| done(ev).is_some())?;
+            let ended = done(&told[at])?.clone();
+            told.truncate(at);
+            Some((told, ended))
         })
         .expect("a worker reports its end")
     }
@@ -1058,10 +1058,10 @@ fn retention_spares_a_running_workers_settled_child() {
 
 // ── the session host ─────────────────────────────────────────────────
 
-/// Whatever ends it, a session worker flushes one batch: what its body
+/// Whatever ends it, a session worker tells what its body
 /// surfaced, then a `done` naming it.
 #[test]
-fn a_worker_flushes_its_surface_then_done() {
+fn a_worker_delivers_as_it_goes_and_done_last() {
     type Body = fn() -> Settled<Value>;
     let bodies: [(Body, &str); 3] = [
         (|| Ok(Value::UNIT), "ok"),
@@ -1090,7 +1090,7 @@ fn a_worker_flushes_its_surface_then_done() {
             .map(|(label, body)| (label.to_owned(), body.is_some()))
             .expect("a tagged outcome");
         assert_eq!(outcome, expected);
-        assert_eq!(sink.batches.lock().unwrap().len(), 1);
+        assert_eq!(sink.batches.lock().unwrap().len(), 2);
     }
 }
 

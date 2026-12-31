@@ -49,8 +49,8 @@ pub(super) const UNREAD_SURFACE: usize = if cfg!(test) { 1 << 20 } else { 64 << 
 /// Each post counts this many bytes in addition to its rows.
 const POST_WEIGHT: usize = 1024;
 
-const DROPPED: &str = "[EXARCH // Your shell's workers have surfaced more than 64 MiB that you have \
-    not read. Until you have, the rest is dropped, though you still hear when a worker finishes.]";
+const CUT: &str = "[EXARCH // The endings of your shell's workers that you have not read come to \
+    more than 64 MiB. Until you have read them, each further one is cut short.]";
 
 fn weight(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
@@ -82,7 +82,7 @@ fn line(control: LocalControl, tail: Vec<SideRow>) -> NonEmpty<LocalRow> {
 }
 
 impl Guard<'_> {
-    fn surface_post(
+    pub(super) fn surface_post(
         &mut self,
         owner: AgentId,
         text: String,
@@ -149,19 +149,11 @@ impl Guard<'_> {
 }
 
 impl AgentAddress {
-    /// Commits `[Posted] + tail` iff the agent is live and `generation` current. Past
-    /// [`UNREAD_SURFACE`] a delivery keeps only the worker's ending it has, [`brief`].
-    pub(crate) fn post_surface(
-        &self,
-        generation: u64,
-        mut done: Option<DoneEvent>,
-        mut tail: Vec<SideRow>,
-    ) {
-        let ending = |done: Option<&DoneEvent>| {
-            let words = done.map_or(0, |done| weight(&done.clone().encode()));
-            POST_WEIGHT.saturating_add(words)
-        };
-        let mut size = ending(done.as_ref()).saturating_add(weight(&tail));
+    /// Posts a worker's ending iff the agent is live and `generation` current. Past
+    /// [`UNREAD_SURFACE`] its words are cut short, [`brief`].
+    pub(crate) fn post_ending(&self, generation: u64, mut done: DoneEvent) {
+        let weigh = |done: &DoneEvent| POST_WEIGHT.saturating_add(weight(&done.clone().encode()));
+        let mut size = weigh(&done);
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
@@ -173,23 +165,17 @@ impl AgentAddress {
         }
         let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
         let told = live.surfaced.values().any(Option::is_none);
-        // With nothing unread, a delivery of any size is kept; later, a smaller one may still fit.
+        // With nothing unread, an ending of any size is kept whole.
         if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
             if !told {
-                let shown = Forensic::SystemNote {
-                    text: DROPPED.into(),
-                };
-                guard.surface_post(self.id(), DROPPED.into(), vec![shown.into()], None, None);
+                let shown = Forensic::SystemNote { text: CUT.into() };
+                guard.surface_post(self.id(), CUT.into(), vec![shown.into()], None, None);
             }
-            done = done.map(brief);
-            if done.is_none() {
-                return;
-            }
-            tail.clear();
-            size = ending(done.as_ref());
+            done = brief(done);
+            size = weigh(&done);
         }
-        let text = surface_notice(done.as_ref());
-        guard.surface_post(self.id(), text, tail, done, Some(size));
+        let text = surface_notice(&done);
+        guard.surface_post(self.id(), text, Vec::new(), Some(done), Some(size));
     }
 
     /// Whether its server's last post is yet to be read; `None` once this agent does not listen.

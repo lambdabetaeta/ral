@@ -3,7 +3,7 @@
 use super::group::{EnrolClosed, WorkerGroupGuard, WorkerGroupOwner, WorkerParent};
 use super::handle::HandleInner;
 use super::join::join;
-use super::surface::DeferredSurface;
+use super::surface::WorkerSurface;
 use crate::data::datum::UnsignedInt;
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure, Worker};
@@ -46,18 +46,18 @@ where
 
     let WorkerParent { scope, group } = &shell.local.worker_parent;
     let node = scope.child();
-    // Session workers buffer events for the session host, which outlives the run.
+    // Session workers tell the session host, which outlives the run.
     let group = group.clone();
     // A session worker keeps no trail: it may outlive every `audit`.
-    let (owner, surface, flushed, policy) = if let Some(group) = &group {
+    let (owner, surface, reported, policy) = if let Some(group) = &group {
         let policy = shell.local.audit.active_policy();
         (group.owner.into(), mooring.surface.clone(), None, policy)
     } else {
-        let deferred = (mooring.session.clone()).map(|d| Arc::new(DeferredSurface::new(d)));
+        let loose = (mooring.session.clone()).map(|s| Arc::new(WorkerSurface::new(s)));
         (
             Owner::Session,
-            deferred.clone().map(|s| s as SurfaceSink),
-            deferred,
+            loose.clone().map(|s| s as SurfaceSink),
+            loose,
             None,
         )
     };
@@ -94,7 +94,7 @@ where
             handle: handle.clone(),
         },
     );
-    let receipt = flushed.map(|surface| (handle.started(), handle.title().to_owned(), surface));
+    let receipt = reported.map(|surface| (handle.started(), handle.title().to_owned(), surface));
     let enrolled = group.clone();
     shell
         .spawn_worker(worker_mooring, sinks, move |mooring, child| {
@@ -128,7 +128,7 @@ where
                     elapsed_ms,
                     outcome,
                 };
-                surface.flush(&child.scope, done);
+                surface.done(&child.scope, done);
             }
         })
         .inspect_err(|_| handle.claim_and_stop())?;
