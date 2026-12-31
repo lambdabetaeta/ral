@@ -23,14 +23,14 @@ use crate::record::{
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
 use ral_core::own::OwnDir;
-use ral_core::process::{CancelCause, Deadlines, FirstFailure, RootCause, Scope, SessionScope};
+use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ops::{Deref, DerefMut};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
@@ -45,8 +45,6 @@ pub(crate) struct Run {
     /// The log's directory, readable without the lock.
     dir: OwnDir,
     board: Board,
-    /// What times this run's idleness and its agents' schedules.
-    pub(crate) deadlines: Deadlines,
     #[cfg(test)]
     syncs: Mutex<Vec<u64>>,
     #[cfg(test)]
@@ -497,10 +495,7 @@ impl Run {
 impl Run {
     /// A run over `log`, whose lines so far are durable.
     ///
-    /// # Errors
-    /// The deadline thread could not be started.
-    pub(crate) fn new(log: Log, scope: &SessionScope) -> io::Result<Arc<Self>> {
-        let deadlines = Deadlines::start()?;
+    pub(crate) fn new(log: Log, scope: &SessionScope) -> Arc<Self> {
         let certified = log.written();
         let dir = log.dir().clone();
         let run = Self {
@@ -525,7 +520,6 @@ impl Run {
             root: scope.clone(),
             board: Board::new(dir.clone()),
             dir,
-            deadlines,
             #[cfg(test)]
             syncs: Mutex::default(),
             #[cfg(test)]
@@ -534,7 +528,7 @@ impl Run {
             waits: AtomicU64::default(),
         };
         run.failure.bind_root(scope);
-        Ok(Arc::new(run))
+        Arc::new(run)
     }
 
     /// Start a run in `dir`. Its start line is durable on return.
@@ -556,7 +550,7 @@ impl Run {
                 &error,
             )))
         })?;
-        let run = Self::new(recovered.log, scope).expect("the deadline thread starts");
+        let run = Self::new(recovered.log, scope);
         let commit = commits.pop().expect("a start line has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
@@ -766,24 +760,9 @@ impl Run {
         Ok(Some(Visit(Arc::clone(self))))
     }
 
-    /// End `run` once, for `idle`, it has had no window and nothing to do: ask `after` so long.
-    pub(crate) fn dissolve_when_idle(run: Weak<Self>, idle: Duration, after: Duration) {
-        let Some(deadlines) = run.upgrade().map(|run| run.deadlines) else {
-            return;
-        };
-        deadlines
-            .arm(after, move || {
-                let again = run.upgrade().and_then(|run| run.dissolve_if_idle(idle));
-                if let Some(again) = again {
-                    Self::dissolve_when_idle(run, idle, again);
-                }
-            })
-            .keep();
-    }
-
     /// Dissolve if nothing has held the run for `idle`, or else say when to ask again. The test
     /// and the cut are made under one lock.
-    pub(super) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
+    pub(crate) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
         guard.check_running().ok()?;
         if guard.windows > 0 || guard.live_agents.values().any(|live| guard.is_busy(live)) {

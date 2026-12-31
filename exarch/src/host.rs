@@ -293,7 +293,7 @@ impl Launch {
     ) -> io::Result<Self> {
         let fate = (!staged.is_empty()).then_some(SubmissionState::NotActivated);
         let failed = |error| launch_error(error, fate, Vec::new());
-        let run = Run::new(log, prepared.root_scope()).map_err(failed)?;
+        let run = Run::new(log, prepared.root_scope());
         // Faced before any owner exists. A shutdown already raised is replayed.
         let signals = crate::signals::face(&run).map_err(failed)?;
         let resumed = prepared.resumed();

@@ -12,6 +12,7 @@ use super::{broken, next_line};
 use crate::account_store::StoreErrors;
 use crate::agent_directory::{ActionId, AgentDirectory, SentStates, UserAction};
 use crate::app::now_unix_ms;
+use crate::bus::IdleLimit;
 use crate::provider::ProviderSource;
 use crate::provider::credential::CredentialStore;
 use crate::record::{Token, Unavailable};
@@ -196,8 +197,22 @@ impl Hub {
 
     /// Wait until every root is dead, and certify the log's last line, or say why it is
     /// not: no root may be left whose fault would.
-    pub(crate) fn await_roots(&self) -> Option<String> {
-        (self.directory.live()).wait(None, |live| live.agents.ended().then_some(()));
+    /// An exarchate that has had no window and nothing to do for `idle` is ended.
+    pub(crate) fn await_roots(&self, idle: IdleLimit) -> Option<String> {
+        // How long an idle one is allowed, and when next to ask whether it has been.
+        let mut ask = match idle {
+            IdleLimit::After(idle) => Some((idle, idle)),
+            IdleLimit::Never => None,
+        };
+        while (self.directory.live())
+            .wait(
+                ask.and_then(|(_, after)| Instant::now().checked_add(after)),
+                |live| live.agents.ended().then_some(()),
+            )
+            .is_none()
+        {
+            ask = ask.and_then(|(idle, _)| Some((idle, self.directory.dissolve_if_idle(idle)?)));
+        }
         self.certify_last()
     }
 
@@ -601,7 +616,7 @@ mod tests {
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
                     let mut window = thread::scope(|scope| {
-                        let _following = scope.spawn(|| hub.await_roots());
+                        let _following = scope.spawn(|| hub.await_roots(IdleLimit::Never));
                         let _end = Finally(|| hub.end_run());
                         let mut window = attach::living(EXARCH, RUN)?.expect("it lives");
                         assert!(matches!(window.within(WAIT), Some(WindowEvent::Born(_))));
@@ -745,8 +760,19 @@ mod tests {
                 }
             }
         });
-        assert_eq!(hub.await_roots(), None);
+        assert_eq!(hub.await_roots(IdleLimit::Never), None);
         telling.recv_timeout(WAIT).expect("it is told");
+    }
+
+    #[test]
+    fn an_idle_exarchate_is_ended_by_whoever_waits_for_it() {
+        let host = testkit::host(testkit::trunk(false));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
+        let run_info = RunInfo::for_test(BTreeMap::new());
+        let hub = Hub::new(host.directory(), provider_source, run_info, unread());
+        let idle = IdleLimit::After(Duration::from_millis(30));
+        assert_eq!(hub.await_roots(idle), None);
+        drop(host.end());
     }
 
     #[test]

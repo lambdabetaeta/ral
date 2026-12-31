@@ -937,9 +937,7 @@ impl PendingLaunch<'_> {
                 let directory = self.answering(at);
                 let hub = window::serve::Hub::new(directory, source, run_info, reread);
                 let idle = IdleLimit::After(product.exarchate_idle);
-                if let IdleLimit::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
-                    host(&living).directory().dissolve_when_idle(idle);
-                }
+                let idle = self.c.exarchate_idle.unwrap_or(idle);
                 hub.open_to(socket.as_ref().ok(), |handle| {
                     // The starting window reads stderr until here to report startup errors.
                     stderr.keep();
@@ -965,7 +963,7 @@ impl PendingLaunch<'_> {
                     if starter.is_err() {
                         hub.end_run();
                     }
-                    let uncertified = hub.await_roots();
+                    let uncertified = hub.await_roots(idle);
                     let failures = hub.ended(uncertified, end(living));
                     let starter = starter.map(drop);
                     let starter = starter

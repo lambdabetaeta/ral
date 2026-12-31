@@ -90,7 +90,7 @@ fn recover(
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
     let recovered = recovery.commit().unwrap();
-    let run = crate::bus::Run::new(recovered.log, prepared.root_scope()).expect("a run");
+    let run = crate::bus::Run::new(recovered.log, prepared.root_scope());
     (outcomes, prepared.assemble(run, recovered.contexts))
 }
 

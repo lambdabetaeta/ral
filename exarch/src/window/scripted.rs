@@ -123,7 +123,7 @@ fn served(
                 drop(hub.serve(from_window, to_window, true));
                 hub.end_run();
             });
-            let uncertified = hub.await_roots();
+            let uncertified = hub.await_roots(crate::bus::IdleLimit::Never);
             let _ = hub.ended(uncertified, host.end());
         });
     })?;

@@ -108,9 +108,9 @@ impl AgentDirectory {
         self.run.visit(starter, window, sent)
     }
 
-    /// As [`Run::dissolve_when_idle`].
-    pub(crate) fn dissolve_when_idle(&self, idle: Duration) {
-        Run::dissolve_when_idle(Arc::downgrade(&self.run), idle, idle);
+    /// As [`Run::dissolve_if_idle`].
+    pub(crate) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
+        self.run.dissolve_if_idle(idle)
     }
 
     /// End the run, as [`crate::host::Host::end`] begins to.

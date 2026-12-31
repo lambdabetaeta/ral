@@ -200,16 +200,3 @@ fn a_message_is_in_time_to_keep_a_run_or_finds_it_gone() {
         Err(Declined::Ended(_))
     ));
 }
-
-#[test]
-fn the_deadline_dissolves_it_and_never_while_a_window_is_there() {
-    let (_dir, root) = mailbox();
-    let run = root.address().run().clone();
-    let window = visit(&run, false).unwrap();
-    let idle = Duration::from_millis(30);
-    Run::dissolve_when_idle(Arc::downgrade(&run), idle, idle);
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(!run.scope().is_cancelled());
-    drop(window);
-    eventually(WAIT, || run.scope().is_cancelled().then_some(())).expect("it dissolves");
-}
