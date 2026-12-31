@@ -87,6 +87,7 @@ impl ScriptedHome {
             "work",
             "config.ral",
             "models.json",
+            "models.lock",
             "catalog.json",
             "stderr.log",
             "windows",

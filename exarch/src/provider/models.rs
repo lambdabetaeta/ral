@@ -13,16 +13,16 @@
 //! and `tests/integration/model_cache.rs` drives the disk cache and its
 //! staleness path against a real `XDG_STATE_HOME`.
 
+use crate::file_lock::FileLock;
 use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
 use crate::provider::{Admission, EXECUTOR, Pool, fetch_json, oauth};
 use native::Native;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
-use ral_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod native;
@@ -33,6 +33,9 @@ const TTL: Duration = Duration::from_hours(6);
 /// The cache's file in the app's state directory, which no confined agent may
 /// write.
 const CACHE_FILE: &str = "models.json";
+
+/// Held while [`CACHE_FILE`] is read, changed and written back.
+const CACHE_LOCK: &str = "models.lock";
 
 /// A model a listing names, with the context window its provider reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,9 +325,9 @@ impl Account {
 /// disk between launches.
 pub struct ModelCatalog<S: ModelSource> {
     pub(crate) source: S,
-    /// The directory of [`CACHE_FILE`], written only under this lock; `None`
-    /// keeps nothing on disk.
-    cache: Mutex<Option<OwnDir>>,
+    /// The directory of [`CACHE_FILE`], written only under [`CACHE_LOCK`];
+    /// `None` keeps nothing on disk.
+    cache: Option<OwnDir>,
 }
 
 impl<S: ModelSource> ModelCatalog<S> {
@@ -343,7 +346,7 @@ impl<S: ModelSource> ModelCatalog<S> {
             }
         }
         Self {
-            cache: Mutex::new(cache),
+            cache,
             ..Self::memo_only(source)
         }
     }
@@ -353,7 +356,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     pub fn memo_only(source: S) -> Self {
         Self {
             source,
-            cache: Mutex::default(),
+            cache: None,
         }
     }
 
@@ -387,7 +390,9 @@ impl<S: ModelSource> ModelCatalog<S> {
         let entry = CacheEntry::now(&account.service.endpoint, models.clone());
         credential.account_reading(|said| said.listing = Some(entry.clone()));
         // Best-effort: a cache the process cannot write is not fatal.
-        if let Some(cache) = &*self.cache.lock_ignore_poison()
+        if let Some(cache) = &self.cache
+            && let Ok(file) = cache.open_write(CACHE_LOCK)
+            && let Ok(_lock) = FileLock::within(Duration::from_secs(1), file)
             // Under the lock, lest a late answer replace a newer credential's.
             && account
                 .credential()
@@ -627,7 +632,7 @@ mod tests {
         let source = Rekeying::default();
         let dir = OwnDir::for_test("listing").unwrap();
         let mut catalog = ModelCatalog::memo_only(&source);
-        catalog.cache = Mutex::new(Some((*dir).clone()));
+        catalog.cache = Some((*dir).clone());
         let account = Account::built_in("openrouter");
         account.save("sk-old".into());
         let list = || {
@@ -648,6 +653,29 @@ mod tests {
         account.save("sk-third".into());
         assert_eq!(account.listing(), None);
         assert_eq!(list(), [ListedModel::bare("3")]);
+    }
+
+    #[test]
+    fn a_kept_listing_waits_for_the_other_process_changing_the_file() {
+        let source = Naming(RefCell::default());
+        let dir = OwnDir::for_test("listing-lock").unwrap();
+        let mut catalog = ModelCatalog::memo_only(&source);
+        catalog.cache = Some((*dir).clone());
+        let account = Account::built_in("openrouter");
+        account.save("sk-test".into());
+        let held = FileLock::attempt(dir.open_write(CACHE_LOCK).unwrap()).unwrap();
+        catalog.fetch(&account, &unrecorded()).unwrap();
+        assert!(account.listing().is_some());
+        assert!(read_cache(&dir).is_none());
+
+        drop(held);
+        let mut theirs = CacheFile::default();
+        let entry = CacheEntry::now("endpoint", Vec::new());
+        theirs.providers.insert("theirs".into(), entry);
+        dir.store(CACHE_FILE, &theirs, Visibility::Public).unwrap();
+        catalog.fetch(&account, &unrecorded()).unwrap();
+        let kept = read_cache(&dir).unwrap().providers;
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["openrouter", "theirs"]);
     }
 
     /// The source names each listing for its turn, so `2` is a model added
