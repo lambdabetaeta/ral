@@ -646,7 +646,7 @@ The captured bytes are decoded as **strict UTF-8**, and **one final `LF` or `CRL
 
 A capture keeps at most **16 MiB**. Past that it fails rather than bind part of the output, and the failure is an ordinary one, which `try` catches. The limit counts the bytes written to the stream, wherever any were lost: `let x = await $h` fails too when the worker's own buffer (§11.2) has dropped some. Send larger output to a file, and for a worker do so inside its block.
 
-**A failed capture writes nothing.** If the captured computation breaks, the bytes it wrote are dropped with its value, and the failure's report counts them (§7.7). `audit` keeps a command's output. A block that ends in `fail` returns nothing, so it is no command and is not captured: `let x = !{ echo one; fail [status: 1] }` prints `one` and fails.
+**A failed capture writes nothing.** If the captured computation breaks, the bytes it wrote are dropped with its value, and the failure's report counts them (§7.7). `audit` keeps a command's output. A block that ends in `fail` returns nothing, so it is no command and is not captured: `let x = !{ echo one; fail [status: 1, message: 'oops'] }` prints `one` and fails.
 
 A redirect of standard output takes the output away, so the binding gets the call's value: `let saved = echo hi > f` binds `()` (§9.6). Where the value of a command is wanted beside what it writes to a file, capture it before redirecting.
 
@@ -2816,7 +2816,7 @@ with-temp-file  : ∀α ν. {String → Returns[ν] α} → Returns[ν] α
 
 The codecs (§9.3) are the named boundary between values and bytes. `from-lines < $path` reads a file's lines as a list; to go one line at a time, redirect the file into `fold-lines`, `map-lines`, `filter-lines` or `each-line`.
 
-`fold-lines f init` reads UTF-8 lines from standard input through one buffered reader, by the line rule. `f accumulator line` returns the next accumulator, any output passing through; the result is the final one, or `init` on empty input. No list of lines is built. It reads ahead, so if it stops early, what follows it on the same input does not get the lines already read; `from-line` takes only its own line.
+`fold-lines f init` reads UTF-8 lines from standard input through one buffered reader, by the line rule. `f accumulator line` returns the next accumulator, any output passing through; the result is the final one, or `init` on empty input. No list of lines is built. It reads ahead, so if it stops early, what follows it on the same input does not get the lines already read.
 
 The prelude builds three bounded-memory filters on it:
 
@@ -3913,7 +3913,7 @@ No poll comes between an acquisition and the installation of its release. A stop
      S' is S with env overlaid by ⟦O⟧γ's, dir the directory that its dir names under S, and its handlers as a new innermost
      frame;  S0 keeps what S had of the components that O writes, and no others
 ⟨within O V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e       O's dir is empty, no directory, or refused, which S' notes;
-                                                   or O's env sets PWD or OLDPWD
+                                                   or O's env is one that §10.3 refuses
 
 ⟨grant O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (restore [grants ↦ S.grants]) :: κ ; S[grants ↦ layer(⟦O⟧γ, S) :: S.grants]⟩   (Grant)
 ⟨grant O V, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e          O names what §12 refuses
@@ -4341,7 +4341,7 @@ The rc's type is the closed record of the eleven keys below, and there are no hi
 |---|---|---|---|
 | `umask` | setting of `String` | `` `inherit `` | the process umask, 1 to 4 octal digits at most `0777`, e.g. `` `set 0022 ``; applies to ral's own creations and to every child |
 | `limits` | table of settings of `Int` | each `` `inherit `` | `open-files`, `core-bytes`, `stack-bytes`: a soft limit for children, non-negative and no greater than ral's hard limit; ral's own limits do not change, and a grant's limits win |
-| `env` | `Map String` | `[:]` | variables to export; nothing is converted, so a number held in a variable goes through `str`; `PWD` and `OLDPWD` are refused, which refuses the rc |
+| `env` | `Map String` | `[:]` | variables to export; nothing is converted, so a number held in a variable goes through `str`; `PWD`, `OLDPWD` and the names and values that §10.3 refuses refuse the rc |
 | `prompt` | setting of `{Returns String}` | `` `inherit `` | a block that returns the prompt; `` `inherit `` keeps ral's |
 | `handlers` | `Map {[String] → Command}` | `[:]` | command handlers (§10.4); `let`s above the `return` hold their lexical values |
 | `edit-mode` | `String` | `emacs` | `emacs` or `vi` |
