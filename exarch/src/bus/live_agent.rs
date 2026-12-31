@@ -30,6 +30,8 @@ pub(super) struct LiveAgent {
     pub(super) extras: BTreeMap<PostId, PostDetail>,
     /// Of pending surface posts, what each weighs; `None` for the one that says endings are cut.
     pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
+    /// The line of the last row that a worker surfaced, and what was owed a sync before it.
+    pub(super) loose: Option<(u64, u64)>,
     /// The helpers that scripts of its shell wait for, one entry a wait.
     pub(super) awaited: Vec<AgentId>,
     /// Helpers whose threads have ended.
@@ -58,11 +60,21 @@ pub(super) struct LiveAgent {
 }
 
 impl LiveAgent {
+    /// The line through which the owner is to certify, `last` being the newest that touched it:
+    /// a row that a worker surfaced asks for no sync of its own.
+    pub(super) fn owed(&self, last: u64) -> u64 {
+        match self.loose {
+            Some((row, before)) if row == last => before,
+            _ => last,
+        }
+    }
+
     pub(super) fn new(who: Arc<AgentIdentity>) -> Self {
         Self {
             offered_posts: BTreeSet::new(),
             extras: BTreeMap::new(),
             surfaced: BTreeMap::new(),
+            loose: None,
             awaited: Vec::new(),
             joins: VecDeque::new(),
             who,

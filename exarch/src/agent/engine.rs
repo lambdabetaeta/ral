@@ -34,7 +34,7 @@ impl SessionHost for ShellHost {
             worker.post_ending(done);
         } else if let Some(row) = surface::row(value, true) {
             // A shell that is gone records nothing; a failed write has cut the run.
-            let _ = worker.side_row(row);
+            let _ = worker.surfaced_row(row);
         }
         Ok(())
     }

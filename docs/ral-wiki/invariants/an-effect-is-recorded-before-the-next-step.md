@@ -7,7 +7,7 @@
 - A run that is quit, or whose process ends, has already said what it wrote and ran; queued, its effects were thrown away, and a resume said that it recorded none.
 - A worker's write stands before what it asks next, for in process the thread that did it tells it, and over a socket the reader does, which queues none.
 - Once a call is accounted for, its listener is deaf: a worker that outlives the call lays no effect at the next one's feet.
-- A loose worker's effect is told as it happens too, to the session host, and recorded as `deferred`: it is no call's evidence.
+- A loose worker's effect is told as it happens too, to the session host, and recorded as `deferred`: it is no call's evidence. Such a row asks for no sync of its own: the owner certifies what was written before it, and the worker's ending certifies all before that.
 - A row is appended, not certified: this is order, and evidence that reached the surviving log, not a promise against a power cut.
 
 ## Where

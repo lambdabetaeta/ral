@@ -62,6 +62,28 @@ fn a_failed_park_sync_ends_without_another_line_or_retry() {
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
 }
 
+/// A worker's rows alone call for no sync, however many; a line before them still does.
+#[test]
+fn a_workers_rows_call_for_no_sync_of_their_own() {
+    let (_dir, journal, root) = journaled("loose-rows");
+    let address = root.address().clone();
+    let worker = address.worker(0);
+    let note = || Forensic::SystemNote { text: "x".into() }.into();
+    let parked = || {
+        address.park_for().expect("nothing to do");
+        journal.sync_count()
+    };
+    let syncs = parked();
+    for _ in 0..2 {
+        worker.surfaced_row(note()).unwrap();
+        assert_eq!(parked(), syncs);
+    }
+    worker.surfaced_row(note()).unwrap();
+    journal.run().emitter(address.id()).emit_or_end(note());
+    worker.surfaced_row(note()).unwrap();
+    assert_eq!(parked(), syncs + 1);
+}
+
 /// An exchange of exarch's own needs what any job does.
 #[test]
 fn a_rest_ends_by_itself_only_where_a_job_may_open() {

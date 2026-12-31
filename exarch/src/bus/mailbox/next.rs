@@ -159,8 +159,9 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         }
         _ => {}
     }
-    if node.last > state.certified.commit {
-        Step::Certify(node.last)
+    let owed = live.owed(node.last);
+    if owed > state.certified.commit {
+        Step::Certify(owed)
     } else if live.look {
         Step::Look
     } else if rested {

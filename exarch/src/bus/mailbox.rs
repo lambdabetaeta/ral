@@ -81,6 +81,17 @@ impl Actor {
             .local(self.id(), decision::shown(row), None, None)
             .map(drop)
     }
+
+    /// As [`Self::side_row`], for what a worker surfaced, which [`LiveAgent::owed`] leaves out.
+    pub(crate) fn surfaced_row(&self, row: SideRow) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let last = guard.log.node(self.id()).map_or(0, |node| node.last);
+        let owed = self.stands(&guard)?.owed(last);
+        let commit = guard.local(self.id(), decision::shown(row), None, None)?;
+        guard.live_agent_mut(self.id())?.loose = Some((commit.number(), owed));
+        drop(guard);
+        Ok(())
+    }
 }
 
 /// Dropping the mailbox removes the agent's live state, then releases its name.
