@@ -20,7 +20,7 @@ use super::{Asker, Dispatch, EnquiryAction, recording, refuse};
 pub(super) type Act = (EnquiryAction, Option<String>, Option<AgentId>);
 
 /// The act is what stands, though the answer be an error.
-pub(crate) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Error>, Option<Act>) {
+pub(super) fn answer(by: Asker<'_>, asked: AgentsRequest) -> (Result<FOValue, Error>, Option<Act>) {
     let mut done = None;
     let stood = match asked {
         AgentsRequest::List => return (Ok(listing(by.fleet).encode()), None),

@@ -126,7 +126,7 @@ impl Host for Dispatch<'_> {
     fn enquire(&mut self, req: FOValue, scope: &Scope) -> Result<FOValue, Error> {
         // What a `guard`'s release asks is over with the call.
         let scope = &scope.unshielded();
-        let request = decode(&req, self.owner.who())?;
+        let Allowed(request) = decode(&req, self.owner.who())?;
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
         }
@@ -139,7 +139,7 @@ impl Host for Dispatch<'_> {
                     turn: Some(self.body),
                     within: scope,
                 };
-                let (answer, act) = answer(by, request);
+                let (answer, act) = answer(by, Allowed(request));
                 self.acts.extend(act);
                 answer
             }
@@ -188,8 +188,11 @@ pub(super) fn refusal(who: &AgentIdentity, asked: Ask) -> Option<AgentFailure> {
     }
 }
 
+/// A request that [`refusal`] let pass: outside this module, only [`decode`] makes one.
+pub(crate) struct Allowed(Request);
+
 /// What the shell of `who` asks, if such an agent may.
-pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Error> {
+pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Allowed, Error> {
     let request = Request::decode(req).map_err(|cause| {
         Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
             kind: ProtocolData::Request,
@@ -199,14 +202,14 @@ pub(crate) fn decode(req: &FOValue, who: &AgentIdentity) -> Result<Request, Erro
     })?;
     match refusal(who, Ask::from(&request)) {
         Some(why) => Err(failure(&ExarchFailure::Agent(why))),
-        None => Ok(request),
+        None => Ok(Allowed(request)),
     }
 }
 
 /// Answer what a worker may ask too; the act is what stands, though the answer be an error.
 pub(crate) fn answer(
     by: Asker<'_>,
-    asked: Request,
+    Allowed(asked): Allowed,
 ) -> (Result<FOValue, Error>, Option<agents::Act>) {
     match asked {
         Request::Agents(asked) => agents::answer(by, asked),
