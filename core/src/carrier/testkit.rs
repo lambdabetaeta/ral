@@ -50,7 +50,7 @@ pub(crate) struct Answers<F>(pub(crate) F);
 
 #[cfg(unix)]
 impl<F: Fn(FOValue, &Scope) -> Result<FOValue, Error> + Send + Sync> SessionHost for Answers<F> {
-    fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, _: &Scope, _: Surfaced) -> std::io::Result<()> {
         Ok(())
     }
 

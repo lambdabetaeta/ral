@@ -31,10 +31,10 @@ use crate::site::{Silent, site};
 struct Stdout;
 
 impl SessionHost for Stdout {
-    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, scope: &Scope, ev: Surfaced) -> std::io::Result<()> {
         // A script's workers are its own: they deliver only a `watch`'s lines.
-        (batch.iter().filter_map(crate::surface::watch_line))
-            .try_for_each(|line| write_stdout(scope, (line + "\n").as_bytes()))
+        crate::surface::watch_line(&ev)
+            .map_or(Ok(()), |line| write_stdout(scope, (line + "\n").as_bytes()))
     }
 }
 

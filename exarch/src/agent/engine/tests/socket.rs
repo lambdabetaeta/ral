@@ -83,7 +83,7 @@ fn socket_engine_run_round_trips_and_surfaces_a_value() {
         .expect("the reaper certifies retirement");
 }
 
-/// A deferred worker batch is sent with no dispatch in flight: the
+/// A loose worker's end is sent with no dispatch in flight: the
 /// worker waits for a file made only once its run has returned.
 #[test]
 fn a_settled_worker_delivers_to_the_installed_session_host() {

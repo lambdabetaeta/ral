@@ -12,7 +12,7 @@
 
 ## Where
 
-- `Host::listener` and `EventSink` (`core/src/carrier.rs`, `core/src/shell/runtime/mooring.rs`), `Line::deliver` (`core/src/carrier/socket/line.rs`), `SurfaceApplier` (`exarch/src/shell_eval/surface.rs`), `WorkerSurface` (`core/src/shell/concurrency/surface.rs`), `ShellHost` (`exarch/src/agent/engine.rs`).
+- `Host::listener` and `EventSink` (`core/src/carrier.rs`, `core/src/shell/runtime/mooring.rs`), `Line::deliver` (`core/src/carrier/socket/line.rs`), `SurfaceApplier` (`exarch/src/shell_eval/surface.rs`), `ToSession` (`core/src/shell/concurrency/birth.rs`), `ShellHost` (`exarch/src/agent/engine.rs`).
 - Witnesses: `a_run_in_this_process_is_heard_as_it_goes` (`core/src/carrier/identity/tests.rs`), `a_call_that_is_accounted_for_hears_no_more` (`exarch/src/shell_eval/tests.rs`).
 
 ## See also

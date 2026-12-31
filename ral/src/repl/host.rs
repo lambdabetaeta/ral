@@ -268,14 +268,14 @@ impl EventSink for ReplHost {
 }
 
 impl SessionHost for ReplHost {
-    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> io::Result<()> {
-        batch.into_iter().try_for_each(|v| match v {
+    fn deliver(&self, scope: &Scope, ev: Surfaced) -> io::Result<()> {
+        match ev {
             Surfaced::Done(done) => {
                 self.settled.lock_ignore_poison().push(done);
                 Ok(())
             }
-            v => self.render(&v, scope),
-        })
+            ev => self.render(&ev, scope),
+        }
     }
 }
 

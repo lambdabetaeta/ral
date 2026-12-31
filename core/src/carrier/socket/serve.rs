@@ -187,9 +187,9 @@ struct RunHost {
 }
 
 impl SessionHost for RunHost {
-    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
-        let settled = Frame::Session(SessionEvent::DeferredSurface(batch));
-        engine_send(&self.channel.writer, &self.channel.fault, settled);
+    fn deliver(&self, _: &Scope, ev: Surfaced) -> std::io::Result<()> {
+        let frame = Frame::Session(SessionEvent::Surface(ev));
+        engine_send(&self.channel.writer, &self.channel.fault, frame);
         Ok(())
     }
 

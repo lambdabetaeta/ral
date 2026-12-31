@@ -56,10 +56,10 @@ fn read_from(
         };
         match frame {
             Frame::Event { id, event } => line.deliver(id, event, size),
-            Frame::Session(SessionEvent::DeferredSurface(batch)) => {
+            Frame::Session(SessionEvent::Surface(ev)) => {
                 let host = installed.lock_ignore_poison().clone();
                 if let Some(host) = host {
-                    let _ = host.deliver(&SessionScope::of_process(), batch);
+                    let _ = host.deliver(&SessionScope::of_process(), ev);
                 }
             }
             Frame::Session(SessionEvent::Enquiry { id, run, request }) => {

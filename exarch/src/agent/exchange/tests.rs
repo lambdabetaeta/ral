@@ -629,7 +629,10 @@ fn an_engine_lost_between_calls_is_replaced_before_the_next_request() {
         elapsed_ms: 10,
         outcome: Done::Ok(()),
     };
-    session.address().post_ending(session.generation(), done);
+    session
+        .address()
+        .worker(session.generation())
+        .post_ending(done);
     run_script(
         &mut session,
         calling(&[&["c1: 1"]]).then(Reply::text("recovered")),

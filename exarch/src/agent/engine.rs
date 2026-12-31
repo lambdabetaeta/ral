@@ -28,15 +28,13 @@ struct ShellHost {
 }
 
 impl SessionHost for ShellHost {
-    fn deliver(&self, _scope: &Scope, values: Vec<Surfaced>) -> std::io::Result<()> {
+    fn deliver(&self, _scope: &Scope, value: Surfaced) -> std::io::Result<()> {
         let worker = self.address.worker(self.generation);
-        for value in values {
-            if let Surfaced::Done(done) = value {
-                self.address.post_ending(self.generation, done);
-            } else if let Some(row) = surface::row(value, true) {
-                // A shell that is gone records nothing; a failed write has cut the run.
-                let _ = worker.side_row(row);
-            }
+        if let Surfaced::Done(done) = value {
+            worker.post_ending(done);
+        } else if let Some(row) = surface::row(value, true) {
+            // A shell that is gone records nothing; a failed write has cut the run.
+            let _ = worker.side_row(row);
         }
         Ok(())
     }

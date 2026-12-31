@@ -477,20 +477,20 @@ fn a_hangup_records_the_disconnect() {
 
 #[test]
 fn a_session_frame_reaches_the_installed_session_host_with_no_dispatch() {
-    struct Forwarding(Mutex<mpsc::Sender<Vec<Surfaced>>>);
+    struct Forwarding(Mutex<mpsc::Sender<Surfaced>>);
     impl SessionHost for Forwarding {
-        fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
-            self.0.lock().unwrap().send(batch).unwrap();
+        fn deliver(&self, _: &Scope, ev: Surfaced) -> std::io::Result<()> {
+            self.0.lock().unwrap().send(ev).unwrap();
             Ok(())
         }
     }
     let (transport, mut peer) = quiet();
     let (sender, delivered) = mpsc::channel();
     transport.set_session_host(Arc::new(Forwarding(Mutex::new(sender))));
-    let batch = vec![Surfaced::Script(FOValue::Int { value: 7 })];
-    peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(batch.clone())))
+    let ev = Surfaced::Script(FOValue::Int { value: 7 });
+    peer.write_frame(Frame::Session(SessionEvent::Surface(ev.clone())))
         .unwrap();
-    assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(batch));
+    assert_eq!(delivered.recv_timeout(Duration::from_secs(5)), Ok(ev));
 }
 
 #[test]
@@ -676,14 +676,16 @@ fn what_a_worker_asks_ends_with_its_run_or_as_it_withdraws() {
 fn a_reader_panic_is_recorded() {
     struct Panicking;
     impl SessionHost for Panicking {
-        fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
+        fn deliver(&self, _: &Scope, _: Surfaced) -> std::io::Result<()> {
             panic!("test sink panicked");
         }
     }
     let (transport, mut peer) = quiet();
     transport.set_session_host(Arc::new(Panicking));
-    peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(vec![])))
-        .unwrap();
+    peer.write_frame(Frame::Session(SessionEvent::Surface(Surfaced::Script(
+        FOValue::Unit,
+    ))))
+    .unwrap();
     assert_eq!(
         closing_cause(&transport),
         closed(ConnectionClosed::ReaderThreadEnded)

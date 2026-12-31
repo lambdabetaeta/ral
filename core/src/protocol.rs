@@ -127,7 +127,7 @@ pub enum Frame {
     /// Engine → front-end, inside a dispatch's claim-to-Report window. May
     /// arrive while that Dispatch is outstanding.
     Event { id: DispatchId, event: Event },
-    /// Engine → front-end lifecycle verdicts and deferred worker batches,
+    /// Engine → front-end lifecycle verdicts and what session workers say,
     /// outside any dispatch's window.
     Session(SessionEvent),
     /// Front-end → engine, deliverable while a Dispatch is outstanding: strike
@@ -379,8 +379,9 @@ pub enum SessionEvent {
     Refused(Fault),
     /// The engine and every session worker have torn down.
     Ended,
-    /// What a session worker surfaces, sent as it happens; its end comes last.
-    DeferredSurface(Vec<Surfaced>),
+    /// One thing a session worker surfaces, sent as it happens. Its `done` follows
+    /// its published ending; a gather's child that outlived the grace may still follow.
+    Surface(Surfaced),
     /// A worker's question, answered by `Frame::Answer`. `run` is the dispatch
     /// that it lies in; a loose worker lies in none.
     Enquiry {

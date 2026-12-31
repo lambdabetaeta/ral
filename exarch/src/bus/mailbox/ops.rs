@@ -43,10 +43,10 @@ pub(crate) enum StopAttempt {
     Ended,
 }
 
-/// The bytes of surface posts that may wait to be read; past them only endings are kept.
+/// The bytes of workers' endings that may wait to be read; past them each further one is cut short.
 pub(super) const UNREAD_SURFACE: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 
-/// Each post counts this many bytes in addition to its rows.
+/// Each ending counts this many bytes besides its own.
 const POST_WEIGHT: usize = 1024;
 
 const CUT: &str = "[EXARCH // The endings of your shell's workers that you have not read come to \
@@ -56,7 +56,7 @@ fn weight(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// Over [`UNREAD_SURFACE`], keep at most this many bytes of each ending string.
+/// The bytes of each of its strings that a cut ending keeps.
 const ENDING_WORDS: usize = 1024;
 
 /// An ending with its strings, which the engine chose, cut short.
@@ -149,35 +149,6 @@ impl Guard<'_> {
 }
 
 impl AgentAddress {
-    /// Posts a worker's ending iff the agent is live and `generation` current. Past
-    /// [`UNREAD_SURFACE`] its words are cut short, [`brief`].
-    pub(crate) fn post_ending(&self, generation: u64, mut done: DoneEvent) {
-        let weigh = |done: &DoneEvent| POST_WEIGHT.saturating_add(weight(&done.clone().encode()));
-        let mut size = weigh(&done);
-        let Ok(mut guard) = self.run().lock() else {
-            return;
-        };
-        let Ok(live) = guard.live_agent(self.id()) else {
-            return;
-        };
-        if live.generation != generation {
-            return;
-        }
-        let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
-        let told = live.surfaced.values().any(Option::is_none);
-        // With nothing unread, an ending of any size is kept whole.
-        if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
-            if !told {
-                let shown = Forensic::SystemNote { text: CUT.into() };
-                guard.surface_post(self.id(), CUT.into(), vec![shown.into()], None, None);
-            }
-            done = brief(done);
-            size = weigh(&done);
-        }
-        let text = surface_notice(&done);
-        guard.surface_post(self.id(), text, Vec::new(), Some(done), Some(size));
-    }
-
     /// Whether its server's last post is yet to be read; `None` once this agent does not listen.
     pub(crate) fn unread(&self) -> Option<bool> {
         self.inspect(|view| {
@@ -248,6 +219,32 @@ impl AgentMailbox {
 }
 
 impl Actor {
+    /// Posts a worker's ending, if its shell [`Self::stands`]. Past
+    /// [`UNREAD_SURFACE`] its words are cut short, [`brief`].
+    pub(crate) fn post_ending(&self, mut done: DoneEvent) {
+        let weigh = |done: &DoneEvent| POST_WEIGHT.saturating_add(weight(&done.clone().encode()));
+        let mut size = weigh(&done);
+        let Ok(mut guard) = self.run().lock() else {
+            return;
+        };
+        let Ok(live) = self.stands(&guard) else {
+            return;
+        };
+        let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
+        let told = live.surfaced.values().any(Option::is_none);
+        // With nothing unread, an ending of any size is kept whole.
+        if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
+            if !told {
+                let shown = Forensic::SystemNote { text: CUT.into() };
+                guard.surface_post(self.id(), CUT.into(), vec![shown.into()], None, None);
+            }
+            done = brief(done);
+            size = weigh(&done);
+        }
+        let text = surface_notice(&done);
+        guard.surface_post(self.id(), text, Vec::new(), Some(done), Some(size));
+    }
+
     /// Stop `target`'s current exchange, recording `row` as this agent's in the
     /// same critical section; `row` must not call back into the bus.
     pub(crate) fn stop_descendant(

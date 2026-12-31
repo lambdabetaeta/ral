@@ -131,9 +131,11 @@ fn unread_endings_are_cut_but_never_dropped() {
         ..done.clone()
     };
     // With nothing unread, an ending over the limit is kept whole.
-    address.post_ending(0, titled(crate::bus::mailbox::ops::UNREAD_SURFACE));
-    address.post_ending(0, titled(1 << 20));
-    address.post_ending(0, done.clone());
+    address
+        .worker(0)
+        .post_ending(titled(crate::bus::mailbox::ops::UNREAD_SURFACE));
+    address.worker(0).post_ending(titled(1 << 20));
+    address.worker(0).post_ending(done.clone());
 
     let posts: Vec<_> = (0..depth(&root, Source::Surface))
         .map(|_| take(&mut root).0)
@@ -153,7 +155,7 @@ fn unread_endings_are_cut_but_never_dropped() {
     assert_eq!(*ended, done);
 
     // Once read, they are bounded afresh.
-    address.post_ending(0, titled(1 << 20));
+    address.worker(0).post_ending(titled(1 << 20));
     let (post, _) = take(&mut root).0;
     assert!(post.text.len() > 1 << 20);
 }

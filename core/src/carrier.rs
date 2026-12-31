@@ -160,7 +160,7 @@ impl Host for () {
 #[derive(Default)]
 pub struct ClientEndpoint {
     disconnected: Arc<FirstFailure<Disconnect>>,
-    /// Settled workers' batches are dropped until a host is installed.
+    /// What session workers surface is dropped until a host is installed.
     session_host: Arc<Mutex<Option<Arc<dyn SessionHost>>>>,
 }
 

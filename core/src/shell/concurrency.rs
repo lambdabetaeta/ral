@@ -6,7 +6,6 @@ mod group;
 mod handle;
 mod join;
 mod registry;
-mod surface;
 
 pub(crate) use birth::{Birth, exit_worker_group, gathered, spawn_child};
 pub(crate) use group::{WorkerGroupGuard, WorkerGroupOwner, WorkerParent};

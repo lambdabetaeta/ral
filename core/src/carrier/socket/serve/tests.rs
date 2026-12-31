@@ -359,9 +359,7 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
     front.report(1);
     std::fs::write(gate, "").unwrap();
     front.expect(|f| match f {
-        Frame::Session(SessionEvent::DeferredSurface(batch)) => {
-            matches!(batch.last(), Some(Surfaced::Done(_))).then_some(())
-        }
+        Frame::Session(SessionEvent::Surface(Surfaced::Done(_))) => Some(()),
         _ => None,
     });
     assert_eq!(front.hang_up(), 0);

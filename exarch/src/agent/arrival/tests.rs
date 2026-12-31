@@ -172,7 +172,10 @@ fn a_completion_without_its_worker_is_taken_without_a_prompt() {
             session.engine().transport().disconnect(dropped());
         }
         let done = surface(1, "absent");
-        session.address().post_ending(session.generation(), done);
+        session
+            .address()
+            .worker(session.generation())
+            .post_ending(done);
         let take = take_line(&mut session, false);
         assert_eq!(take.values().len(), 1);
         assert!(at_rest(&session) && session.address().is_live());

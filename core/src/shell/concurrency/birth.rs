@@ -3,15 +3,14 @@
 use super::group::{EnrolClosed, WorkerGroupGuard, WorkerGroupOwner, WorkerParent};
 use super::handle::HandleInner;
 use super::join::join;
-use super::surface::WorkerSurface;
 use crate::data::datum::UnsignedInt;
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure, Worker};
 use crate::io::{Sink, Streams, new_buffer};
 use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::{
-    DoneEvent, End, Mooring, Observed, Owner, Settled, Shell, SurfaceSink, Surfaced, Value,
-    WatchEvent, WorkerEntry, WorkerId,
+    DoneEvent, End, EventSink, Mooring, Observed, Owner, SessionHost, Settled, Shell, SurfaceSink,
+    Surfaced, Value, WatchEvent, WorkerEntry, WorkerId,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,14 +45,14 @@ where
 
     let WorkerParent { scope, group } = &shell.local.worker_parent;
     let node = scope.child();
-    // Session workers tell the session host, which outlives the run.
+    // Session workers surface to the session host, which outlives the run.
     let group = group.clone();
     // A session worker keeps no trail: it may outlive every `audit`.
     let (owner, surface, reported, policy) = if let Some(group) = &group {
         let policy = shell.local.audit.active_policy();
         (group.owner.into(), mooring.surface.clone(), None, policy)
     } else {
-        let loose = (mooring.session.clone()).map(|s| Arc::new(WorkerSurface(s)) as SurfaceSink);
+        let loose = (mooring.session.clone()).map(|s| Arc::new(ToSession(s)) as SurfaceSink);
         (Owner::Session, loose.clone(), loose, None)
     };
     let worker_mooring = mooring.for_thread(node.clone(), surface);
@@ -149,6 +148,15 @@ where
     Ok(handle)
 }
 
+/// The surface of a worker that can outlive the run.
+struct ToSession(Arc<dyn SessionHost>);
+
+impl EventSink for ToSession {
+    fn emit(&self, ev: Surfaced, scope: &Scope) {
+        let _ = self.0.deliver(scope, ev);
+    }
+}
+
 /// A watched worker's stream: its lines go to the session host, until a `race`
 /// that the worker lost mutes them.
 fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
@@ -157,7 +165,7 @@ fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
         line: Arc::new(move |scope, line| match &session {
             Some(session) if !handle.is_muted() => {
                 let (label, line) = (label.clone(), String::from_utf8_lossy(line).into_owned());
-                session.deliver(scope, vec![Surfaced::Watch(WatchEvent { label, line })])
+                session.deliver(scope, Surfaced::Watch(WatchEvent { label, line }))
             }
             _ => Ok(()),
         }),

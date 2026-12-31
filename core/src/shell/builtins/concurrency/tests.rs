@@ -159,14 +159,14 @@ fn done(surfaced: &Surfaced) -> Option<&DoneEvent> {
 /// says of a watched line.
 #[derive(Default)]
 struct Deferred {
-    batches: Mutex<Vec<Vec<Surfaced>>>,
+    delivered: Mutex<Vec<Surfaced>>,
     panics: Option<fn(&WatchEvent) -> Option<&'static str>>,
 }
 
 impl SessionHost for Deferred {
-    fn deliver(&self, _: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()> {
-        let line = batch.iter().find_map(watch).cloned();
-        self.batches.lock().unwrap().push(batch);
+    fn deliver(&self, _: &Scope, ev: Surfaced) -> std::io::Result<()> {
+        let line = watch(&ev).cloned();
+        self.delivered.lock().unwrap().push(ev);
         if let (Some(line), Some(panics)) = (line, self.panics)
             && let Some(message) = panics(&line)
         {
@@ -189,7 +189,7 @@ impl Deferred {
     /// What the first settled worker delivered before its `done`, and that `done`.
     fn settled(&self) -> (Vec<Surfaced>, DoneEvent) {
         eventually(WITHIN, || {
-            let mut told = self.batches.lock().unwrap().concat();
+            let mut told = self.delivered.lock().unwrap().clone();
             let at = told.iter().position(|ev| done(ev).is_some())?;
             let ended = done(&told[at])?.clone();
             told.truncate(at);
@@ -200,7 +200,7 @@ impl Deferred {
 
     /// The watched lines so far, as `label: line`.
     fn lines(&self) -> Vec<String> {
-        let surfaced = self.batches.lock().unwrap().concat();
+        let surfaced = self.delivered.lock().unwrap().clone();
         let lines = surfaced.iter().filter_map(watch);
         lines.map(|w| format!("{}: {}", w.label, w.line)).collect()
     }
@@ -663,7 +663,7 @@ fn a_session_workers_birth_is_announced_with_its_title() {
     }
     shell.session.workers.cancel_all();
     let announced = |title: &str| {
-        let surfaced = sink.batches.lock().unwrap().concat();
+        let surfaced = sink.delivered.lock().unwrap().clone();
         let dones = surfaced.iter().filter_map(done);
         dones.filter(|done| done.title == title).count()
     };
@@ -695,7 +695,7 @@ fn a_refused_birth_leaves_no_worker_and_no_announcement() {
         );
         assert!(shell.session.workers.is_drained() && shell.workers().is_empty());
         assert_eq!(shell.local.audit.close(trail), []);
-        assert!(sink.batches.lock().unwrap().is_empty());
+        assert!(sink.delivered.lock().unwrap().is_empty());
     }
 }
 
@@ -1090,7 +1090,7 @@ fn a_worker_delivers_as_it_goes_and_done_last() {
             .map(|(label, body)| (label.to_owned(), body.is_some()))
             .expect("a tagged outcome");
         assert_eq!(outcome, expected);
-        assert_eq!(sink.batches.lock().unwrap().len(), 2);
+        assert_eq!(sink.delivered.lock().unwrap().len(), 2);
     }
 }
 
@@ -1103,7 +1103,7 @@ fn a_session_host_cannot_hold_up_an_await() {
         release: Mutex<Option<mpsc::Receiver<()>>>,
     }
     impl SessionHost for Misbehaving {
-        fn deliver(&self, _: &Scope, _: Vec<Surfaced>) -> std::io::Result<()> {
+        fn deliver(&self, _: &Scope, _: Surfaced) -> std::io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             let release = self
                 .release

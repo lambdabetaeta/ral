@@ -215,19 +215,16 @@ fn worker_delivery_writes_effects_and_posts_endings_without_syncing() {
         [Mark::Raw { bytes }] => bytes.0.clone(),
         other => panic!("one raw mark: {other:?}"),
     };
-    let scope = SessionScope::default();
-    crate::agent::engine::session_host(agent.address(), 0, &agent.fleet)
-        .deliver(
-            &scope,
-            vec![
-                Surfaced::Script(card(b"before").encode()),
-                Surfaced::Done(done(1)),
-                Surfaced::Observed(Box::new(read.clone())),
-                Surfaced::Done(done(2)),
-                Surfaced::Script(card(b"after").encode()),
-            ],
-        )
-        .unwrap();
+    let host = crate::agent::engine::session_host(agent.address(), 0, &agent.fleet);
+    for value in [
+        Surfaced::Script(card(b"before").encode()),
+        Surfaced::Done(done(1)),
+        Surfaced::Observed(Box::new(read.clone())),
+        Surfaced::Done(done(2)),
+        Surfaced::Script(card(b"after").encode()),
+    ] {
+        host.deliver(&SessionScope::default(), value).unwrap();
+    }
     let commits = run_commits(&agent.fleet.log, Some(since));
     let rows: Vec<_> = commits.iter().flat_map(Commit::values).collect();
     assert!(
@@ -252,7 +249,7 @@ fn worker_delivery_writes_effects_and_posts_endings_without_syncing() {
 /// One line of a worker's, delivered to `sink`.
 fn say_a_card(sink: &Arc<dyn SessionHost>) {
     let card = Surfaced::Script(card_value(vec![]));
-    sink.deliver(&SessionScope::default(), vec![card]).unwrap();
+    sink.deliver(&SessionScope::default(), card).unwrap();
 }
 
 #[test]
@@ -303,7 +300,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             elapsed_ms: 1,
             outcome: ral_core::shell::runtime::Done::Ok(()),
         });
-        old.deliver(&SessionScope::default(), vec![ending]).unwrap();
+        old.deliver(&SessionScope::default(), ending).unwrap();
         let posted = *address.queued_posts().last().unwrap();
         assert_eq!(address.queued_posts(), [queued, vec![posted]].concat());
         let delivered = here(&run);
@@ -736,7 +733,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
                 elapsed_ms: 1,
                 outcome: ral_core::shell::runtime::Done::Ok(()),
             };
-            handle.post_ending(old_generation, done);
+            handle.worker(old_generation).post_ending(done);
             handle.say("during teardown").unwrap();
             release_old.send(()).unwrap();
         });

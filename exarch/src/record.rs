@@ -690,13 +690,13 @@ pub enum ViewEvent {
     /// one display content the protocol records cannot supply.
     Observation {
         value: FOValue,
-        /// Recorded from a background worker's surface batch.
+        /// Surfaced by a loose worker, so no call's.
         deferred: bool,
     },
     /// A change to one file from a write or edit.
     Change {
         change: Change,
-        /// Recorded from a background worker's surface batch.
+        /// Surfaced by a loose worker, so no call's.
         deferred: bool,
     },
     /// A render document a ral kit composed for the `surface` builtin: the

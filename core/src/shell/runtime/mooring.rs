@@ -8,8 +8,7 @@ use crate::protocol::TitlePolicy;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A sink for first-order host events. Loose workers use a bounded buffer for
-/// deferred delivery at completion.
+/// A sink for first-order host events.
 pub trait EventSink: Send + Sync {
     /// `scope` is the one whose stop ends a wait to show `ev`.
     fn emit(&self, ev: Surfaced, scope: &Scope);
@@ -39,12 +38,12 @@ pub type EnquiryHandler<'a> = dyn Fn(FOValue, &Scope) -> Result<FOValue, Error> 
 ///
 /// Where absent, a worker's surface is dropped.
 pub trait SessionHost: Send + Sync {
-    /// Deliver what a worker surfaces, as it happens: its effects, its watched
-    /// lines and at last its end. A wait here ends with `scope`, the worker's.
+    /// Deliver what a worker surfaces, as it happens: an effect, a watched line
+    /// or its end. A wait here ends with `scope`, the worker's.
     ///
     /// # Errors
     /// A line's write failed; a broken pipe says its reader has gone.
-    fn deliver(&self, scope: &Scope, batch: Vec<Surfaced>) -> std::io::Result<()>;
+    fn deliver(&self, scope: &Scope, ev: Surfaced) -> std::io::Result<()>;
 
     /// As [`EnquiryHandler`], for a worker or a stage, on its thread.
     ///
