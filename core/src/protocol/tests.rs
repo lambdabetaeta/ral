@@ -72,7 +72,9 @@ fn frames() -> Vec<Frame> {
         Frame::Session(SessionEvent::Attached),
         Frame::Session(SessionEvent::Ended),
         Frame::Session(SessionEvent::Refused(refusal.clone())),
-        Frame::Session(SessionEvent::DeferredSurface(vec![Surfaced::Overflow])),
+        Frame::Session(SessionEvent::DeferredSurface(vec![Surfaced::Script(
+            FOValue::Unit,
+        )])),
         Frame::Strike {
             dispatch: DispatchId(1),
             cause: CancelCause::TimedOut,

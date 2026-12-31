@@ -13,8 +13,6 @@ pub enum Surfaced {
     Notice(Notice),
     Done(DoneEvent),
     Watch(WatchEvent),
-    /// A worker surfaced more than is kept.
-    Overflow,
     /// The host's own builtins', in the host's own terms.
     Host(FOValue),
     Script(FOValue),

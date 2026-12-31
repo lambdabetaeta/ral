@@ -301,7 +301,7 @@ fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
         threads.spawn(|| {
             let mut babble = || {
                 let id = DispatchId(asked.load(order));
-                let event = Event::Surface(Surfaced::Overflow);
+                let event = Event::Surface(Surfaced::Script(FOValue::Unit));
                 babbling.write_frame(Frame::Event { id, event })
             };
             while babble().is_ok() {}

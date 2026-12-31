@@ -53,13 +53,8 @@ where
         let policy = shell.local.audit.active_policy();
         (group.owner.into(), mooring.surface.clone(), None, policy)
     } else {
-        let loose = (mooring.session.clone()).map(|s| Arc::new(WorkerSurface::new(s)));
-        (
-            Owner::Session,
-            loose.clone().map(|s| s as SurfaceSink),
-            loose,
-            None,
-        )
+        let loose = (mooring.session.clone()).map(|s| Arc::new(WorkerSurface(s)) as SurfaceSink);
+        (Owner::Session, loose.clone(), loose, None)
     };
     let worker_mooring = mooring.for_thread(node.clone(), surface);
     let (title, watched) = match birth {
@@ -128,7 +123,7 @@ where
                     elapsed_ms,
                     outcome,
                 };
-                surface.done(&child.scope, done);
+                surface.emit(Surfaced::Done(done), &child.scope);
             }
         })
         .inspect_err(|_| handle.claim_and_stop())?;

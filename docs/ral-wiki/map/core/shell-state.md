@@ -40,7 +40,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `concurrency/handle.rs` — `Handle::Live(HandleInner)` and `Handle::Withheld`. `HandleInner` wraps one `Arc<HandleData>` and exposes `id`, `title`, `started` and `home`. `CompletionPermit` publishes the ending; `Sample` describes the observed state; `pins_live_work` serves binding leases.
 - `concurrency/group.rs` — `WorkerParent` (parent scope and optional group), `WorkerGroup` (enrolment), `WorkerGroupOwner` and `WorkerGroupGuard` (teardown); `stop_and_drain`.
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
-- `concurrency/surface.rs` — `WorkerSurface`, a session worker's surface: each `Surfaced` handed to the session host as it happens, its end last; past the cap, one `Surfaced::Overflow` marks the cut.
+- `concurrency/surface.rs` — `WorkerSurface`, a session worker's surface: each `Surfaced` handed to the session host as it happens.
 - `concurrency/registry.rs` — `WorkerRegistry` and `WorkerRegistryHandle`, the per-session registry with its cap, retention and `Owned`/`Shared` teardown; `WorkerEntry` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`; `DoneEvent`, `WatchEvent`, `ReapNotice` in `fact/surfaced.rs`).
 - `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_worker_group`, the exit rule for gather and worker bodies.
 - `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`.

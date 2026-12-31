@@ -5,7 +5,7 @@
 ## Why
 
 - The live sink belongs to the run: a session worker outlives its run's report, and a card arriving after it would splice into sealed scrollback.
-- A session worker's mooring is rebuilt for its thread with a `WorkerSurface` as its surface: it hands each event to the session host, never to the run's sink, and past a fixed count only an overflow marker. Without a session host it has no surface and its events are dropped.
+- A session worker's mooring is rebuilt for its thread with a `WorkerSurface` as its surface: it hands each event to the session host, never to the run's sink. Without a session host it has no surface and its events are dropped.
 - `done` follows `CompletionPermit::finish`, so a host woken by it never sees the worker still `running` or `stopping`.
 - Nothing waits for the worker to end: what it did is told as it did it ([[invariants/an-effect-is-recorded-before-the-next-step|an-effect-is-recorded-before-the-next-step]]).
 - A group-owned child inherits its caller's surface and tells no `done` of its own. In a foreground gather that surface is the run's; within a session worker it is the worker's.

@@ -56,7 +56,7 @@ pub(crate) fn row(surfaced: Surfaced, deferred: bool) -> Option<SideRow> {
             let (names, idle_calls) = pruned.into_iter().map(|p| (p.name, p.idle_calls)).unzip();
             Forensic::Prune { names, idle_calls }.into()
         }
-        other @ (Surfaced::Watch(_) | Surfaced::Overflow) => card(printed_card(&other.encode())),
+        other @ Surfaced::Watch(_) => card(printed_card(&other.encode())),
     })
 }
 
