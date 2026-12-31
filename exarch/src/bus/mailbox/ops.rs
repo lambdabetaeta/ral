@@ -1,4 +1,4 @@
-//! One agent's operations on itself and on what it spawned: each locks once.
+//! One agent's operations on itself and on what it spawned: each decides under one lock.
 
 use super::super::emitter::rows_of;
 use super::super::live_agent::InHand;
@@ -172,7 +172,7 @@ impl AgentAddress {
         }
         let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
         let told = live.surfaced.values().any(Option::is_none);
-        // With nothing unread, a delivery of any size is kept.
+        // With nothing unread, a delivery of any size is kept; later, a smaller one may still fit.
         if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
             if !told {
                 let shown = Forensic::SystemNote {

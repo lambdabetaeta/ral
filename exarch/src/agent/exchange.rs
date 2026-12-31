@@ -1,7 +1,7 @@
 //! One prompt run to quiescence against the provider.
 //!
 //! [`Agent::deliberate`] drives one round-trip at a time until the model
-//! stops calling tools.  The context is judged before every request, by
+//! stops calling tools.  The context is judged before every request but a retry, by
 //! [`judge`](super::gauge::judge); the standing-condition warnings are notices
 //! at a tool boundary.
 //! The owner loop runs one exchange per accepted input.

@@ -461,7 +461,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         grandchild.say("human follow-up").unwrap();
         stop_grandchild(
             &mut enquiries,
-            Ok("its current exchange is cancelled; its own agents work on"),
+            Ok("its current job is cancelled; its own agents work on"),
         );
         let audit = enquiries.audit().unwrap();
         assert!(

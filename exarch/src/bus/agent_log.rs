@@ -35,7 +35,7 @@ pub enum Uncommitted {
     /// Refused as written: nothing was recorded and the session is usable.
     #[error("{0}")]
     Refused(ContextFailure),
-    /// The writer failed: the session has ended.
+    /// The writer failed, or the agent has ended.
     #[error("{0}")]
     Unavailable(Unavailable),
 }

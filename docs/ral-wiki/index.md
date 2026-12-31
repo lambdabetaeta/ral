@@ -139,7 +139,9 @@ Six layers, each with a different relationship to staleness:
 ### Types and evaluation
 
 - [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]] — A bare command head resolves to its lexical binding, else its handler, else a PATH program; a binding is chosen lexically and reads no host state.
+- [[invariants/a-booking-lives-in-the-log-alone|a-booking-lives-in-the-log-alone]] — A booked wakeup is a row of the log with no timer beside it, fired by its agent's own loop.
 - [[invariants/a-boundary-returns-data|a-boundary-returns-data]] — Every boundary builtin declares a result that is first-order data at every depth and weak, so decoded data is never a function or handle.
+- [[invariants/an-effect-is-recorded-before-the-next-step|an-effect-is-recorded-before-the-next-step]] — Whoever first holds a surfaced effect tells it before doing anything else, and a call that is accounted for hears no more.
 - [[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]] — The result of a boundary has the kind `nonunit`, so a program that needs it to be `()` is refused before it runs.
 - [[invariants/a-redirect-or-a-pipe-acts-on-a-computation|a-redirect-or-a-pipe-acts-on-a-computation]] — A redirect on a value, or a `|` into or out of one that forces nothing, is refused before anything runs.
 - [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]] — Only a thunk carries an environment, restricted at formation to the names its body mentions; containers hold evaluated values directly and retain no parent environment.

@@ -170,7 +170,7 @@ impl ShellLocation {
 }
 
 /// One act of the run. `closed` holds the proper open descendants of the
-/// closing agent, deepest first.
+/// closing agent, children before their parents.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {

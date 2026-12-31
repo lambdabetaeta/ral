@@ -290,7 +290,7 @@ pub enum RosterState {
     Busy,
     /// Working only in the sense of holding for a busy child of its own.
     WaitingOnAgents,
-    /// Parked holding a reply its spawner has yet to fetch.
+    /// Parked, having replied.
     Replied,
     /// Parked with no reply — a child a human is talking to.
     Waiting,

@@ -4,7 +4,7 @@
 
 ## Why
 
-- Whatever crosses agents, changes a life, fires a schedule, stages a seed or reopens a session is a `Decision`; `closed` names the proper open descendants, deepest first.
+- Whatever crosses agents, changes a life, fires a schedule, stages a seed or reopens a session is a `Decision`; `closed` names the proper open descendants, children before their parents.
 - A birth is one decision whose kind (helper, `/new` or `/branch`) fixes the child's lineage and what it carries, so no line can state one that contradicts it. The child's head row and the forest take their lineage from it.
 - `LocalRow` has no inheritance, import, clear or session boundary. A local withdrawal names only human, surface and wakeup posts, and only a root books a provider reset.
 - One `Line::apply` serves the live append, the scan and recovery's draft, and `Line::project` is a function of the line alone.

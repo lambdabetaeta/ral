@@ -53,7 +53,7 @@ pub(crate) fn surface_notice(done: Option<&DoneEvent>) -> String {
             format!(
                 "errand #{} ({}) finished after {} ({how}){detail}. If you kept its handle and \
                  the result is still unclaimed, `await $h` replays its output and returns its \
-                 result. `workers` shows current status; an ID cannot recover a handle.",
+                 result, or its failure. `workers` shows current status; an ID cannot recover a handle.",
                 done.id.0,
                 done.title,
                 crate::clock::took(Duration::from_millis(done.elapsed_ms)),

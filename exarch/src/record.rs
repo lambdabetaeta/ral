@@ -2,7 +2,7 @@
 //! projection onto one agent.
 //!
 //! A `Record` is one of four classes: [`Transcript`] (verbatim payloads the
-//! context folds), [`Control`] (the mail, schedules and model), [`ViewEvent`]
+//! context folds), [`Control`] (mail, schedules, model, pins and what else a resume needs), [`ViewEvent`]
 //! (presentation), and [`Forensic`] (evidence and diagnostics; it folds nothing). Nothing
 //! outside this module tree reads physical lines.
 //!

@@ -42,7 +42,9 @@ pub(crate) enum EditFailure {
 pub(crate) enum LiteralMiss {
     #[error(", and FROM carries a literal backslash escape")]
     Escapes,
-    #[error(", but line {0} matches FROM's first non-empty line apart from leading whitespace")]
+    #[error(
+        ", but line {0} matches FROM's first non-empty line apart from the white space around it"
+    )]
     Indentation(Count),
     #[error("")]
     Absent,
@@ -59,7 +61,7 @@ impl EditFailure {
             }
             Self::NoLiteralMatch { evidence, .. } => match evidence {
                 LiteralMiss::Escapes => {
-                    "ral strings are verbatim: write real newlines inside a raw #'…'# string, not literal backslash escapes"
+                    "single-quoted ral strings are verbatim: write real newlines inside a raw #'…'# string, not literal backslash escapes"
                 }
                 LiteralMiss::Indentation(_) => {
                     "copy the exact text, indentation included, from view-text-around"

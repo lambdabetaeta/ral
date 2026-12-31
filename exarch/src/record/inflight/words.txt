@@ -122,16 +122,16 @@ gave the user 'poster.pdf'
 
 ## surface_notice
 errand finished.
-errand #4 (tests) finished after 47 secs (returned). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (failed): exited with status 101. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (ran `exit 3`). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (its reader ended). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (interrupted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (cancelled). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (timed out). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (terminated). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (aborted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
-errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (returned). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (failed): exited with status 101. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (ran `exit 3`). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (its reader ended). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (interrupted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (cancelled). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (timed out). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (terminated). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (aborted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result, or its failure. `workers` shows current status; an ID cannot recover a handle.
 
 ## notice
 [agent 'hunter' replied after 1 min 12 secs: run `` exarch-agents `await 'hunter' `` for its reply]

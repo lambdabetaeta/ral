@@ -1,4 +1,4 @@
-//! `ral` — the tool every agent is offered: evaluate ral source against the
+//! `ral` — the tool an agent with tools is offered: evaluate ral source against the
 //! session's live shell, synchronously. Malformed input never reaches it.
 
 use super::{input_error, required_str};

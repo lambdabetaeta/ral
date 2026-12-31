@@ -1,0 +1,19 @@
+# An effect is recorded before the next step
+
+**Whoever first holds an effect that a run surfaces tells it before doing anything else.**
+
+## Why
+
+- A run that is quit, or whose process ends, has already said what it wrote and ran; queued, its effects were thrown away, and a resume said that it recorded none.
+- A worker's write stands before what it asks next, for in process the thread that did it tells it, and over a socket the reader does, which queues none.
+- Once a call is accounted for, its listener is deaf: a worker that outlives the call lays no effect at the next one's feet.
+- A row is appended, not certified: this is order, and evidence that reached the surviving log, not a promise against a power cut.
+
+## Where
+
+- `Host::listener` and `EventSink` (`core/src/carrier.rs`, `core/src/shell/runtime/mooring.rs`), `Line::deliver` (`core/src/carrier/socket/line.rs`), `SurfaceApplier` (`exarch/src/shell_eval/surface.rs`).
+- Witnesses: `a_run_in_this_process_is_heard_as_it_goes` (`core/src/carrier/identity/tests.rs`), `a_call_that_is_accounted_for_hears_no_more` (`exarch/src/shell_eval/tests.rs`).
+
+## See also
+
+[[replaying-the-log-rebuilds-the-live-state]].
