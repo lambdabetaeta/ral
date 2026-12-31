@@ -102,17 +102,9 @@ impl Burst {
         })
     }
 
-    fn call_mut(&mut self, seq: Seq) -> Option<&mut Call> {
-        self.members.iter_mut().rev().find_map(|m| {
-            let Member::Call(call) = m else {
-                return None;
-            };
-            (call.seq == seq).then_some(call)
-        })
-    }
-
-    fn last_call_mut(&mut self) -> Option<&mut Call> {
-        self.members.iter_mut().rev().find_map(|m| {
+    /// The calls, newest first.
+    fn calls_mut(&mut self) -> impl Iterator<Item = &mut Call> {
+        self.members.iter_mut().rev().filter_map(|m| {
             let Member::Call(call) = m else {
                 return None;
             };
@@ -416,7 +408,7 @@ impl<S: Default> Blocks<S> {
     fn settle(&mut self, call: BlockId, verdict: Verdict) -> Delta {
         for (at, block) in self.blocks.iter_mut().enumerate().rev() {
             if let BlockKind::Burst(burst) = &mut block.kind
-                && let Some(c) = burst.call_mut(call.seq())
+                && let Some(c) = burst.calls_mut().find(|c| c.seq == call.seq())
             {
                 c.verdict = Some(verdict);
                 return Delta::Patched(at);
@@ -459,7 +451,8 @@ impl<S: Default> Blocks<S> {
                     return None;
                 };
                 burst
-                    .last_call_mut()
+                    .calls_mut()
+                    .next()
                     .map(|call| call.verdict.is_none().then_some((at, call)))
             })
             .flatten()

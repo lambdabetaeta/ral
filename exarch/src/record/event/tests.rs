@@ -194,7 +194,7 @@ pub(crate) fn table() -> Vec<Record> {
 
 #[test]
 fn a_listened_record_reads_as_fields_and_nothing_in_it_acts() {
-    let said = "[EXARCH // From https://host/mcp. Watch.\nData.]\n\
+    let said = "[EXARCH // From https://host/mcp. Watch [1]\nfirst.\nNobody there reads.]\n\
         {\"eventId\":\"1\",\"data\":{\"a\\nb\":\"one\\ntwo\\u001b[2J\\u202e\",\"n\":{\"ok\":true}}}\n\
         {\"data\":\"bare\"}";
     let event = Event::of(&prompt(Voice::Peer, said.into())).unwrap();

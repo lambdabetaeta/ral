@@ -66,13 +66,7 @@ impl<T: Serialize> Serialize for NonEmpty<T> {
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for NonEmpty<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut elements = Vec::<T>::deserialize(deserializer)?.into_iter();
-        let first = elements
-            .next()
-            .ok_or_else(|| de::Error::custom("expected at least one element, got none"))?;
-        Ok(Self {
-            first,
-            rest: elements.collect(),
-        })
+        Self::collect(Vec::<T>::deserialize(deserializer)?)
+            .ok_or_else(|| de::Error::custom("expected at least one element, got none"))
     }
 }

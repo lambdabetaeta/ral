@@ -342,8 +342,10 @@ pub(crate) fn listed<'a>(posts: impl Iterator<Item = (PostId, &'a Post)>) -> Vec
 /// The server, and the events a line each, of what a listener reads. No event holds a line break,
 /// so none can pose as the frame.
 pub(crate) fn read_events(text: &str) -> Option<(&str, &str)> {
-    let (frame, events) = text.strip_prefix("[EXARCH // From ")?.split_once("]\n")?;
-    Some((frame.split_once(". ")?.0, events))
+    let frame = text.strip_prefix("[EXARCH // From ")?;
+    // What a server is asked for may itself hold a `]`.
+    let (asked, rest) = frame.split_once("\nNobody there reads")?;
+    Some((asked.split_once(". ")?.0, rest.split_once("]\n")?.1))
 }
 
 /// A wakeup as its agent reads it, `when` being its trigger or the time it

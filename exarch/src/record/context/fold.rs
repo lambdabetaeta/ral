@@ -188,9 +188,10 @@ impl Context {
             )
         })?;
         match placement(protocol) {
-            Some(TurnPlacement::Opened { id, .. }) if id <= self.last => {
+            Some(TurnPlacement::Opened { id, .. }) if id != self.next_id() => {
                 return Err(format!(
-                    "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
+                    "record {n}: field `turn` is {id}, but it opens the next turn, {}; was record.jsonl hand-edited?",
+                    self.next_id()
                 ));
             }
             Some(TurnPlacement::Newest) if !self.extensible() => {
@@ -204,14 +205,6 @@ impl Context {
                 });
             }
             Some(TurnPlacement::Opened { .. } | TurnPlacement::Newest) | None => {}
-        }
-        if let Transcript::Resumed { turn, .. } = protocol
-            && *turn != self.next_id()
-        {
-            return Err(format!(
-                "record {n}: the resume's field `turn` is {turn}, but it opens the next turn, {}; was record.jsonl hand-edited?",
-                self.next_id()
-            ));
         }
         if let Transcript::Rewound { anchor } = protocol {
             self.rewindable(*anchor).map_err(|why| why.to_string())?;

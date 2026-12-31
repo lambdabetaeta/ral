@@ -419,21 +419,9 @@ fn message_label(message: &ChatMessage) -> String {
 /// The intent a call-first message declared: the first tool call's `description`
 /// argument — the one field a tool schema reserves for what the call is for.
 fn message_intent(message: &ChatMessage) -> String {
-    message
-        .content
-        .iter()
-        .find_map(|part| match part {
-            ContentPart::ToolCall(call) => call
-                .fn_arguments
-                .get("description")
-                .and_then(serde_json::Value::as_str),
-            ContentPart::Text(_)
-            | ContentPart::ToolResponse(_)
-            | ContentPart::ReasoningContent(_)
-            | ContentPart::Binary(_)
-            | ContentPart::Custom(_)
-            | ContentPart::ThoughtSignature(_) => None,
-        })
+    (message.content.iter())
+        .filter_map(ContentPart::as_tool_call)
+        .find_map(|call| call.fn_arguments.get("description")?.as_str())
         .unwrap_or_default()
         .to_string()
 }

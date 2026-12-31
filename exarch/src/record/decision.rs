@@ -276,15 +276,15 @@ impl Line {
         }
     }
 
-    /// The agent born on this line, whose transcript rows open its context, and
-    /// its start.
-    pub(crate) fn newborn(&self) -> Option<(AgentId, &Started)> {
+    /// The agent born on this line, whose transcript rows open its context, its
+    /// start, and whose context it opens with.
+    pub(crate) fn newborn(&self) -> Option<(AgentId, &Started, Option<AgentId>)> {
         let Self::Decision(decision) = self else {
             return None;
         };
         match decision {
-            Decision::Start { started, .. } => Some((AgentId::new(0), started)),
-            Decision::Birth(birth) => Some((birth.child, &birth.started)),
+            Decision::Start { started, .. } => Some((AgentId::new(0), started, None)),
+            Decision::Birth(birth) => Some((birth.child, &birth.started, birth.inherits_from())),
             Decision::Post { .. }
             | Decision::Pay { .. }
             | Decision::Close { .. }
@@ -294,14 +294,6 @@ impl Line {
             | Decision::Fire { .. }
             | Decision::Stage(_)
             | Decision::Open { .. } => None,
-        }
-    }
-
-    /// The agent whose context a child born on this line opens with.
-    pub(crate) fn inherits_from(&self) -> Option<AgentId> {
-        match self {
-            Self::Decision(Decision::Birth(birth)) => birth.inherits_from(),
-            Self::Decision(_) | Self::Local { .. } => None,
         }
     }
 
@@ -846,12 +838,10 @@ impl LineEffect {
         // A helper stays in its actor's tree; a human's child starts its own.
         let root = birth.lineage().parent().map_or(child, |_| root);
         self.newborn(pre, child, birth.lineage(), started, root)?;
+        let _ = self.touch(pre, actor)?;
         match kind {
-            BirthKind::Helper { .. } => {
-                let _ = self.touch(pre, actor)?;
-            }
+            BirthKind::Helper { .. } => {}
             BirthKind::Listener(on) => {
-                let _ = self.touch(pre, actor)?;
                 let born = self.touched.get_mut(&child).expect("just born");
                 born.listening = Some(Listening::clone(on));
             }
@@ -877,7 +867,7 @@ impl LineEffect {
                     return Err(pre.refuse("the birth name differs from the requested name"));
                 }
                 let parent = pre.node(actor)?.lineage.parent();
-                let (_, state) = self.touch(pre, actor)?;
+                let state = self.touched.get_mut(&actor).expect("just touched");
                 state
                     .mail
                     .take_one(*command, parent)

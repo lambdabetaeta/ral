@@ -7,7 +7,7 @@ use crate::failure::{GistFault, TurnSpan};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound::{Excluded, Included};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::Arc;
 
 /// The most nodes a gist opens into.
@@ -159,9 +159,9 @@ impl Tree {
         within: Span,
         wanted: impl Fn(Span, &Gist) -> bool,
     ) -> impl Iterator<Item = Node<'_>> {
-        let mut next = within.from();
+        let mut next = Included(within.from());
         std::iter::from_fn(move || {
-            let (&id, turn) = self.turns.range(next..).next()?;
+            let (&id, turn) = self.turns.range((next, Unbounded)).next()?;
             if id > within.to() {
                 return None;
             }
@@ -171,7 +171,7 @@ impl Tree {
                 .map(|(&key, gist)| (stretch(key), gist))
                 .find(|&(span, gist)| wanted(span, gist))
                 .map_or(Node::Turn(turn), |(span, gist)| Node::Gist(span, gist));
-            next = node.span().to().saturating_add(1);
+            next = Excluded(node.span().to());
             Some(node)
         })
     }

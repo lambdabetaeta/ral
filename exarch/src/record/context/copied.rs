@@ -85,10 +85,11 @@ impl Tree {
                 .last()
         };
         let prompt = newest(Kind::Person).or_else(|| newest(Kind::Message));
-        let lines = chunk
-            .iter()
-            .filter(|node| prompt.is_none_or(|turn| node.span != Span::single(turn.id)))
-            .map(|node| node.line.as_str());
+        // A gist under this one may open with the prompt's own line.
+        let said = prompt.map(|turn| opening_line(&turn.opening));
+        let lines = (chunk.iter())
+            .map(|node| node.line.as_str())
+            .filter(|&line| said.as_deref() != Some(line));
         let text: Vec<_> = prompt
             .map(|turn| turn.opening.as_str())
             .into_iter()

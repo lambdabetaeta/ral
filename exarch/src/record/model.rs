@@ -22,10 +22,8 @@ impl Model {
         &self.selected.model
     }
     pub fn window(&self) -> Option<u64> {
-        match (self.selected.context_window, self.narrowed) {
-            (Some(listed), Some(narrowed)) => Some(listed.min(narrowed)),
-            (listed, narrowed) => listed.or(narrowed),
-        }
+        // A limit is only taken where it is below the listed one.
+        self.narrowed.or(self.selected.context_window)
     }
 
     /// `model` is the model in force, and `limit` tightens what is known of its window.

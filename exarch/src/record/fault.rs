@@ -81,8 +81,9 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
         ProviderError::Api { model, cause } | ProviderError::TooLarge { model, cause } => {
             let mut fs: Vec<Field> = e.status().map(status_field).into_iter().collect();
             fs.push(field("model", model.clone()));
-            match e.body() {
-                Some(body) => fs.extend(body_fields(&body, &[])),
+            let told = e.body().map(|body| body_fields(&body, &[]));
+            match told.filter(|fields| !fields.is_empty()) {
+                Some(fields) => fs.extend(fields),
                 None => fs.push(field(
                     "message",
                     cause
@@ -113,9 +114,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                 e.body()
                     .as_deref()
                     .filter(|_| limit.is_none())
-                    .and_then(response::error_object)
-                    .and_then(|o| o.get("message"))
-                    .and_then(value_display)
+                    .and_then(response::message)
                     .map(|m| field("message", m)),
             ]
             .into_iter()
@@ -145,10 +144,9 @@ fn status_field(status: u16) -> Field {
 /// A failure's body fields, the `consumed` keys its dedicated fields already
 /// carry suppressed; the free-text `cause` when there is no body.
 fn body_or_cause(body: Option<&Value>, consumed: &[&str], cause: &str) -> Vec<Field> {
-    match body {
-        Some(b) => body_fields(b, consumed),
-        None => vec![field("cause", prettify(cause))],
-    }
+    body.map(|b| body_fields(b, consumed))
+        .filter(|fields| !fields.is_empty())
+        .unwrap_or_else(|| vec![field("cause", prettify(cause))])
 }
 
 /// One JSON value as the text a field row shows, syntax stripped.  `Null`

@@ -533,7 +533,7 @@ fn a_resume_must_be_fresh() {
     let mut context = exchanges(1);
     assert!(matches!(
         step(&mut context, Transcript::Resumed { turn: 2, note: "again".into(), received: String::new() }),
-        Err(Refusal { reason, .. }) if reason.contains("moved past")
+        Err(Refusal { reason, .. }) if reason.contains("the next turn, 3")
     ));
     step(
         &mut context,

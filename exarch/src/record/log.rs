@@ -509,9 +509,6 @@ impl Ledger {
         if let Some(post) = stepped.posting {
             let _ = self.posts.insert(PostId::at(written.commit), post);
         }
-        for commit in commits {
-            self.usage += commit.usage();
-        }
         for row in commits.iter().flat_map(Commit::records) {
             let agent = row.agent();
             match row.value() {
@@ -527,6 +524,7 @@ impl Ledger {
                 Record::Control(Control::SessionClosed | Control::SessionResumed { .. }) => {
                     self.usage.unreported += u32::from(self.asking.remove(&agent));
                 }
+                Record::Forensic(Forensic::UsageDelta { usage, .. }) => self.usage += *usage,
                 Record::Transcript(_)
                 | Record::Control(_)
                 | Record::Display(_)
@@ -587,12 +585,12 @@ impl Replay {
         let (act, at) = (line.line(), line.at_unix_ms());
         let newborn = act.newborn();
         let commits = self.ledger.accept(line, |_, _| {})?;
-        if let Some((id, started)) = newborn {
+        if let Some((id, started, inherits)) = newborn {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
             let rows = rows.flat_map(Commit::records);
             // A birth shows its actor no transcript row, so this is the
             // actor's context as it stood before the line.
-            let actor = act.inherits_from().map(|actor| &self.contexts[&actor]);
+            let actor = inherits.map(|actor| &self.contexts[&actor]);
             let began = started.began.as_deref();
             let context = Context::born(id, self.run_dir.clone(), rows, actor, began)?;
             let _ = self.contexts.insert(id, context);
@@ -623,7 +621,7 @@ impl Replay {
                 }
             }
             let id = commit.agent();
-            if newborn.is_none_or(|(born, _)| born != id)
+            if newborn.is_none_or(|(born, ..)| born != id)
                 && let Some(context) = self.contexts.get_mut(&id)
             {
                 fold_transcripts(context, commit.records())?;
@@ -872,7 +870,7 @@ impl Log {
         let (bytes, sealed) =
             seal_next(self.ledger.written, line, at).map_err(AppendError::Failed)?;
         let records = sealed.records();
-        let newborn = sealed.line.newborn().map(|(id, _)| id);
+        let newborn = sealed.line.newborn().map(|(id, ..)| id);
         let transcripts: Vec<_> = records
             .iter()
             .filter(|record| Some(record.agent()) != newborn)

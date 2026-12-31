@@ -1374,16 +1374,6 @@ impl Commit {
             )
         })
     }
-    /// Total usage recorded in the slice.
-    pub(crate) fn usage(&self) -> Usage {
-        let mut total = Usage::default();
-        for record in &self.0 {
-            if let Record::Forensic(Forensic::UsageDelta { usage, .. }) = record.value() {
-                total += *usage;
-            }
-        }
-        total
-    }
     #[cfg(test)]
     pub(crate) fn values(&self) -> Vec<&Record> {
         self.0.iter().map(Recorded::value).collect()

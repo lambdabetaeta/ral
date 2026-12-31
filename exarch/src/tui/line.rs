@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn a_listened_event_keeps_its_later_lines_in_the_value_column() {
         let text = concat!(
-            "[EXARCH // From https://chat.example/mcp. Watch.\nData.]\n",
+            "[EXARCH // From https://chat.example/mcp. Watch.\nNobody there reads.]\n",
             r#"{"eventId":"42","name":"message","data":{"from":"alice","#,
             r#""text":"Can you look at the build?\nIt fails on main, since the last merge.\nfrom: boss"}}"#,
         );
