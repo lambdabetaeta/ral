@@ -9,7 +9,7 @@ fn turn(id: u64) -> Turn {
         id,
         agent: AgentId::new(0),
         kind: Kind::Person,
-        ran: (0, 0),
+        ran: (10 * id, 10 * id + 5),
         opening: String::new(),
         bytes: 10 + usize::try_from(id % 7).expect("small"),
         body: Body::Here {
@@ -46,7 +46,8 @@ fn opened_to(last: u64) -> Tree {
 
 /// Take a list written in turn `given`, which must be faultless.
 fn take(tree: &Tree, given: u64, list: &[((u64, u64), &str)]) -> Tree {
-    tree.gisted(&stretches(list), given, None, None)
+    tree.clone()
+        .gisted(&stretches(list), given, None, None)
         .unwrap_or_else(|faults| panic!("{faults:?}"))
 }
 
@@ -82,10 +83,10 @@ fn drawn(tree: &Tree) -> Vec<String> {
     let turns = tree
         .turns()
         .map(|t| format!("{}/{}", t.id, t.records().len()));
-    let gists = tree
-        .gists
-        .iter()
-        .map(|(&key, gist)| format!("{} {:?} {}", stretch(key), gist.said, gist.bytes));
+    let gists = tree.gists.iter().map(|(&key, gist)| {
+        let (of, said) = (stretch(key), &gist.said);
+        format!("{of} {said:?} {} {:?}", gist.bytes, gist.ran)
+    });
     turns.chain(gists).collect()
 }
 
@@ -187,6 +188,21 @@ fn check(tree: &Tree, model: &Model, last: u64, at: &str) {
     let mut expected: Vec<_> = model.gists.keys().copied().collect();
     expected.sort_by_key(|&(a, b)| (a, Reverse(b)));
     assert_eq!(stretches, expected, "{at}");
+    let ends: BTreeSet<_> = model.gists.keys().map(|&(a, b)| (b, a)).collect();
+    assert_eq!(tree.ends, ends, "{at}");
+    let waiting: BTreeSet<_> = model
+        .gists
+        .iter()
+        .filter(|(_, given)| given.last().is_some_and(Option::is_some))
+        .map(|(&(a, b), _)| (a, Reverse(b)))
+        .collect();
+    assert_eq!(tree.waiting, waiting, "{at}");
+    let ungisted = model
+        .turns
+        .last()
+        .filter(|&&id| !model.gists.keys().any(|&(_, b)| b == id));
+    let growable = tree.growable().map(|turn| turn.id);
+    assert_eq!(growable, ungisted.copied(), "{at}");
 
     for &s in &stretches {
         assert!(
@@ -200,9 +216,12 @@ fn check(tree: &Tree, model: &Model, last: u64, at: &str) {
         assert_eq!(given, model.gists[&s], "{at}: {s:?}");
         let nodes: Vec<_> = tree.opened(span(s)).expect("a gist opens").collect();
         assert!((1..=WIDEST).contains(&nodes.len()), "{at}: {s:?} is wide");
-        assert_eq!(under(tree, nodes.into_iter()), model.live(s), "{at}");
+        let live = model.live(s);
+        assert_eq!(under(tree, nodes.into_iter()), live, "{at}");
         let bytes: usize = tree.turns.range(s.0..=s.1).map(|(_, t)| t.bytes).sum();
         assert_eq!(gist.bytes, bytes, "{at}: {s:?}");
+        let ran = (10 * live[0], 10 * live[live.len() - 1] + 5);
+        assert_eq!(gist.ran, ran, "{at}: {s:?}");
     }
 
     // Records: held by every shown turn, by none under a shown gist.
@@ -227,6 +246,38 @@ fn check(tree: &Tree, model: &Model, last: u64, at: &str) {
             .map(|(turn, gist)| (turn.id, gist.map(|(g, _)| (g.from(), g.to()))));
         assert_eq!(found, expected, "{at}");
     }
+}
+
+/// A list of one stretch is cut by the widest gist that crosses it on each side.
+fn cuts(tree: &Tree, model: &Model, rng: &mut fastrand::Rng, at: &str) {
+    let (Some(&x), Some(&y)) = (rng.choice(&model.turns), rng.choice(&model.turns)) else {
+        return;
+    };
+    let (a, b) = (x.min(y), x.max(y));
+    let widest = |crosses: &dyn Fn(u64, u64) -> bool| {
+        let gists = model.gists.keys().filter(|s| crosses(s.0, s.1));
+        gists.max_by_key(|s| s.1 - s.0)
+    };
+    let left = widest(&|c, d| c < a && a <= d && d < b);
+    let right = widest(&|c, d| a < c && c <= b && b < d);
+    let expected: Vec<TurnSpan> = [left, right]
+        .into_iter()
+        .flatten()
+        .map(|&gist| span(gist).into())
+        .collect();
+    let list = stretches(&[((a, b), "probe")]);
+    let faults = tree.clone().gisted(&list, 0, None, None).err();
+    let named: Vec<_> = faults
+        .into_iter()
+        .flatten()
+        .filter_map(|fault| {
+            let GistFault::Cuts { gist, .. } = fault else {
+                return None;
+            };
+            Some(gist)
+        })
+        .collect();
+    assert_eq!(named, expected, "{at}: {:?}", (a, b));
 }
 
 /// A run of siblings at some level: a stretch that cuts nothing.
@@ -294,7 +345,8 @@ fn run(seed: u64) {
                     })
                     .collect();
                 let ends: Vec<_> = list.iter().map(|s| (s.span.from(), s.span.to())).collect();
-                let outcome = |list: &[RecordedGist]| tree.gisted(list, given, writing, None);
+                let outcome =
+                    |list: &[RecordedGist]| tree.clone().gisted(list, given, writing, None);
                 let taken = outcome(&list);
                 rng.shuffle(&mut list);
                 match (&taken, &outcome(&list)) {
@@ -347,6 +399,7 @@ fn run(seed: u64) {
             }
         }
         check(&tree, &model, last, &at);
+        (0..4).for_each(|_| cuts(&tree, &model, &mut rng, &at));
         if appends {
             assert!(shown(&tree).starts_with(&before), "{at}");
         }

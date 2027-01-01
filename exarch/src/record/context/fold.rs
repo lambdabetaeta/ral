@@ -1,11 +1,10 @@
 //! Transcript transitions, folds and withdrawal.
 
 use super::state::{State, resting, transition};
-use super::tree::Tree;
 use super::{
     Body, Context, RecordedGist, Turn, TurnPlacement, checked_call_ids, placement, weight,
 };
-use crate::failure::{ContextFailure, ContextOperation, GistFault};
+use crate::failure::{ContextFailure, ContextOperation};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     Authored, BlockId, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record, Recorded,
@@ -48,9 +47,9 @@ impl Context {
         let Some(first) = rows.next() else {
             return Ok(());
         };
-        if rows.peek().is_none() {
+        if rows.peek().is_none() && !matches!(first.value(), Transcript::Gisted { .. }) {
             return self
-                .check(&first)
+                .admit(&first)
                 .map(drop)
                 .map_err(|why| Refusal::at(first.locus().seq(), why));
         }
@@ -76,22 +75,22 @@ impl Context {
     ) -> Result<Vec<RecordedGist>, ContextFailure> {
         let mut filled = Vec::new();
         let _ = self
-            .gisted(gists, fill.then_some(&mut filled))
+            .tree
+            .clone()
+            .gisted(
+                gists,
+                self.current_turn().unwrap_or_default(),
+                self.unclosed_turn(),
+                fill.then_some(&mut filled),
+            )
             .map_err(ContextFailure::Gists)?;
         Ok(filled)
     }
 
-    fn gisted(
-        &self,
-        gists: &NonEmpty<RecordedGist>,
-        fill: Option<&mut Vec<RecordedGist>>,
-    ) -> Result<Tree, Vec<GistFault>> {
-        let given = self.current_turn().unwrap_or_default();
-        self.tree.gisted(gists, given, self.unclosed_turn(), fill)
-    }
-
+    /// A refused list takes the tree with it, so the context must then be given
+    /// up; any other refusal changes nothing.
     pub(crate) fn step_transcript(&mut self, record: Recorded<Transcript>) -> Result<(), String> {
-        let (mut state, gisted) = self.check(&record)?;
+        let mut state = self.admit(&record)?;
         let index = self.len;
         let at = record.at_unix_ms();
         let protocol = record.value();
@@ -101,8 +100,17 @@ impl Context {
                 self.tree.fold(0);
                 self.answered_at = None;
             }
-            Transcript::Gisted { .. } => {
-                self.tree = gisted.expect("a checked list has its tree");
+            Transcript::Gisted { gists } => {
+                let given = self.current_turn().unwrap_or_default();
+                let writing = self.unclosed_turn();
+                self.tree = std::mem::take(&mut self.tree)
+                    .gisted(gists, given, writing, None)
+                    .map_err(|faults| {
+                        format!(
+                            "record {} gives gists that no live session could: {faults:?}; was record.jsonl hand-edited?",
+                            index + 1
+                        )
+                    })?;
             }
             Transcript::Folded { from } => {
                 self.tree.fold(*from);
@@ -172,9 +180,9 @@ impl Context {
         Ok(())
     }
 
-    /// What no live session could have written here; else where the protocol
-    /// goes, and the tree a list of gists makes.
-    fn check(&self, record: &Recorded<Transcript>) -> Result<(State, Option<Tree>), String> {
+    /// What no live session could have written here, a list's faults aside; else
+    /// where the protocol goes.
+    fn admit(&self, record: &Recorded<Transcript>) -> Result<State, String> {
         let n = self.len + 1;
         let protocol = record.value();
         let state = transition(&self.state, record).ok_or_else(|| {
@@ -209,16 +217,7 @@ impl Context {
         if let Transcript::Rewound { anchor } = protocol {
             self.rewindable(*anchor).map_err(|why| why.to_string())?;
         }
-        let gisted = if let Transcript::Gisted { gists } = protocol {
-            Some(self.gisted(gists, None).map_err(|faults| {
-                format!(
-                    "record {n} gives gists that no live session could: {faults:?}; was record.jsonl hand-edited?"
-                )
-            })?)
-        } else {
-            None
-        };
-        Ok((state, gisted))
+        Ok(state)
     }
 }
 

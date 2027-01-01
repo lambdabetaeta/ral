@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a20913dfd
-verified_at_date: 2026-12-30
+verified_at_commit: fcf9d7970
+verified_at_date: 2027-01-01
 anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, Context::halving, Agent::due_fold, judge, Context::outline, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
 
@@ -23,19 +23,20 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 2. One step admits, then applies
 
-- `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
+- `Context::step_transcript` admits a record before applying it, except a list of gists, which is judged as it is taken (§3). One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. A `Looked` is admitted only while a dispatched call is in flight, an `Attached` wherever a steering line is, and neither moves anything; a turn keeps no dispatch, so `resting` passes over pictures. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The context refuses a record the sequencing automaton does not admit, a prompt, resume or assistant message under an id the log has passed, a steering line or notice with no turn, a record extending a turn under a gist or not the agent's own, a `Rewound` anchor that is no turn or lies inside a shown gist, and a `Gisted` list with a fault.
 
 ## 3. The tree
 
-- `Tree` holds the turns by id, each behind an `Arc` that a trial copy and a child share, and all together behind another, so that a list of gists costs no copy of the turns. It holds the gists by stretch, the wider first where two begin at one turn. Nothing holds anything else, so nothing recurses: a list decides how deep gists lie.
+- `Tree` holds the turns by id, each behind an `Arc` that a trial copy and a child share, and all together behind another, so that a list of gists costs no copy of the turns. It holds the gists by stretch, the wider first where two begin at one turn, with one index of them by their last turn and one of those that wait. Nothing holds anything else, so nothing recurses: a list decides how deep gists lie.
 - One walk answers what a gist opens into, what is outermost and what is shown: over a stretch from the left, the widest wanted gist that begins at a turn stands for its turns, else the turn for itself.
-- A gist keeps the wording that the context shows, if any, and every one given since, each with the turn it was given in. One whose newest wording is not shown *waits*, and one that shows none is seen through.
-- `Tree::gisted` takes a list on a copy, narrowest stretch first, and names every fault: a stretch listed twice, an end that is no turn or the turn being written, a gist cut, more than 20 things to open into with stretches that would divide them. `Context` runs it for the writer and for replay alike, so the record holds no list that a live session could not have given.
-- `Tree::fold(from)` shows the last wording of each gist that begins at `from` or later, and lets go of the records under every shown gist; those turns keep their loci. A gist that begins before `from` waits on, also where it covers `from`.
+- A gist keeps the wording that the context shows, if any, and every one given since, each with the turn it was given in, and the weight and times of its turns, fixed when it is put, since a turn under a gist grows no more. One whose newest wording is not shown *waits*, and one that shows none is seen through.
+- `Tree::gisted` consumes the tree and takes a list into it, narrowest stretch first, or names every fault and leaves no tree: a stretch listed twice, an end that is no turn or the turn being written, a gist cut, more than 20 things to open into with stretches that would divide them. `Context` runs it for the writer, on a copy, and for replay, on its own tree, so the record holds no list that a live session could not have given. A context that refused a list is used no more.
+- `Tree::fold(from)` shows the last wording of each gist that begins at `from` or later, and lets go of the records of the turns that it stops showing; those turns keep their loci, so a turn holds its records exactly while the context shows it as itself. A gist that begins before `from` waits on, also where it covers `from`.
 - `intact` holds the turns before which nothing has changed since they were written. A fold takes out those from its place on, and a turn enters as it opens.
 - `Tree::withdraw` refuses an anchor inside a shown gist. Else it drops the turns from the anchor on, the gists that begin there, and every waiting wording given in a turn that goes.
+- For g gists, a record that lands on a turn costs O(log g), a list the nodes under its stretches, and a fold what is shown and what waits. Only a rewind, a birth, a read or a grep, and the check of a list, or of a line with several rows, before it is written may visit every gist.
 
 ## 4. Copied lines
 
@@ -73,7 +74,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 6. Render and read-back
 
-- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes. `bytes_folded` weighs the nodes as a fold of everything would leave them, so what a fold would leave is known without making one. A turn yields its records as messages (`Reader::fit` naming the calls of another maker anew, and writing a line over each picture for a model that cannot see), a gist one user message that says when its turns ran (`Context::when`, over each turn's first and last record) and quotes its text on one line. A turn interrupted short of a reply renders as it lies.
+- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes. `bytes_folded` weighs the nodes as a fold of everything would leave them, so what a fold would leave is known without making one. A turn yields its records as messages (`Reader::fit` naming the calls of another maker anew, and writing a line over each picture for a model that cannot see), a gist one user message that says when its turns ran (`Context::when`, from the first record of its turns to the last) and quotes its text on one line. A turn interrupted short of a reply renders as it lies.
 - It leaves out the thoughts that the reader can't read, and for a Claude those written under other tools and those of every turn that is not intact ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - A turn weighs its messages without thoughts: the views and the table show that weight, which must not depend on the model. No judgment rests on it.
 - A read or a search locates the turns before reading the file, and needs at most one read-only `LocusReader` of the log. It reads a locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.

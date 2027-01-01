@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Tree` (`exarch/src/record/context/tree.rs`) keeps turns by id and gists by stretch, the wider first, and holds neither inside the other. `Tree::put` refuses a stretch that cuts a gist or opens into more than 20 things; `Tree::gisted` takes a list on a copy, for the writer and for replay alike, and names every fault.
+- `Tree` (`exarch/src/record/context/tree.rs`) keeps turns by id and gists by stretch, the wider first, and holds neither inside the other. `Tree::put` refuses a stretch that cuts a gist, which it finds at the ends of the nodes under the stretch, or that opens into more than 20 things; `Tree::gisted` consumes the tree, for the writer and for replay alike, and names every fault.
 - Tests: `random_runs_keep_the_laws`, `a_hundred_thousand_gists_lie_one_in_another`, `a_gist_grows_again_and_again`, `a_rewind_restores_words_that_were_never_shown` (`exarch/src/record/context/tree/tests.rs`).
 
 ## See also

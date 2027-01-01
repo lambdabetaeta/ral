@@ -295,9 +295,9 @@ impl Context {
     /// When the turns of `of` ran: the one line a gist carries. In UTC, so
     /// that it is a function of the record and never changes once sent.
     pub(crate) fn when(&self, of: Span) -> String {
-        let ran = self.tree.within(of).map(|turn| turn.ran);
-        let ran = ran.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-        ran.and_then(|(from, to)| Some(crate::clock::range(instant(from)?, instant(to)?)))
+        self.tree
+            .ran(of)
+            .and_then(|(from, to)| Some(crate::clock::range(instant(from)?, instant(to)?)))
             .unwrap_or_else(|| "at unrecorded times".into())
     }
 

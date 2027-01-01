@@ -26,9 +26,13 @@ fn stretch((from, Reverse(to)): Key) -> Span {
 
 #[derive(Clone, Default)]
 pub(super) struct Tree {
-    /// Shared, since each list of gists makes a new tree over the same turns.
+    /// Shared, so that a clone does not copy the map.
     turns: Arc<BTreeMap<u64, Arc<Turn>>>,
     gists: BTreeMap<Key, Gist>,
+    /// `{(to, from) | (from, Reverse(to)) ∈ gists}`.
+    ends: BTreeSet<(u64, u64)>,
+    /// `{key | gists[key].waits()}`.
+    waiting: BTreeSet<Key>,
     /// The turns before which nothing has changed since they were written.
     intact: BTreeSet<u64>,
 }
@@ -38,6 +42,8 @@ pub(super) struct Gist {
     /// In the order they were given, at least one. A fold keeps the last it reaches.
     said: Vec<GistText>,
     bytes: usize,
+    /// When its turns ran; fixed, as a turn under a gist grows no more.
+    ran: (u64, u64),
 }
 
 /// One gist of a list, as recorded.
@@ -87,6 +93,13 @@ impl Node<'_> {
             Self::Gist(_, gist) => gist.bytes,
         }
     }
+
+    fn ran(&self) -> (u64, u64) {
+        match self {
+            Self::Turn(turn) => turn.ran,
+            Self::Gist(_, gist) => gist.ran,
+        }
+    }
 }
 
 impl Gist {
@@ -126,8 +139,8 @@ impl Tree {
 
     /// The newest turn, if it may grow: none once a gist is over it.
     pub(super) fn growable(&self) -> Option<&Turn> {
-        self.newest()
-            .filter(|turn| self.covering(turn.id).is_none())
+        // A gist over the newest turn ends there.
+        self.newest().filter(|turn| self.ending(turn.id).is_none())
     }
 
     pub(super) fn growable_mut(&mut self) -> Option<&mut Turn> {
@@ -142,7 +155,21 @@ impl Tree {
     }
 
     pub(super) fn any_waiting(&self) -> bool {
-        self.gists.values().any(Gist::waits)
+        !self.waiting.is_empty()
+    }
+
+    /// The widest gist that begins at turn `id`.
+    fn beginning(&self, id: u64) -> Option<Span> {
+        let mut here = self
+            .gists
+            .range((id, Reverse(u64::MAX))..=(id, Reverse(id)));
+        here.next().map(|(&key, _)| stretch(key))
+    }
+
+    /// The widest gist that ends at turn `id`.
+    fn ending(&self, id: u64) -> Option<Span> {
+        let mut here = self.ends.range((id, 0)..=(id, id));
+        here.next().map(|&(to, from)| stretch((from, Reverse(to))))
     }
 
     /// The innermost gist over turn `id`.
@@ -200,6 +227,22 @@ impl Tree {
         self.walk(within, |_, gist| gist.showing().is_some())
     }
 
+    /// The ids of the turns that the context shows as themselves.
+    fn shown_turns(&self) -> BTreeSet<u64> {
+        let turns = self.shown().filter_map(|node| match node {
+            Node::Turn(turn) => Some(turn.id),
+            Node::Gist(..) => None,
+        });
+        turns.collect()
+    }
+
+    /// When the turns of `of` ran, from the first's beginning to the last's end.
+    pub(super) fn ran(&self, of: Span) -> Option<(u64, u64)> {
+        self.walk(of, |_, _| true)
+            .map(|node| node.ran())
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+
     /// Open the gist whose span is exactly `of`.
     pub(super) fn opened(&self, of: Span) -> Option<impl Iterator<Item = Node<'_>>> {
         self.gists.contains_key(&key(of)).then(|| self.under(of))
@@ -244,12 +287,13 @@ impl Tree {
 
     /// The tree with every stretch of `list` under its text, written in turn
     /// `given`. With `fill`, a stretch that would open into too many things is
-    /// no fault: copied gists go under it, and into `fill`.
+    /// no fault: copied gists go under it, and into `fill`. A tree with a fault
+    /// is lost, so who must keep it passes a clone.
     ///
     /// # Errors
     /// Every fault of the list, each once.
     pub(super) fn gisted<'a>(
-        &self,
+        mut self,
         list: impl IntoIterator<Item = &'a RecordedGist>,
         given: u64,
         writing: Option<u64>,
@@ -258,7 +302,6 @@ impl Tree {
         let mut list: Vec<_> = list.into_iter().collect();
         // Narrowest first: one order for a set, and each count is final.
         list.sort_by_key(|stretch| (stretch.span.width(), stretch.span.from()));
-        let mut tree = self.clone();
         let mut faults = Vec::new();
         for same in list.chunk_by(|a, b| a.span == b.span) {
             let RecordedGist { span: of, text, by } = same[0];
@@ -276,11 +319,11 @@ impl Tree {
             if fit {
                 let (text, by, given) = (text.clone(), *by, Some(given));
                 let words = GistText { text, by, given };
-                tree.put(*of, words, fill.as_deref_mut(), &mut faults);
+                self.put(*of, words, fill.as_deref_mut(), &mut faults);
             }
         }
         if faults.is_empty() {
-            Ok(tree)
+            Ok(self)
         } else {
             Err(faults)
         }
@@ -297,21 +340,24 @@ impl Tree {
     ) {
         if let Some(gist) = self.gists.get_mut(&key(of)) {
             gist.said.push(words);
+            let _ = self.waiting.insert(key(of));
             return;
         }
         let (from, to) = (of.from(), of.to());
-        // The widest gist each end falls inside, if any.
-        let left = self
-            .gists
-            .range(..(from, Reverse(u64::MAX)))
-            .find(|((_, Reverse(end)), _)| (from..to).contains(end));
-        let right = self
-            .gists
-            .range((Excluded((from, Reverse(0))), Included((to, Reverse(0)))))
-            .find(|((_, Reverse(end)), _)| to < *end);
+        // A gist that `of` cuts begins or ends where a node under `of` does, or it
+        // would cut that node.
+        let under: Vec<_> = self.under(of).map(|node| node.span()).collect();
+        let left = under
+            .iter()
+            .rev()
+            .filter_map(|node| self.ending(node.to()))
+            .find(|gist| gist.from() < from && gist.to() < to);
+        let right = under
+            .iter()
+            .filter_map(|node| self.beginning(node.from()))
+            .find(|gist| from < gist.from() && to < gist.to());
         let before = faults.len();
-        for (&key, _) in [left, right].into_iter().flatten() {
-            let gist = stretch(key);
+        for gist in [left, right].into_iter().flatten() {
             // Trim `of` to one side of the overlapping gist.
             let short = if gist.from() > from {
                 let last = self.turns.range(from..gist.from()).next_back();
@@ -360,26 +406,27 @@ impl Tree {
         let gist = Gist {
             said: vec![words],
             bytes,
+            ran: self.ran(of).expect("a stretch holds turns"),
         };
+        let _ = self.ends.insert((to, from));
+        let _ = self.waiting.insert(key(of));
         let _ = self.gists.insert(key(of), gist);
     }
 
     /// From turn `from` on show every gist's newest words, and hold no turn for intact.
     pub(super) fn fold(&mut self, from: u64) {
         drop(self.intact.split_off(&from));
-        for (_, gist) in self.gists.range_mut((from, Reverse(u64::MAX))..) {
+        let before = self.shown_turns();
+        for key in self.waiting.split_off(&(from, Reverse(u64::MAX))) {
+            let gist = self.gists.get_mut(&key).expect("a waiting gist stands");
             let superseded = gist.said.len() - 1;
             drop(gist.said.drain(..superseded));
             gist.said[0].given = None;
         }
-        let covered: Vec<_> = self
-            .shown()
-            .filter(|node| matches!(node, Node::Gist(..)))
-            .map(|node| node.span())
-            .collect();
-        for span in covered {
-            let under = Arc::make_mut(&mut self.turns).range_mut(span.from()..=span.to());
-            under.for_each(|(_, turn)| release(turn));
+        // A turn holds its records exactly while the context shows it as itself.
+        for id in &before - &self.shown_turns() {
+            let turns = Arc::make_mut(&mut self.turns);
+            release(turns.get_mut(&id).expect("a shown turn stands"));
         }
     }
 
@@ -404,6 +451,10 @@ impl Tree {
             (gist.said).retain(|words| words.given.is_none_or(|given| given < anchor));
             from < anchor && !gist.said.is_empty()
         });
+        let ends = self.gists.keys();
+        self.ends = ends.map(|&(from, Reverse(to))| (to, from)).collect();
+        let waiting = self.gists.iter().filter(|(_, gist)| gist.waits());
+        self.waiting = waiting.map(|(&key, _)| key).collect();
         drop(Arc::make_mut(&mut self.turns).split_off(&anchor));
         drop(self.intact.split_off(&anchor));
         Ok(())
