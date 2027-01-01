@@ -4,7 +4,7 @@
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
-use super::store::{LOCK_FILE, TOKEN_FILE, read_at, write_all_at};
+use super::store::{LOCK_FILE, read_at, write_all_at};
 use super::{OAuthToken, RefreshError, account_id, refresh};
 use crate::failure::{
     CredentialCause, CredentialFailure, CredentialStoreOperation, RecordingFailure, RefreshFailure,
@@ -416,12 +416,27 @@ impl StoreLease {
         }
     }
 
+    /// A renewal may update a credential or its label, never its full identity,
+    /// and only of an account still stored.
     pub(super) fn commit_login(
         &self,
+        renewing: Option<&OAuthToken>,
         token: &OAuthToken,
     ) -> Result<(CredentialHandle, bool), String> {
         let (host, mut tokens) = read_at(&self.store).map_err(|error| error.to_string())?;
         let id = account_id(token);
+        if let Some(previous) = renewing {
+            if account_id(previous) != id {
+                let pair = [token, previous].map(super::to_account);
+                let [new, previous] = pair
+                    .each_ref()
+                    .map(|a| identity::label_in_service(a, &pair));
+                return Err(format!(
+                    "you signed in as {new}, but this sign-in was to renew {previous}; choose that account when asked who is signing in, or sign in as a new account instead"
+                ));
+            }
+            super::renewal_by_id(&tokens, previous.login(), id.as_str())?;
+        }
         let replaced =
             if let Some(existing) = tokens.iter_mut().find(|entry| account_id(entry) == id) {
                 *existing = token.clone();
@@ -456,23 +471,17 @@ impl StoreLease {
             return Ok(None);
         };
         let removed = tokens.remove(pos);
-        if tokens.is_empty() {
-            self.store
-                .remove(TOKEN_FILE)
-                .map_err(|error| error.to_string())?;
-        } else {
-            write_all_at(&self.store, host.as_deref(), &tokens)
-                .map_err(|error| error.to_string())?;
-        }
+        // The host goes with the last account.
+        let host = host.filter(|_| !tokens.is_empty());
+        write_all_at(&self.store, host.as_deref(), &tokens).map_err(|error| error.to_string())?;
         self.retire(&removed);
         Ok(Some(removed))
     }
 
     pub(super) fn clear(&self) -> Result<Vec<OAuthToken>, String> {
         let (_, tokens) = read_at(&self.store).map_err(|error| error.to_string())?;
-        self.store
-            .remove(TOKEN_FILE)
-            .map_err(|error| error.to_string())?;
+        // Written even if no login was read: a damaged entry may hold secrets.
+        write_all_at(&self.store, None, &[]).map_err(|error| error.to_string())?;
         for token in &tokens {
             self.retire(token);
         }

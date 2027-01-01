@@ -231,22 +231,6 @@ fn validate_method(login: Login, method: Method) -> Result<(), String> {
     ))
 }
 
-/// A renewal may update a credential or its label, never its full identity.
-fn check_renewal(sign_in: &SignIn, new: &OAuthToken) -> Result<(), String> {
-    if let SignIn::Renew(previous, _) = sign_in
-        && account_id(previous) != account_id(new)
-    {
-        let pair = [new, previous].map(to_account);
-        let [new, previous] = pair
-            .each_ref()
-            .map(|a| identity::label_in_service(a, &pair));
-        return Err(format!(
-            "you signed in as {new}, but this sign-in was to renew {previous}; choose that account when asked who is signing in, or sign in as a new account instead"
-        ));
-    }
-    Ok(())
-}
-
 /// Run one interactive flow and persist only a completed, uncancelled login.
 ///
 /// # Errors
@@ -278,12 +262,15 @@ pub fn login_flow(
     }?;
     // HTTP exchange does not poll the flag. A late cancellation must not save.
     cancelled(cancel)?;
-    check_renewal(sign_in, &token)?;
+    let renewing = match sign_in {
+        SignIn::Renew(previous, _) => Some(previous.clone()),
+        SignIn::New(..) => None,
+    };
     let state = state().map_err(|error| error.to_string())?;
     let cancel = Arc::clone(cancel);
     session::transaction(&state, move |lease| {
         cancelled(&cancel)?;
-        lease.commit_login(&token)
+        lease.commit_login(renewing.as_ref(), &token)
     })
 }
 
@@ -479,7 +466,8 @@ pub fn accounts() -> Result<Vec<Account>, String> {
 /// Reading or replacing the store failed.
 #[cfg(any(test, feature = "test-util"))]
 pub fn save_one(token: &OAuthToken) -> Result<bool, String> {
-    save_one_at(&state().map_err(|error| error.to_string())?, token)
+    let state = state().map_err(|error| error.to_string())?;
+    commit_at(&state, None, token).map(|(_, replaced)| replaced)
 }
 
 /// Current persisted accounts, attached to their canonical live owners.
@@ -494,21 +482,21 @@ pub fn credentials() -> Result<Vec<CredentialHandle>, String> {
     )
 }
 
-#[cfg(test)]
-pub(crate) fn commit_for_test(state: &OwnDir, token: &OAuthToken) -> CredentialHandle {
-    let token = token.clone();
+#[cfg(any(test, feature = "test-util"))]
+fn commit_at(
+    state: &OwnDir,
+    renewing: Option<&OAuthToken>,
+    token: &OAuthToken,
+) -> Result<(CredentialHandle, bool), String> {
+    let (renewing, token) = (renewing.cloned(), token.clone());
     session::transaction(state, move |lease| {
-        lease.commit_login(&token).map(|(handle, _)| handle)
+        lease.commit_login(renewing.as_ref(), &token)
     })
-    .unwrap()
 }
 
-#[cfg(any(test, feature = "test-util"))]
-fn save_one_at(state: &OwnDir, token: &OAuthToken) -> Result<bool, String> {
-    let token = token.clone();
-    session::transaction(state, move |lease| {
-        lease.commit_login(&token).map(|(_, replaced)| replaced)
-    })
+#[cfg(test)]
+pub(crate) fn commit_for_test(state: &OwnDir, token: &OAuthToken) -> CredentialHandle {
+    commit_at(state, None, token).unwrap().0
 }
 
 fn host_id_at(state: &OwnDir) -> Result<String, String> {
@@ -547,8 +535,7 @@ fn account_id(token: &OAuthToken) -> AccountId {
     AccountId::of_login(&token.login().service().name, &token.issued)
 }
 
-/// Read and successfully delete under the same lock before returning a
-/// revocation snapshot. Unreadable stores are not silently removed.
+/// What the store held, emptied under its lock; an unreadable one is refused.
 fn clear_all_at(state: &OwnDir) -> Result<Vec<OAuthToken>, String> {
     session::transaction(state, session::StoreLease::clear)
 }
@@ -969,7 +956,7 @@ mod tests {
         for login in Login::ALL {
             for issued in ["same-1", "same-2"] {
                 let token = token(login, issued, Some("same@work"));
-                assert!(!save_one_at(&state, &token).unwrap());
+                assert!(!commit_at(&state, None, &token).unwrap().1);
                 expected.push(token);
             }
         }
@@ -978,26 +965,28 @@ mod tests {
             workspace: Some("Acme".into()),
             plan: Some("pro".into()),
         };
-        assert!(save_one_at(&state, &expected[2]).unwrap());
+        assert!(commit_at(&state, None, &expected[2]).unwrap().1);
         expected.sort_by_key(|token| account_id(token).to_string());
         assert_eq!(read_at(&state).unwrap(), (Some(host), expected.clone()));
         for token in &expected {
             let removed = remove_at(&state, account_id(token).as_str()).unwrap();
             assert_eq!(removed.as_ref(), Some(token));
         }
-        assert!(
-            !state.path().join(TOKEN_FILE).exists(),
+        assert_eq!(
+            read_at(&state).unwrap(),
+            (None, Vec::new()),
             "the host goes last"
         );
+        assert!(state.path().join(TOKEN_FILE).exists());
     }
 
     #[test]
     fn a_name_two_accounts_share_is_ambiguous_and_a_full_id_wins() {
         let state = store();
         let grok = token(Login::Grok, "other", Some("openai-chatgpt:same"));
-        save_one_at(&state, &grok).unwrap();
+        commit_for_test(&state, &grok);
         for login in Login::ALL {
-            save_one_at(&state, &token(login, "same", Some("same@work"))).unwrap();
+            commit_for_test(&state, &token(login, "same", Some("same@work")));
         }
         let error = remove_at(&state, "same@work").unwrap_err();
         assert!(error.contains("ambiguous"), "{error}");
@@ -1009,7 +998,7 @@ mod tests {
         // The issuer's bare id is no name.
         assert_eq!(remove_at(&state, "same"), Ok(None));
         // Nor does a service win over a handle that is spelled like it.
-        save_one_at(&state, &token(Login::Codex, "xai-grok", None)).unwrap();
+        commit_for_test(&state, &token(Login::Codex, "xai-grok", None));
         let error = remove_at(&state, "xai-grok").unwrap_err();
         assert!(error.contains("ambiguous"), "{error}");
         assert_eq!(load_all_at(&state).len(), 5);
@@ -1086,27 +1075,48 @@ mod tests {
 
     #[test]
     fn a_renewal_may_rename_its_account_but_not_change_it() {
+        let state = store();
         let previous = token(Login::Codex, "subject:workspace", Some("previous@work"));
-        let sign_in = SignIn::Renew(previous, Method::Browser);
-        let renewed =
-            |login, issued| check_renewal(&sign_in, &token(login, issued, Some("renamed@work")));
-        renewed(Login::Codex, "subject:workspace").unwrap();
+        commit_for_test(&state, &previous);
+        let renamed = |login, issued| token(login, issued, Some("renamed@work"));
         for (login, issued) in [
             (Login::Codex, "other:workspace"),
             (Login::Codex, "subject:other"),
             (Login::Grok, "subject:workspace"),
         ] {
-            let error = renewed(login, issued).unwrap_err();
+            let error = commit_at(&state, Some(&previous), &renamed(login, issued)).unwrap_err();
             assert!(error.contains("previous@work") && error.contains("renamed@work"));
+            assert_eq!(load_all_at(&state), std::slice::from_ref(&previous));
         }
+        // Another refresh or sign-in may have replaced the stored token meanwhile.
+        let meanwhile = OAuthToken {
+            refresh_token: "meanwhile".into(),
+            ..previous.clone()
+        };
+        commit_for_test(&state, &meanwhile);
+        let new = renamed(Login::Codex, "subject:workspace");
+        assert!(commit_at(&state, Some(&previous), &new).unwrap().1);
+        assert_eq!(load_all_at(&state), [new]);
+    }
+
+    #[test]
+    fn a_renewal_does_not_restore_an_account_signed_out_meanwhile() {
+        let state = store();
+        let previous = token(Login::Codex, "subject", None);
+        commit_for_test(&state, &previous);
+        remove_at(&state, account_id(&previous).as_str()).unwrap();
+        let file = state.path().join(TOKEN_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let error = commit_at(&state, Some(&previous), &previous).unwrap_err();
+        assert!(error.contains("no longer signed in"), "{error}");
+        assert_eq!(std::fs::read(file).unwrap(), before);
     }
 
     #[test]
     fn a_refused_renewal_tells_accounts_of_one_handle_apart() {
         let [previous, new] = ["subject:one", "subject:two"]
             .map(|issued| token(Login::Codex, issued, Some("same@work")));
-        let sign_in = SignIn::Renew(previous.clone(), Method::Browser);
-        let error = check_renewal(&sign_in, &new).unwrap_err();
+        let error = commit_at(&store(), Some(&previous), &new).unwrap_err();
         for account in [previous, new] {
             assert!(error.contains(account_id(&account).as_str()), "{error}");
         }
@@ -1143,7 +1153,7 @@ mod tests {
         assert_eq!(load_all_at(&state), std::slice::from_ref(&valid));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
 
-        assert!(save_one_at(&state, &valid).unwrap());
+        assert!(commit_at(&state, None, &valid).unwrap().1);
         let bytes = std::fs::read(file).unwrap();
         let persisted: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(persisted["accounts"].as_object().unwrap().len(), 1);
@@ -1176,7 +1186,7 @@ mod tests {
             let state = store();
             let file = state.path().join(TOKEN_FILE);
             std::fs::write(&file, text).unwrap();
-            assert!(save_one_at(&state, &token(Login::Grok, "new", None)).is_err());
+            assert!(commit_at(&state, None, &token(Login::Grok, "new", None)).is_err());
             assert!(remove_at(&state, "bad").is_err());
             assert!(host_id_at(&state).is_err());
             for all in [false, true] {
@@ -1193,19 +1203,20 @@ mod tests {
         for all in [false, true] {
             let state = store();
             let original = token(Login::Codex, "subject", None);
-            save_one_at(&state, &original).unwrap();
+            commit_for_test(&state, &original);
             let called = std::cell::Cell::new(false);
             let revoke = |removed: &[_]| {
                 called.set(true);
                 assert_eq!(removed, std::slice::from_ref(&original));
-                assert!(!state.path().join(TOKEN_FILE).exists());
+                assert_eq!(read_at(&state).unwrap(), (None, Vec::new()));
+                assert!(state.path().join(TOKEN_FILE).exists());
             };
             logout_at(&state, None, all, revoke).unwrap();
             assert!(called.get());
         }
         let state = store();
         for login in Login::ALL {
-            save_one_at(&state, &token(login, "shared", None)).unwrap();
+            commit_for_test(&state, &token(login, "shared", None));
         }
         for target in [None, Some("missing"), Some("shared")] {
             let revoke = |_: &[_]| panic!("revoked an unresolved target");
