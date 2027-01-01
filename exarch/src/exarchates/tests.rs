@@ -1,6 +1,7 @@
-use super::{Unfit, chosen, claim, clear_unbegun, list, released, select, sweep_unbegun};
+use super::{Unfit, chosen, claim, clear_unbegun, list, released, select, sweep_unbegun, works_in};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
+use crate::policy::Sandbox;
 use crate::product::{EXARCH_PRODUCT, Product, Shells};
 use crate::provider::credential::CredentialStore;
 use crate::provider::{ProviderSource, ProviderStores};
@@ -11,7 +12,7 @@ use crate::record::{
 use crate::tests::with_xdg_home;
 use clap::Parser;
 use ral_core::own::OwnDir;
-use ral_core::path::{Visibility, XdgKind};
+use ral_core::path::{CwdPath, Visibility, XdgKind};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -420,6 +421,43 @@ fn an_exarchate_whose_first_post_was_torn_has_nothing_to_resume() {
     ));
 }
 
+#[test]
+fn a_resume_works_in_the_newest_folder_that_a_whole_line_names() {
+    let dir = OwnDir::for_test("works-in").unwrap();
+    let here = ral_core::test_helper::process_cwd();
+    let [older, newer] = ["older", "newer"]
+        .map(|name| CwdPath::new(dir.create_dir(name).unwrap().path().to_path_buf()).unwrap());
+    let sandboxed = |cwd: &CwdPath| {
+        LocalControl::Sandboxed(Sandbox {
+            cwd: cwd.clone(),
+            ..Sandbox::for_test("reasonable")
+        })
+    };
+
+    start(&dir);
+    assert_eq!(works_in(Some(&dir), &here), here);
+    control(&dir, sandboxed(&older));
+    control(&dir, sandboxed(&newer));
+    said(&dir, r#""sandboxed":"#);
+    assert_eq!(works_in(Some(&dir), &here), newer);
+
+    let line = Line::Local {
+        agent: AgentId::new(0),
+        rows: NonEmpty::one(sandboxed(&newer).into()),
+    };
+    let unended = String::from_utf8(commit_line(&line)).unwrap();
+    let damaged = unended.replace("reasonable", "confined") + "\n";
+    for fault in [damaged, unended] {
+        let dir = OwnDir::for_test("works-in-fault").unwrap();
+        start(&dir);
+        dir.append(app::RECORD)
+            .unwrap()
+            .write_all(fault.as_bytes())
+            .unwrap();
+        assert_eq!(works_in(Some(&dir), &here), here);
+    }
+}
+
 fn control(dir: &OwnDir, row: LocalControl) {
     append_line(
         dir,
@@ -516,7 +554,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&living)).unwrap();
             let machine = new(9, &ShellLocation::Machine, false, None);
             shared(&machine, vec![folder.clone()]);
-            let sandbox = crate::policy::Sandbox::for_test("reasonable");
+            let sandbox = Sandbox::for_test("reasonable");
             control(&machine, LocalControl::Sandboxed(sandbox));
             said(&machine, "in a machine");
             // Not listed: a headless one, one without words, one without a log.

@@ -10,13 +10,13 @@ use crate::failure::WORKER_PANIC_PREFIX;
 use crate::provider::{ModelSelection, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
-    self, AgentId, Blocks, Cause, Commit, Control, Delta, Event, Forensic, Ledger, Member, PostId,
-    Record, Recorded, Status, Transcript, Unavailable,
+    self, AgentId, Blocks, Cause, Commit, Control, Delta, Event, Forensic, Member, PostId, Record,
+    Recorded, Status, Transcript, Unavailable,
 };
 use crate::shell_eval::user_json;
 use ral_core::{data::FOValue, own::OwnDir};
 use serde_json::value::RawValue;
-use std::io::{self, BufRead as _, BufReader, Write};
+use std::io::{self, Write};
 use std::time::Instant;
 
 /// Stdout format for the root agent's reply in headless mode.
@@ -140,28 +140,28 @@ impl<'a> Headless<'a> {
     /// seed's fate is known.
     fn attend(&mut self, directory: &AgentDirectory) -> Result<FOValue, String> {
         let live = directory.live();
-        let begun = live.begun().commit;
         let unread = |why: io::Error| format!("the exarchate's log cannot be read: {why}");
-        let mut log = BufReader::new(directory.record().map_err(unread)?);
-        let (mut ledger, mut sent) = (Ledger::new(), SentStates::default());
+        let mut log = directory.record().map_err(unread)?;
+        let (mut read, mut sent) = (live.begun(), SentStates::default());
         while !self.finished() {
             let (written, updates, death) = live
                 .wait(None, |state| {
                     let updates = state.agents.changed(&mut sent);
                     let death = state.agents.death(self.root_id);
-                    let news = state.reach.written > ledger.written() || !updates.is_empty();
+                    let news = state.reach.written > read || !updates.is_empty();
                     news.then_some((state.reach.written, updates, death))
                 })
                 .expect("a wait without a deadline ends only in a find");
             // Lines first: what streams at this look follows all of them.
-            while !self.finished() && ledger.written() < written {
-                let mut line = Vec::new();
-                log.read_until(b'\n', &mut line).map_err(unread)?;
-                let commits = ledger.read(&line, |_, _| {}).map_err(unread)?;
-                for commit in commits.iter().filter(|commit| commit.number() > begun) {
+            let mut lines = record::commits(&mut log, read, written).map_err(unread)?;
+            while !self.finished()
+                && let Some(commits) = lines.next()
+            {
+                for commit in &commits.map_err(unread)? {
                     self.commit(commit);
                 }
             }
+            read = written;
             for update in updates {
                 self.hear(update);
             }

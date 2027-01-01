@@ -54,7 +54,7 @@ pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, escape_line_breaks, evidence};
-pub(crate) use log::{AgentActivity, AppendError, Appended, Draft, Ledger, Log, Replay};
+pub(crate) use log::{AgentActivity, AppendError, Appended, Draft, Ledger, Log, Replay, commits};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};

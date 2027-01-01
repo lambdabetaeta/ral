@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 58f68d0da
-verified_at_date: 2026-12-30
+verified_at_commit: c3ed5bad7
+verified_at_date: 2027-01-01
 anchors: [ExarchateLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, exarchates::list, exarchates::claim, exarchates::select, exarchates::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, ProviderSource::account_for]
 ---
 
@@ -17,7 +17,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - Left out: headless runs, and exarchates without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `ShellLocation` than the launch.
 - **The `ShellLocation` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's shell location, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
-- **A launch chooses its exarchate once**, since without a target that scans whole logs. A window or `--detach` chooses, reads the folder of that exarchate, waits for its lock, and hands the served process its path.
+- **A launch chooses its exarchate once**, since without a target that scans whole logs. A window or `--detach` chooses, finds the recorded folder by the lines of its log that name one, waits for its lock, and hands the served process its path.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not start, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.
 
@@ -115,7 +115,7 @@ A startup write is uncertain exactly when `record.jsonl` exists afterwards.
 
 - Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, told birth or name reservation. A name means its newest bearer.
 - Attach parents first, then release the parked owners children first. A listener's thread starts as it is made active, or ends the listening where its grants no longer reach the server ([[design/mcp|mcp]]). A staged seed is lent before a booking that is due and records a human-voiced prompt for real text or a relayed prompt for `--continue`. Imports alone start no exchange; live input, including a later wakeup, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
-- Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a helper's status or death cannot.
+- Taking a root seed licenses a root status, not a report to a parent. Headless reads the lines since the exarchate began and follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a helper's status or death cannot.
 
 ## Crash evidence
 

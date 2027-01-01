@@ -245,12 +245,21 @@ pub(super) fn read_lines<R: Read + Seek>(
     }))
 }
 
+/// The slices of each line after `from` and up to `to`, folded into nothing.
+pub(crate) fn commits(
+    file: &mut File,
+    from: Cursor,
+    to: Cursor,
+) -> io::Result<impl Iterator<Item = io::Result<Vec<Commit>>>> {
+    let lines = read_lines(file, RECORD.as_ref(), from, to.end)?;
+    Ok(lines.map(|line| Ok(slices(line?.records()))))
+}
+
 #[cfg(test)]
 pub(crate) fn commit_line(line: &Line) -> Vec<u8> {
     seal(0, line).1
 }
 
-#[cfg(test)]
 pub(crate) fn parse_line(bytes: &[u8]) -> Option<(Checksum, Line)> {
     let line = PhysicalLine::parse(1, 0..bytes.len() as u64, bytes).ok()?;
     Some((line.sum, line.line))

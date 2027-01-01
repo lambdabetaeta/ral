@@ -7,7 +7,7 @@
 use super::context::Context;
 use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
-use super::log::{PhysicalLine, read_lines, write_through};
+use super::log::{PhysicalLine, parse_line, read_lines, write_through};
 use super::posting::Posting;
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
@@ -21,7 +21,7 @@ use ral_core::own::{OwnDir, sync_file};
 use ral_core::path::CwdPath;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -161,20 +161,25 @@ pub(crate) fn launch_header(dir: &OwnDir) -> io::Result<LaunchHeader> {
     Ok(head)
 }
 
-/// Where the shells work of the sandbox that the log in `dir` names last, if it is read so far.
+/// Where the shells work of the sandbox that the log in `dir` names last, if a line says.
 pub(crate) fn worked_in(dir: &OwnDir) -> Option<CwdPath> {
-    let mut file = dir.open(RECORD).ok()?;
-    let len = file.metadata().ok()?.len();
-    let path = dir.path().join(RECORD);
-    let lines = read_lines(&mut file, &path, Cursor::start(), len).ok()?;
-    let cwd = |line: PhysicalLine| match line.line() {
+    let mut log = BufReader::new(dir.open(RECORD).ok()?);
+    let lines = std::iter::from_fn(move || {
+        let mut line = String::new();
+        (log.read_line(&mut line).ok()? > 0).then_some(line)
+    });
+    let cwd = |line: Line| match line {
         Line::Local { rows, .. } => rows.iter().rev().find_map(|row| match row {
             LocalRow::Control(LocalControl::Sandboxed(sandbox)) => Some(sandbox.cwd.clone()),
             LocalRow::Control(_) | LocalRow::Authored(_) => None,
         }),
         Line::Decision(_) => None,
     };
-    lines.map_while(Result::ok).filter_map(cwd).last()
+    // Every line with a `Sandboxed` row holds this key, and no text does: its quotes are escaped.
+    lines
+        .filter(|line| line.contains(r#""sandboxed":"#))
+        .filter_map(|line| cwd(parse_line(line.strip_suffix('\n')?.as_bytes())?.1))
+        .last()
 }
 
 /// The torn tail of a file of `len` bytes whose whole lines end at `scanned`.
