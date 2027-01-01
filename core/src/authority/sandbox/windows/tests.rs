@@ -899,7 +899,8 @@ fn a_launch_that_cannot_be_confined_makes_no_child() {
 }
 
 /// When its end is heard, all is over: nothing that it started runs, and what
-/// was held is free.
+/// was held is free. Should the rename be refused now and then, the wiki's
+/// `held-folders-outlive-the-job` says how to read its error.
 #[test]
 fn what_a_program_leaves_running_ends_with_it() {
     if !here() {

@@ -6,7 +6,16 @@
 
 Windows judges a listed path by name at each access. It follows a link only where it takes the list, but a real folder or file that somebody moves to a listed name would be opened under it, so what is given stays held for the whole command too. A process that outlived the handles could rename a folder above a denied file and reach the file by its new name.
 
-That a process has ended is told [by its own handle alone](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess). `TerminateJobObject` takes the members out of the job's count and its list at once, while they still run with their files open ([seen on build 26200](https://learn.microsoft.com/en-us/answers/questions/6040541/supported-barrier-for-inherited-job-processes-afte)), and then nothing finds them to wait for.
+That a process has ended is told [by its own handle alone](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess). `TerminateJobObject` takes the members out of the job's count and its list at once, while they still run with their files open ([seen on build 26200](https://learn.microsoft.com/en-us/answers/questions/6040541/supported-barrier-for-inherited-job-processes-afte)), and then nothing finds them to wait for. The gap is of milliseconds, a hundred or so at most in what others have measured.
+
+## When the test fails
+
+`what_a_program_leaves_running_ends_with_it` renames a given folder as soon as the program's end is told. It once failed there now and then, for ral waited on the count after `TerminateJobObject`; the same commit passed on the next run. The error says who is in the way:
+
+- **5, access denied:** somebody has a file open below the folder. A process that is still ending is one; if `a_job_says_that_all_have_ended_only_once_they_have` passes, look for another, such as Windows' own sandbox component or a scanner. `NtQueryInformationFile` with `FileProcessIdsUsingFileInformation` names the processes that hold a file.
+- **32, sharing violation:** ral itself still holds the folder, since none of its handles shares deletion.
+
+A retry or a sleep in the test would hide either.
 
 ## Where
 
