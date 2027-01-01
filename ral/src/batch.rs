@@ -6,7 +6,6 @@ use ral_core::data::datum::Datum as _;
 use ral_core::data::json::{self, write::JsonDialect};
 use ral_core::errln;
 use ral_core::fact::OWN_FAILURE;
-use ral_core::io::terminal;
 use ral_core::io::{Sink, say, write_stdout};
 use ral_core::own;
 use ral_core::process::{
@@ -39,33 +38,21 @@ impl SessionHost for Stdout {
 }
 
 /// Run the script at `path`.
-pub(crate) fn run_file(path: &Path, script_args: Vec<String>, opts: BatchOpts) -> ExitCode {
-    let (real, source) = match site!(Silent::CliArgument, own::read_named_source(path)) {
-        Ok(source) => source,
-        Err(e) => {
-            terminal::cmd_error("ral", &e.to_string());
-            return own_failure();
-        }
-    };
-    let file = match SourceFile::new(real.as_path().to_path_buf()) {
-        Ok(file) => file,
-        Err(e) => {
-            terminal::cmd_error("ral", &e.to_string());
-            return own_failure();
-        }
-    };
+pub(crate) fn run_file(
+    path: &Path,
+    script_args: Vec<String>,
+    opts: BatchOpts,
+) -> Result<ExitCode, ExitCode> {
+    let (real, source) =
+        site!(Silent::CliArgument, own::read_named_source(path)).map_err(own_failure)?;
+    let file = SourceFile::new(real.as_path().to_path_buf()).map_err(own_failure)?;
     run_source(&SourceOrigin::File(file), source, script_args, opts)
 }
 
 /// Run the script arriving on stdin.
-pub(crate) fn run_stdin(run: RunOpts) -> ExitCode {
-    use std::io::Read as _;
-
-    let mut source = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut source) {
-        terminal::cmd_error("ral", &format!("<stdin>: {e}"));
-        return own_failure();
-    }
+pub(crate) fn run_stdin(run: RunOpts) -> Result<ExitCode, ExitCode> {
+    let source = std::io::read_to_string(std::io::stdin())
+        .map_err(|e| own_failure(format!("<stdin>: {e}")))?;
     let batch = BatchOpts {
         run,
         ..BatchOpts::default()
@@ -108,7 +95,7 @@ pub(crate) fn run_source(
     source: String,
     script_args: Vec<String>,
     opts: BatchOpts,
-) -> ExitCode {
+) -> Result<ExitCode, ExitCode> {
     let BatchOpts {
         audit,
         pretty,
@@ -118,26 +105,15 @@ pub(crate) fn run_source(
             capabilities,
         },
     } = opts;
-    let capabilities = match Boot::profiles(&capabilities) {
-        Ok(capabilities) => capabilities,
-        Err(e) => {
-            errln!("{e}");
-            return own_failure();
-        }
-    };
+    let capabilities = Boot::profiles(&capabilities).map_err(own_failure)?;
     // A script's Ctrl-C ends it, and a signal its parent ignored stays so.
     let ending = [
         Ambient::Interrupt,
         Ambient::Root(RootCause::Aborted),
         Ambient::Root(RootCause::Terminated),
     ];
-    let start = match hear_signals(&ending, IfIgnored::Leave) {
-        Ok(start) => start,
-        Err(e) => {
-            errln!("ral: could not take over the signals: {e}");
-            return own_failure();
-        }
-    };
+    let start = hear_signals(&ending, IfIgnored::Leave)
+        .map_err(|e| own_failure(format!("could not take over the signals: {e}")))?;
     // Seeds the ANSI color gate, so `_ansi-ok` and the prelude ansi-*
     // constants work in batch too.
     let (_, terminal) = probe_terminal(false);
@@ -157,21 +133,10 @@ pub(crate) fn run_source(
         Some(CheckAgainst::Interactive) => REPL,
         Some(CheckAgainst::Batch) | None => BATCH,
     };
-    let attach = match local_attach(definition, terminal) {
-        Ok(attach) => attach,
-        Err(why) => {
-            errln!("ral: {why}");
-            return own_failure();
-        }
-    };
+    let attach = local_attach(definition, terminal).map_err(own_failure)?;
     let root = SessionScope::of_process();
-    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root) {
-        Ok(transport) => transport,
-        Err(cause) => {
-            errln!("ral: {cause}");
-            return own_failure();
-        }
-    };
+    let transport =
+        IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root).map_err(own_failure)?;
     transport.set_session_host(Arc::new(Stdout));
     let run = |program, trail| Run {
         trail,
@@ -186,9 +151,7 @@ pub(crate) fn run_source(
     let booted = run(boot.program(), None);
     let booted = dispatch_to_report(&transport, booted, &mut (), &start)
         .map_err(DispatchLoss::into_disconnect);
-    if let Err(status) = settle(booted, &start) {
-        return ExitCode::from(status);
-    }
+    settle(booted, &start)?;
     tick("boot");
 
     let script = Run {
@@ -204,7 +167,7 @@ pub(crate) fn run_source(
     };
     let status = dispatch(&transport, script, audit.then_some(pretty), &start);
     tick(if check.is_some() { "check" } else { "evaluate" });
-    ExitCode::from(status)
+    Ok(ExitCode::from(status))
 }
 
 /// Dispatch `run` under the mute host and print what it rendered — or, under

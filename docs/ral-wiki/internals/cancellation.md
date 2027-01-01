@@ -32,7 +32,7 @@ The causes escalate in one order, `CancelCause`:
 
 ### Where nodes are minted and who writes them
 
-Every node descends from a `SessionScope`. One made `of_process` reads the process's ending; `until_a_signal` is a child of a fresh one. Each other minting point is a rule of the machine or a base.
+Every node descends from a `SessionScope`. One made `of_process` reads the process's ending; `until_a_signal` is a child of a fresh one that counts interrupts (`Scope::until_interrupted`). Each other minting point is a rule of the machine or a base.
 
 - The session anchor is the root's one child, minted at construction; a run's frame nests under it, so cancelling a run never reaches a session worker while cancelling the root reaches both.
 - A dispatch's scope is a child of the `within` that its host names, and a run's node hangs under the scope in force where it is entered, so a nested run observes what encloses it: its outer run's interrupt and its outer run's wall. Ending the session strikes the dispatch in flight as well as the root.

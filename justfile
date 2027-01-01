@@ -143,9 +143,27 @@ install: _install-crates
 [windows]
 install: _install-crates
 
+# Install ral for every user too, as a login shell they may choose (asks for sudo).
+[unix]
+install-system: install
+    #!/bin/sh
+    set -eu
+    new={{quote(cargo_home)}}/bin/ral
+    bin=/usr/local/bin
+    # Only a ral that runs may replace a login shell.
+    "$new" -c 'echo ok' > /dev/null
+    sudo mkdir -p "$bin"
+    # Renamed into place: open sessions keep the file they run.
+    sudo install -m 755 "$new" "$bin/.ral.new"
+    sudo mv "$bin/.ral.new" "$bin/ral"
+    sudo ln -sfn ral "$bin/ral-sh"
+    # A newline first, for the file may not end in one.
+    grep -qxF "$bin/ral-sh" /etc/shells || printf '\n%s\n' "$bin/ral-sh" | sudo tee -a /etc/shells > /dev/null
+    echo "To make it your login shell: chsh -s $bin/ral-sh"
+
 _install-crates:
-    cargo +stable install --force --locked --path ral
-    cargo +stable install --force --locked --path exarch
+    cargo +stable install --root {{quote(cargo_home)}} --force --locked --path ral
+    cargo +stable install --root {{quote(cargo_home)}} --force --locked --path exarch
 
 # Build release and time the bench/*.ral benchmarks with hyperfine.
 bench:

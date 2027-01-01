@@ -4253,7 +4253,8 @@ The shell reads lines until the parser has a complete program, joining them with
 On Unix a login session first runs `/bin/sh -l`, which reads `/etc/profile` and `~/.profile`, and adopts the environment it reports:
 
 - new and changed variables are set, and removed ones unset;
-- `SHLVL`, `PWD`, `OLDPWD` and `_` are ignored as that shell's bookkeeping;
+- `SHLVL`, `PWD`, `OLDPWD` and `_` are ignored as that shell's bookkeeping, and so is an entry without a name, such as `=x=y`;
+- a variable whose name is no identifier, such as `a.b`, is never taken as removed, since `/bin/sh` may not pass it on;
 - a profile's umask and resource limits are not adopted; the rc's `umask:` and `limits:` set them.
 
 On any failure ral warns and keeps the environment it started with, so a broken profile still leaves a shell. What installers write only to `~/.zprofile` or `~/.bashrc` is not seen. Windows adopts nothing.
@@ -4267,7 +4268,7 @@ Then every interactive session:
 
 Startup files are trusted setup, so they run before the profiles, which then cap the rest of the session, the `startup` block included. The command line's `--editor` and `--recursion-limit` win over the rc's settings. `--norc`, also `--noprofile`, skips the login environment, the rc and `plugins.ral`.
 
-A read, parse, type or runtime failure in a startup file, a refused setting or a refused manifest is reported and does not stop the shell from starting. A refused rc sets nothing, and the shell starts with defaults. `exit` in a startup file ends the session with its status; in the `startup` block it does not, since there it is a fault of a hook.
+A read, parse, type or runtime failure in a startup file, a refused setting or a refused manifest is reported and does not stop the shell from starting. A refused rc sets nothing, and the shell starts with defaults. Ctrl-C ends the startup file that is running and no more, as a failure of it; in a `--capabilities` profile it ends the session, which must not run without one. `exit` in a startup file ends the session with its status; in the `startup` block it does not, since there it is a fault of a hook.
 
 ### 23.2 Display
 

@@ -46,16 +46,6 @@ return [
 
 // ── RC config: decoded, then committed ───────────────────────────────────
 
-/// A bad value refuses the whole rc before anything is applied.
-fn refuse(reason: impl std::fmt::Display) -> String {
-    not_applied(format!("rc: {reason}"))
-}
-
-/// [`refuse`], for a refusal already labelled `rc`.
-fn not_applied(refusal: impl std::fmt::Display) -> String {
-    format!("{refusal}. The rc was not applied; the shell started with defaults.")
-}
-
 /// A setting's payload, or `None` for `` `inherit ``.
 fn decode_setting(value: &Value) -> Option<&Value> {
     match value.view() {
@@ -94,17 +84,15 @@ impl RcPlan {
             };
             match (key, value.view()) {
                 #[cfg(windows)]
-                ("umask", _) => return Err(refuse("'umask' is not supported on Windows")),
+                ("umask", _) => return Err("'umask' is not supported on Windows".into()),
                 #[cfg(unix)]
                 ("umask", View::String(s)) => plan.umask = Some(decode_umask(s)?),
                 ("limits", View::Map(m)) => plan.child_limits = decode_limits(m)?,
                 ("env", _) => {
-                    plan.env = value
-                        .read_env("rc")
-                        .map_err(|e| not_applied(e.describe()))?;
+                    plan.env = value.read_env("rc").map_err(|e| e.describe())?;
                 }
                 ("theme", View::Map(m)) => {
-                    plan.settings.theme = decode_theme(m).map_err(refuse)?;
+                    plan.settings.theme = decode_theme(m)?;
                 }
                 ("handlers", View::Map(m)) => {
                     plan.handlers = m
@@ -117,23 +105,19 @@ impl RcPlan {
                         "vi" => Keymap::Vi,
                         "emacs" => Keymap::Emacs,
                         _ => {
-                            return Err(refuse(format!(
-                                "'edit-mode' must be 'emacs' or 'vi'; got '{s}'"
-                            )));
+                            return Err(format!("'edit-mode' must be 'emacs' or 'vi'; got '{s}'"));
                         }
                     }
                 }
                 ("bell", View::Bool(b)) => plan.settings.bell = b,
                 ("editor", View::String(s)) => {
-                    plan.settings.editor =
-                        <Editor as clap::ValueEnum>::from_str(s, true).map_err(|_| {
-                            refuse(format!("'editor' must be minimal or readline; got '{s}'"))
-                        })?;
+                    plan.settings.editor = <Editor as clap::ValueEnum>::from_str(s, true)
+                        .map_err(|_| format!("'editor' must be minimal or readline; got '{s}'"))?;
                 }
                 ("recursion-limit", View::Int(n)) => {
                     plan.stack_limit =
                         Some(usize::try_from(n).ok().filter(|&n| n > 0).ok_or_else(|| {
-                            refuse(format!("'recursion-limit' must be positive; got {n}"))
+                            format!("'recursion-limit' must be positive; got {n}")
                         })?);
                 }
                 ("prompt", _) => {
@@ -187,7 +171,7 @@ fn block_hook(
     let name = HookName::session(hook);
     Hook::vet(&name, block.clone(), HookSignature::Block, policy)
         .map(|vetted| (name, vetted))
-        .map_err(|e| refuse(format!("'{hook}': {e}")))
+        .map_err(|e| format!("'{hook}': {e}"))
 }
 
 /// Decode a checked rc theme table. `inherit` keeps the built-in value;
@@ -221,11 +205,7 @@ fn decode_theme(pairs: MapRef<'_>) -> Result<OutputTheme, String> {
 
 #[cfg(unix)]
 fn decode_umask(s: &str) -> Result<rustix::fs::Mode, String> {
-    let invalid = || {
-        refuse(format!(
-            "'umask' must be octal digits such as '077' or '0022'; got '{s}'"
-        ))
-    };
+    let invalid = || format!("'umask' must be octal digits such as '077' or '0022'; got '{s}'");
     ((1..=4).contains(&s.len()) && s.bytes().all(|b| (b'0'..=b'7').contains(&b)))
         .then_some(s)
         .and_then(|s| rustix::fs::RawMode::from_str_radix(s, 8).ok())
@@ -259,18 +239,18 @@ fn set_limit(
         .find(|limit| limit.name == key)
         .expect("the checker admits only limits' keys (SPEC §24.1)");
     let value = u64::try_from(value).map_err(|_| {
-        refuse(format!(
+        format!(
             "{} must be non-negative; got {value}",
             code(&format!("limits.{key}"))
-        ))
+        )
     })?;
     if let Some(hard) = rustix::process::getrlimit(limit.resource).maximum
         && value > hard
     {
-        return Err(refuse(format!(
+        return Err(format!(
             "{} exceeds ral's hard limit of {hard}; got {value}",
             code(&format!("limits.{key}"))
-        )));
+        ));
     }
     *(limit.slot)(limits) = Some(value);
     Ok(())
@@ -282,10 +262,10 @@ fn set_limit(
     key: &str,
     value: i64,
 ) -> Result<(), String> {
-    Err(refuse(format!(
+    Err(format!(
         "{} is not supported on Windows (got {value})",
         code(&format!("limits.{key}"))
-    )))
+    ))
 }
 
 // ── Config file locations ────────────────────────────────────────────────
@@ -301,7 +281,7 @@ pub(super) fn rc() -> Option<(UserFile, String)> {
             Ok(Some(text)) => return Some((candidate, text)),
             Ok(None) => {}
             Err(e) => {
-                terminal::cmd_error("ral", &e.to_string());
+                terminal::cmd_error("ral", &format!("{e}; {}", source::NOT_APPLIED));
                 return None;
             }
         }
@@ -442,7 +422,7 @@ mod tests {
     #[test]
     fn a_value_out_of_range_refuses_the_rc_naming_its_key() {
         for (key, value, says) in [
-            ("recursion-limit", "`set $[0]", "not applied"),
+            ("recursion-limit", "`set $[0]", "must be positive"),
             (
                 "theme",
                 "[value-prefix: `inherit, value-color: `set 'purple']",

@@ -49,7 +49,7 @@ synod needs a Mac with Apple silicon, or Windows on x86-64 with the Windows Hype
 
 ## From source
 
-You need Rust and [just](https://just.systems). `just install` builds ral and exarch, installs them in cargo's `bin` directory, and links `ral-sh` to `ral` there.
+You need Rust and [just](https://just.systems). `just install` builds ral and exarch, installs them in cargo's `bin` directory, and links `ral-sh` to `ral` there. `just install-system` then copies `ral` and its link `ral-sh` to `/usr/local/bin` and lists `ral-sh` in `/etc/shells`, so that any user may choose it with `chsh`.
 
 ```text
 git clone https://github.com/lambdabetaeta/ral

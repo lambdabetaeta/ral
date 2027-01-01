@@ -31,7 +31,7 @@ impl Mode {
             // Nobody is left to tell of a closed stream.
             let _ = said.print();
             if said.use_stderr() {
-                crate::own_failure()
+                ExitCode::from(ral_core::fact::OWN_FAILURE.get())
             } else {
                 ExitCode::SUCCESS
             }

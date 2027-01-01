@@ -18,7 +18,7 @@ use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
 use ral_core::io::{Sink, say};
 use ral_core::path::{Base, abbreviate_home, shown};
-use ral_core::process::{ScopeNode, SessionScope};
+use ral_core::process::{ScopeNode, SessionScope, until_a_signal};
 use ral_core::sync::LockExt as _;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
@@ -59,24 +59,16 @@ impl Session {
     /// `startup` block. `Err(code)` is a boot that ended the session: a
     /// `--capabilities` failure, or an `exit` in a startup file.
     pub(super) fn boot(opts: &crate::cli::InteractiveOpts) -> Result<Self, ExitCode> {
-        let (claim, line) = boot::setup_signals().map_err(|e| {
-            errln!("ral: could not prepare interruptible input: {e}");
-            own_failure()
-        })?;
+        let claim = boot::setup_signals()
+            .map_err(|e| own_failure(format!("could not prepare interruptible input: {e}")))?;
         let (interactive_mode, terminal) = crate::platform::probe_terminal(true);
         boot::setup_panic_hook();
 
-        let attach = crate::platform::local_attach(REPL, terminal).map_err(|why| {
-            errln!("ral: {why}");
-            own_failure()
-        })?;
+        let attach = crate::platform::local_attach(REPL, terminal).map_err(own_failure)?;
         let root = SessionScope::of_process();
-        let transport = Arc::new(
-            IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root).map_err(|cause| {
-                errln!("ral: {cause}");
-                own_failure()
-            })?,
-        );
+        let transport = IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root.clone())
+            .map(Arc::new)
+            .map_err(own_failure)?;
         let host = ReplHost::new();
         transport.set_session_host(host.clone());
 
@@ -84,14 +76,13 @@ impl Session {
             args: Vec::new(),
             no_rc: opts.no_rc,
             recursion_limit: opts.run.recursion_limit,
-            capabilities: Boot::profiles(&opts.run.capabilities).map_err(|e| {
-                errln!("{e}");
-                own_failure()
-            })?,
+            capabilities: Boot::profiles(&opts.run.capabilities).map_err(own_failure)?,
         };
         *host.history.lock_ignore_poison() = boot::open_history();
-        let report = host.dispatch(&*transport, hook_run(boot.program(), None), &line);
-        let mut settings = settle(report, &line).map_err(ExitCode::from)?;
+        // Not until a signal: each startup file bounds its own Ctrl-C.
+        let report = host.dispatch(&*transport, hook_run(boot.program(), None), &root);
+        let line = until_a_signal();
+        let mut settings = settle(report, &line)?;
         host.install(std::mem::take(&mut settings.plugins));
         if let Some(editor) = opts.editor {
             settings.editor = editor;

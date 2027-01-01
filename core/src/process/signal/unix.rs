@@ -39,8 +39,6 @@ pub enum Disposition {
     Ignore,
     /// `SIG_DFL`.
     Default,
-    /// `SIG_IGN` or `SIG_DFL`, as it was before ral's first change.
-    Inherited,
     /// A handler that does nothing, so a blocked call answers `EINTR`.
     Absorb,
 }
@@ -52,10 +50,9 @@ pub enum Disposition {
 /// `sig` is no signal, or one that cannot be caught.
 pub fn install(sig: libc::c_int, disposition: Disposition) -> io::Result<()> {
     let action = match disposition {
-        Disposition::Ignore => Some(libc::SIG_IGN),
-        Disposition::Default => Some(libc::SIG_DFL),
-        Disposition::Inherited => None,
-        Disposition::Absorb => Some(handled_by(absorb)),
+        Disposition::Ignore => libc::SIG_IGN,
+        Disposition::Default => libc::SIG_DFL,
+        Disposition::Absorb => handled_by(absorb),
     };
     act(sig, action)
 }
@@ -65,7 +62,7 @@ pub fn install(sig: libc::c_int, disposition: Disposition) -> io::Result<()> {
 /// # Errors
 /// `sig` is no signal, or one that cannot be caught.
 pub(crate) fn catch(sig: libc::c_int, handler: extern "C" fn(libc::c_int)) -> io::Result<()> {
-    act(sig, Some(handled_by(handler)))
+    act(sig, handled_by(handler))
 }
 
 fn handled_by(handler: extern "C" fn(libc::c_int)) -> libc::sighandler_t {
@@ -83,8 +80,7 @@ fn bit(sig: libc::c_int) -> u64 {
     index.and_then(|n| 1u64.checked_shl(n)).unwrap_or(0)
 }
 
-/// `None` is [`Disposition::Inherited`].
-fn act(sig: libc::c_int, action: Option<libc::sighandler_t>) -> io::Result<()> {
+fn act(sig: libc::c_int, action: libc::sighandler_t) -> io::Result<()> {
     static CHANGING: Mutex<()> = Mutex::new(());
     let _one = CHANGING.lock_ignore_poison();
     let bit = bit(sig);
@@ -94,9 +90,10 @@ fn act(sig: libc::c_int, action: Option<libc::sighandler_t>) -> io::Result<()> {
         }
         CHANGED.fetch_or(bit, Ordering::Release);
     }
-    set(sig, action.unwrap_or_else(|| inherited(sig)))
+    set(sig, action)
 }
 
+/// As it was before ral's first change.
 fn inherited(sig: libc::c_int) -> libc::sighandler_t {
     if IGNORED.load(Ordering::Acquire) & bit(sig) == 0 {
         libc::SIG_DFL
@@ -207,7 +204,6 @@ mod tests {
             Disposition::Ignore,
             Disposition::Absorb,
             Disposition::Default,
-            Disposition::Inherited,
         ] {
             install(libc::SIGUSR2, disposition).expect("SIGUSR2 is catchable");
             // SAFETY: zeroed is a valid `sigaction`, and a null action only reads.

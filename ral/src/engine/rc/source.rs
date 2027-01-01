@@ -1,9 +1,9 @@
 //! Rc sourcing inside the boot hook: a value of the rc's type configures
-//! the session. `exit` ends the session; any other failure is reported and
-//! boot continues.
+//! the session. `exit` ends the session; any other failure, Ctrl-C included, is
+//! reported and boot continues.
 
 use ral_core::path::shown;
-use ral_core::shell::load::{LoadError, Staged};
+use ral_core::shell::load::{LoadError, Staged, stage_session};
 use ral_core::shell::runtime::{Break, Escape, Mooring, Settled};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::typecheck::table::{RC, Table};
@@ -14,12 +14,14 @@ use super::{RcPlan, rc};
 use crate::protocol::rc::RcSettings;
 
 /// What came of a refused rc.
-const NOT_APPLIED: &str = "the rc was not applied; the shell started with defaults";
+pub(super) const NOT_APPLIED: &str = "the rc was not applied; the shell started with defaults";
 
 /// Why a startup file stopped.
 #[derive(Debug)]
 pub(in crate::engine) enum Stop {
-    Exit(u8),
+    /// `exit`, or a stop of the boot itself.
+    Ends(Escape),
+    /// Refused by this reason.
     Failed(String),
     /// Refused by the error.
     Refused(Box<LoadError>),
@@ -37,7 +39,7 @@ pub(in crate::engine) fn source_rc_file(
 }
 
 /// Source the rc `text`, read from `path`: [`apply_rc`], a failure reported
-/// and the defaults kept.  `exit` ends the boot.
+/// and the defaults kept.
 pub(crate) fn source_rc(
     path: &Path,
     text: &str,
@@ -48,27 +50,27 @@ pub(crate) fn source_rc(
     or_default(applied, path, NOT_APPLIED, shell)
 }
 
-/// What a startup file gave; a failure is reported, a refusal with its `fate`,
-/// and gives the default.  `exit` ends the boot.
+/// What a startup file gave; a failure is reported with its `fate`, and gives
+/// the default.
 pub(in crate::engine) fn or_default<T: Default>(
     given: Result<T, Stop>,
     path: &Path,
     fate: &str,
     shell: &Shell,
 ) -> Settled<T> {
-    match given {
+    let why = match given {
         Ok(given) => return Ok(given),
-        Err(Stop::Exit(code)) => return Err(Break::Escape(Escape::Exit(code))),
-        Err(Stop::Failed(msg)) => terminal::cmd_error("ral", &msg),
+        Err(Stop::Ends(end)) => return Err(end.into()),
+        Err(Stop::Failed(why)) => why,
         Err(Stop::Refused(e)) => {
             err!("{}", e.render(shell.exit_hints()));
-            let why = match *e {
-                LoadError::Compile { .. } => "skipped, since it does not compile",
-                LoadError::Run(_) => "sourcing stopped at the error above",
-            };
-            terminal::cmd_error("ral", &format!("{}: {why}; {fate}", shown(path)));
+            match *e {
+                LoadError::Compile { .. } => "skipped, since it does not compile".into(),
+                LoadError::Run(_) => "sourcing stopped at the error above".into(),
+            }
         }
-    }
+    };
+    terminal::cmd_error("ral", &format!("{}: {why}; {fate}", shown(path)));
     Ok(T::default())
 }
 
@@ -84,10 +86,9 @@ fn apply_rc(
     let View::Map(pairs) = rc.view() else {
         unreachable!("the rc's type is a record (SPEC §24.2)")
     };
-    let plan =
-        RcPlan::decode(pairs).map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
+    let plan = RcPlan::decode(pairs).map_err(Stop::Failed)?;
     plan.apply(scope, shell)
-        .map_err(|e| Stop::Failed(format!("{}: {e}", shown(path))))
+        .map_err(|e| Stop::Failed(e.to_string()))
 }
 
 /// Run a startup file against the live session and the type of `options`, its `let`s
@@ -102,17 +103,14 @@ pub(in crate::engine) fn evaluated(
 ) -> Result<(Staged, Value), Stop> {
     let file = SourceFile::new(path).map_err(|e| Stop::Failed(e.to_string()))?;
     let origin = SourceOrigin::File(file);
-    ral_core::shell::load::stage_session(mooring, shell, text, &origin, Some(options)).map_err(
-        |e| match e {
-            LoadError::Compile { .. } | LoadError::Run(Break::Error(_)) => {
-                Stop::Refused(Box::new(e))
-            }
-            LoadError::Run(Break::Escape(Escape::Exit(code))) => Stop::Exit(code),
-            LoadError::Run(Break::Escape(stop @ Escape::Stopped(_))) => {
-                Stop::Failed(format!("{}: {stop}", shown(path)))
-            }
-        },
-    )
+    stage_session(mooring, shell, text, &origin, Some(options)).map_err(|e| match e {
+        LoadError::Run(Break::Escape(end))
+            if matches!(end, Escape::Exit(_)) || mooring.home.is_cancelled() =>
+        {
+            Stop::Ends(end)
+        }
+        e => Stop::Refused(Box::new(e)),
+    })
 }
 
 #[cfg(test)]
@@ -164,7 +162,7 @@ mod tests {
                 }) as fn(&Stop) -> bool,
             ),
             (rc_with("exit 23", &[]), |stop| {
-                matches!(stop, Stop::Exit(23))
+                matches!(stop, Stop::Ends(Escape::Exit(23)))
             }),
             (
                 rc_with("fail [status: 1, message: 'rc failed']", &[]),

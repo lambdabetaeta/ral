@@ -55,8 +55,8 @@ copyright = "2024 Alex Kavvos"
 license-file = ["../LICENSE-APACHE", "0"]
 extended-description = """\
 ral is a shell based on algebraic effects. It provides a clean, typed
-command language with first-class pipelines, structured data, and
-job control. Invoked as ral-sh (a symlink installed beside it), ral is a
+command language with first-class pipelines and structured data.
+Invoked as ral-sh (a symlink installed beside it), ral is a
 POSIX-bridge login shell that forwards POSIX command strings and scripts
 to /bin/sh."""
 depends = "$auto"

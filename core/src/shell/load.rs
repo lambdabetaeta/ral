@@ -13,7 +13,7 @@ use crate::process::Scope;
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
 use crate::shell::evaluator::{Mode, PhraseRun, run_phrases};
 use crate::shell::runtime::{
-    Break, Env, Error, ExitHints, Mooring, Runtime, Settled, Shell, Value,
+    Break, Env, Error, ExitHints, Mooring, Runtime, Settled, Shell, Value, final_poll,
 };
 use crate::source::{FileId, Source, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
@@ -162,10 +162,32 @@ impl Staged {
     }
 }
 
-/// [`extend_session`], its `let`s staged for the caller to publish or drop.
+/// Run `body` until the next interrupt, which stops it and not its caller.
+fn interruptibly<T>(
+    mooring: &Mooring,
+    shell: &mut Shell,
+    body: impl FnOnce(&Mooring, &mut Shell) -> Result<T, LoadError>,
+) -> Result<T, LoadError> {
+    let mooring = Mooring {
+        home: shell.scope().until_interrupted(),
+        ..mooring.clone()
+    };
+    let settled = match shell.with_control(
+        |control| control.scope = Scope::clone(&mooring.home),
+        |shell| body(&mooring, shell),
+    ) {
+        Ok(value) => Ok(value),
+        Err(LoadError::Run(ended)) => Err(ended),
+        Err(refused @ LoadError::Compile { .. }) => return Err(refused),
+    };
+    final_poll(settled, &mooring.home).map_err(LoadError::Run)
+}
+
+/// [`extend_session`], its `let`s staged for the caller to publish or drop. An
+/// interrupt stops the source alone.
 ///
 /// # Errors
-/// A compile refusal or the file's own failure; nothing is staged.
+/// A compile refusal, the file's own failure or a stop; nothing is staged.
 pub fn stage_session(
     mooring: &Mooring,
     shell: &mut Shell,
@@ -173,10 +195,12 @@ pub fn stage_session(
     origin: &SourceOrigin,
     options: Option<&'static Table>,
 ) -> Result<(Staged, Value), LoadError> {
-    let ran = run_over_session(mooring, shell, source, origin, options)?;
-    ran.outcome
-        .map(|value| (Staged(ran.env), value))
-        .map_err(LoadError::Run)
+    interruptibly(mooring, shell, |mooring, shell| {
+        let ran = run_over_session(mooring, shell, source, origin, options)?;
+        ran.outcome
+            .map(|value| (Staged(ran.env), value))
+            .map_err(LoadError::Run)
+    })
 }
 
 fn run_over_session(
@@ -452,7 +476,8 @@ fn check_source(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::{CancelCause, SessionScope};
+    use crate::process::{Ambient, CancelCause, SessionScope};
+    use crate::shell::runtime::Escape;
 
     #[test]
     fn check_source_returns_compile_rejection_with_context_and_plain_rendering() {
@@ -760,8 +785,39 @@ mod tests {
         assert!(shell.env.binding("installed").unwrap().scheme.is_some());
     }
 
+    /// Its caller goes on, and only an `exit` stands before the stop.
+    #[test]
+    fn an_interrupt_stops_the_body_alone_whatever_the_body_answers() {
+        let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
+        let failure = Error::new(crate::fact::StateFailure::NoEnquiryHandler);
+        for (answer, exits) in [
+            (Ok(()), false),
+            (Err(failure.into()), false),
+            (Err(Break::from(Escape::Exit(3)).into()), true),
+        ] {
+            let mut shell = crate::test_helper::core_shell();
+            let ran = interruptibly(&Mooring::adrift(), &mut shell, |mooring, shell| {
+                assert!(shell.poll().is_ok());
+                Ambient::Interrupt.raise();
+                assert!(shell.poll().is_err() && mooring.home.is_cancelled());
+                answer
+            });
+            let Err(LoadError::Run(Break::Escape(end))) = ran else {
+                panic!("not stopped: {ran:?}")
+            };
+            match end {
+                Escape::Exit(code) => assert!(exits && code == 3),
+                Escape::Stopped(stop) => {
+                    assert!(!exits && stop.cause == CancelCause::Interrupted);
+                }
+            }
+            assert!(shell.poll().is_ok(), "the caller is stopped too");
+        }
+    }
+
     #[test]
     fn a_staged_extension_publishes_its_definitions_only_when_told() {
+        let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
         let mut shell = crate::test_helper::core_shell();
         let origin = SourceOrigin::named("<staged>");
         let stage = |shell: &mut Shell, source: &str| {

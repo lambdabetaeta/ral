@@ -74,7 +74,7 @@ pub fn load_capabilities_from_path(
 ///
 /// # Errors
 /// The first profile that fails to load or decode; an escape raised while a
-/// profile evaluates propagates.
+/// profile evaluates, or an interrupt, propagates.
 pub fn apply_session_profiles(
     mooring: &Mooring,
     shell: &mut Shell,
@@ -83,15 +83,18 @@ pub fn apply_session_profiles(
     if paths.is_empty() {
         return Ok(());
     }
-    let resolver = shell.grant_resolver();
-    let grants = (paths.iter())
-        .map(|path| {
-            let grant = load_capabilities_from_path(mooring, shell, path)?;
-            Ok::<_, LoadError>((format!("capability file {}", shown(path)), grant))
-        })
-        .collect::<Result<_, _>>()?;
+    let layers = super::interruptibly(mooring, shell, |mooring, shell| {
+        let resolver = shell.grant_resolver();
+        let grants = (paths.iter())
+            .map(|path| {
+                let grant = load_capabilities_from_path(mooring, shell, path)?;
+                Ok::<_, LoadError>((format!("capability file {}", shown(path)), grant))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(resolver.peers(grants)?)
+    })?;
     let mut peers = GrantStack::default();
-    peers.push_peers(resolver.peers(grants)?);
+    peers.push_peers(layers);
     shell.push_session_stack(peers);
     Ok(())
 }
@@ -283,6 +286,7 @@ mod tests {
 
     #[test]
     fn session_profiles_resolve_home_against_the_shell_home() {
+        let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
         let home = tempfile::tempdir().unwrap();
         let profile_dir = tempfile::tempdir().unwrap();
         let profile_path = profile_dir.path().join("profile.ral");

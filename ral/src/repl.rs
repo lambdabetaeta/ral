@@ -38,10 +38,8 @@ use std::process::ExitCode;
 #[cfg(test)]
 pub(crate) use {exec::line_run, host::ReplHost};
 
-/// Enter the interactive REPL, returning the exit code to hand the OS.
-pub(crate) fn run_interactive(opts: &crate::cli::InteractiveOpts) -> ExitCode {
-    match Session::boot(opts) {
-        Ok(session) => session.run(),
-        Err(code) => code,
-    }
+/// Enter the interactive REPL: the exit code to hand the OS, or that of a boot
+/// that ended the session.
+pub(crate) fn run_interactive(opts: &crate::cli::InteractiveOpts) -> Result<ExitCode, ExitCode> {
+    Session::boot(opts).map(Session::run)
 }

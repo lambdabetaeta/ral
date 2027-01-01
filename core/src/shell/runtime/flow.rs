@@ -157,7 +157,7 @@ impl From<Cancellation> for Break {
 /// Read the owner's cancellation after the body settles. Keep an explicit exit,
 /// a higher-ranked ending, or a stop with the same cause and owner (and its
 /// provenance). A tie between different stop owners goes to the closing poll.
-fn final_poll(settled: Settled<Value>, node: &Scope) -> Settled<Value> {
+pub(crate) fn final_poll<T>(settled: Settled<T>, node: &Scope) -> Settled<T> {
     let Some(join) = node.in_force().map(Break::from) else {
         return settled;
     };
@@ -335,10 +335,11 @@ mod tests {
             stopped(final_poll(stop(None, None), &aborted)).cause,
             C::Aborted
         );
-        let exited = final_poll(Err(Escape::Exit(3).into()), &aborted);
+        let exited = final_poll::<Value>(Err(Escape::Exit(3).into()), &aborted);
         assert!(matches!(exited, Err(Break::Escape(Escape::Exit(3)))));
         for calm in [SessionScope::default().child(), node_under(C::ReaderGone)] {
-            let failed = Err(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).into());
+            let failed: Settled<Value> =
+                Err(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).into());
             assert!(matches!(final_poll(failed, &calm), Err(Break::Error(_))));
         }
     }

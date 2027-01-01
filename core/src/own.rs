@@ -1036,7 +1036,7 @@ impl UserFile {
         };
         let failed = |e| io_at(OwnAct::Read, &self.path, e);
         let mut text = String::new();
-        (reading(found).read().map_err(failed)?)
+        (reading(found).read_regular().map_err(failed)?)
             .read_to_string(&mut text)
             .map_err(failed)?;
         Ok(Some(text))

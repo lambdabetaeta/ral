@@ -13,6 +13,7 @@ use ral_core::protocol::{Ending, Program, Report, RunResult};
 use ral_core::shell::runtime::HookName;
 use ral_core::ty::Typed;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
@@ -54,7 +55,7 @@ impl Boot {
                     None if is_absolute(path) => path.clone(),
                     None => {
                         return Err(format!(
-                            "ral: --capabilities: {} cannot be anchored: the working \
+                            "--capabilities: {} cannot be anchored: the working \
                              directory is unavailable",
                             shown(path)
                         ));
@@ -62,7 +63,7 @@ impl Boot {
                 };
                 utf8(&anchored)
                     .map(str::to_owned)
-                    .map_err(|e| format!("ral: --capabilities: {e}, so it cannot name a profile"))
+                    .map_err(|e| format!("--capabilities: {e}, so it cannot name a profile"))
             })
             .collect()
     }
@@ -77,7 +78,10 @@ impl Boot {
 
 /// Decode the boot answer, or say under `scope` why there is none and with what
 /// status ral ends.
-pub(crate) fn settle(report: Result<Report, Disconnect>, scope: &Scope) -> Result<RcSettings, u8> {
+pub(crate) fn settle(
+    report: Result<Report, Disconnect>,
+    scope: &Scope,
+) -> Result<RcSettings, ExitCode> {
     let code = report.as_ref().map_or(OWN_FAILURE.get(), Report::code);
     let (why, status) = match report {
         Err(cause) => (format!("ral: {cause}\n"), code),
@@ -107,7 +111,7 @@ pub(crate) fn settle(report: Result<Report, Disconnect>, scope: &Scope) -> Resul
         ) => (rendered, code),
     };
     say(scope, Sink::Stderr, &why);
-    Err(status)
+    Err(ExitCode::from(status))
 }
 
 #[cfg(test)]
@@ -115,7 +119,7 @@ mod tests {
     use super::*;
     use ral_core::process::until_a_signal;
 
-    fn settled(report: Report) -> Result<RcSettings, u8> {
+    fn settled(report: Report) -> Result<RcSettings, ExitCode> {
         settle(Ok(report), &until_a_signal())
     }
 
@@ -134,7 +138,7 @@ mod tests {
         assert!(settled(report(BootAnswer::Settled(RcSettings::default()))).is_ok());
         assert!(matches!(
             settled(report(BootAnswer::CapabilitiesRefused("refused\n".into()))),
-            Err(status) if status == OWN_FAILURE.get()
+            Err(status) if status == ExitCode::from(OWN_FAILURE.get())
         ));
         let report = Report::Ran(RunResult {
             ending: Ending::Err(ral_core::fact::ErrorFact::new(
@@ -151,14 +155,14 @@ mod tests {
             captured: None,
             trail: Vec::new(),
         });
-        assert!(matches!(settled(report), Err(1)));
+        assert!(matches!(settled(report), Err(status) if status == ExitCode::from(1)));
     }
 
     #[test]
     fn a_check_report_is_not_a_boot_result() {
         assert!(matches!(
             settled(Report::Checked { trail: Vec::new() }),
-            Err(status) if status == OWN_FAILURE.get()
+            Err(status) if status == ExitCode::from(OWN_FAILURE.get())
         ));
     }
 }

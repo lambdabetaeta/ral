@@ -5,7 +5,8 @@ use crate::data::json::{from_datum_slice, to_datum_vec};
 use crate::process::{Disposition, install};
 use crate::site::site;
 use nix::sys::signal::{self, SigHandler, Signal};
-use std::ffi::{OsStr, OsString};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::mem::ManuallyDrop;
@@ -30,11 +31,51 @@ pub(crate) fn serve_report() -> u8 {
     }
 }
 
-/// Collect the environment reported after `/bin/sh -l` reads the profiles.
+/// What the profiles that `/bin/sh -l` reads change in this process's
+/// environment: a variable's new value, or `None` for one they unset.
+///
+/// SIGINT and SIGQUIT are ignored from here until `hear_signals` takes them, so
+/// that an impatient second Ctrl-C does not end the login.
 ///
 /// # Errors
 /// The helper failed, or did not leave a complete environment report.
-pub fn collect() -> Result<Vars, String> {
+pub fn changes() -> Result<Vec<(OsString, Option<OsString>)>, String> {
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        install(signal, Disposition::Ignore).map_err(|e| {
+            format!("cannot ignore signal {signal} while reading the login environment: {e}")
+        })?;
+    }
+    Ok(diff(super::vars_os().collect(), collect()?))
+}
+
+/// Passes over the helper shell's own bookkeeping, and names that std refuses to
+/// set. `sh` may drop a variable whose name is no identifier, so the absence of
+/// such a one says nothing.
+fn diff(before: Vars, after: Vars) -> Vec<(OsString, Option<OsString>)> {
+    let identifier = |name: &OsString| {
+        let name = name.as_bytes();
+        name.first().is_some_and(|first| !first.is_ascii_digit())
+            && (name.iter()).all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    };
+    let mut before: HashMap<_, _> = before.into_iter().collect();
+    let mut changes: Vec<_> = after
+        .into_iter()
+        .filter(|(name, value)| before.remove(name).as_ref() != Some(value))
+        .filter(|(name, _)| !name.is_empty() && !name.as_bytes().contains(&b'='))
+        .map(|(name, value)| (name, Some(value)))
+        .collect();
+    let unset = before.into_keys().filter(identifier);
+    changes.extend(unset.map(|name| (name, None)));
+    changes.retain(|(name, _)| {
+        !["SHLVL", "PWD", "OLDPWD", "_"]
+            .iter()
+            .any(|own| name == *own)
+    });
+    changes
+}
+
+/// The environment reported after `/bin/sh -l` reads the profiles.
+fn collect() -> Result<Vars, String> {
     let mut report =
         tempfile::tempfile().map_err(|e| format!("cannot create the environment report: {e}"))?;
     // Canonical, so a `ral-sh` link cannot intercept the reporter.
@@ -63,14 +104,10 @@ pub fn collect() -> Result<Vars, String> {
             Ok(())
         });
     }
-    let status = {
-        let _interrupt = Ignored::new(libc::SIGINT)?;
-        let _quit = Ignored::new(libc::SIGQUIT)?;
-        let child = site!(Silent::LoginSpawn, &mut command => spawn())
-            .map_err(|e| format!("/bin/sh could not be started: {e}"))?;
-        crate::process::spawn_lock::wait(child)
-            .map_err(|e| format!("cannot wait for /bin/sh: {e}"))?
-    };
+    let child = site!(Silent::LoginSpawn, &mut command => spawn())
+        .map_err(|e| format!("/bin/sh could not be started: {e}"))?;
+    let status = crate::process::spawn_lock::wait(child)
+        .map_err(|e| format!("cannot wait for /bin/sh: {e}"))?;
     if let Some(signal) = status.signal() {
         return Err(format!("/bin/sh was killed by signal {signal}"));
     }
@@ -90,32 +127,7 @@ pub fn collect() -> Result<Vars, String> {
     if bytes.is_empty() {
         return Err("/bin/sh finished without reporting an environment; does ~/.profile exec another program? Start it from the rc's startup: block instead".into());
     }
-    from_datum_slice(&bytes)
-        .ok()
-        .filter(|vars: &Vars| vars.iter().all(|(name, _)| settable(name)))
-        .ok_or_else(|| "the environment report was malformed".into())
-}
-
-/// Whether `set_var` takes `name`: a stray `=x=y` in an environment has none.
-fn settable(name: &OsStr) -> bool {
-    !name.is_empty() && !name.as_bytes().contains(&b'=')
-}
-
-struct Ignored(libc::c_int);
-
-impl Ignored {
-    fn new(signal: libc::c_int) -> Result<Self, String> {
-        install(signal, Disposition::Ignore).map_err(|e| {
-            format!("cannot ignore signal {signal} while reading the login environment: {e}")
-        })?;
-        Ok(Self(signal))
-    }
-}
-
-impl Drop for Ignored {
-    fn drop(&mut self) {
-        let _ = install(self.0, Disposition::Inherited);
-    }
+    from_datum_slice(&bytes).map_err(|_| "the environment report was malformed".into())
 }
 
 #[cfg(test)]
@@ -134,8 +146,38 @@ mod tests {
         for end in 0..bytes.len() {
             assert!(from_datum_slice::<Vars>(&bytes[..end]).is_err());
         }
-        for (name, ok) in [("A", true), ("", false), ("=x", false)] {
-            assert_eq!(settable(name.as_ref()), ok, "{name:?}");
-        }
+    }
+
+    #[test]
+    fn a_diff_is_what_std_can_set_and_the_profiles_changed() {
+        let vars = |pairs: &[(&str, &str)]| -> Vars {
+            (pairs.iter().map(|(n, v)| (n.into(), v.into()))).collect()
+        };
+        let before = [
+            ("KEPT", "1"),
+            ("NEW", "1"),
+            ("GONE", "1"),
+            ("a.b", "1"),
+            ("=x", "y"),
+            ("PWD", "/"),
+        ];
+        let after = [
+            ("KEPT", "1"),
+            ("NEW", "2"),
+            ("ADDED", "3"),
+            ("f%%", "()"),
+            ("=z", "y"),
+            ("_", "sh"),
+        ];
+        let set = |name: &str, value: &str| (name.into(), Some(value.into()));
+        assert_eq!(
+            diff(vars(&before), vars(&after)),
+            [
+                set("NEW", "2"),
+                set("ADDED", "3"),
+                set("f%%", "()"),
+                ("GONE".into(), None)
+            ]
+        );
     }
 }

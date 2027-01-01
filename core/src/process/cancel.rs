@@ -485,6 +485,12 @@ impl Scope {
         ScopeNode(Self(mint(Some(&self.0), None, clock)))
     }
 
+    /// A child that the next interrupt of this process stops.
+    pub(crate) fn until_interrupted(&self) -> ScopeNode {
+        let clock = Clock::Interrupts(INTERRUPTS.load(Ordering::Acquire));
+        ScopeNode(Self(mint(Some(&self.0), None, Some(clock))))
+    }
+
     /// A cleanup's scope: masked against every ancestor cause below `Aborted`
     /// for `grace` from the chain's strike, or for the nearest enclosing
     /// shield's grace if that is shorter.  A view only, so nothing writes it.
@@ -598,9 +604,7 @@ impl Default for SessionScope {
 
 /// A scope of this process that lasts until the next signal to it.
 pub fn until_a_signal() -> ScopeNode {
-    let clock = Clock::Interrupts(INTERRUPTS.load(Ordering::Acquire));
-    let root = SessionScope::of_process();
-    ScopeNode(Scope(mint(Some(&root.0.0.0), None, Some(clock))))
+    SessionScope::of_process().until_interrupted()
 }
 
 /// Serialize access across tests, recovering the lock after a panic.

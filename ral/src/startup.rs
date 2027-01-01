@@ -54,10 +54,7 @@ pub(crate) fn identify() -> Invocation {
     }
     match text_args(argv) {
         Ok(args) => Mode::from_argv(&args).map_or_else(Invocation::Exit, Invocation::Session),
-        Err(refusal) => {
-            errln!("{refusal}");
-            Invocation::Exit(crate::own_failure())
-        }
+        Err(refusal) => Invocation::Exit(crate::own_failure(refusal)),
     }
 }
 
@@ -75,7 +72,7 @@ fn text_args(argv: Vec<OsString>) -> Result<Vec<String>, String> {
                     reason = "the escaped, lossless spelling is what names a non-UTF-8 argument"
                 )]
                 let quoted = format!("{arg:?}");
-                format!("ral: argument {} is not UTF-8 text: {quoted}", i + 1)
+                format!("argument {} is not UTF-8 text: {quoted}", i + 1)
             })
         })
         .collect()

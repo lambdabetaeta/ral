@@ -7,7 +7,7 @@ use ral_core::errln;
 use ral_core::io::terminal::{self, InteractiveMode, TerminalState};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
-use ral_core::process::{Ambient, IfIgnored, RootCause, ScopeNode, hear_signals};
+use ral_core::process::{Ambient, IfIgnored, RootCause, hear_signals};
 use rustyline::config::BellStyle;
 #[cfg(unix)]
 use std::io::IsTerminal as _;
@@ -21,13 +21,13 @@ use super::super::host::ReplHost;
 use crate::protocol::rc::{Editor, RcSettings};
 
 /// Claim the terminal for the session to hold until it ends, and take over the
-/// signals; the scope returned is struck by the first one heard.
+/// signals.
 ///
 /// SIGINT stops the line, SIGQUIT ends the session with `Aborted`, SIGTERM and
 /// SIGHUP with `Terminated`, the third of those two at once.  On Unix SIGURG
 /// ends the minimal prompt's read, and SIGTSTP, SIGTTIN and SIGTTOU are
 /// ignored: the shell neither suspends nor is stopped for using its terminal.
-pub(super) fn setup_signals() -> std::io::Result<(TerminalClaim, ScopeNode)> {
+pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
     // Ignore SIGTTOU before the claim, whose `tcsetpgrp` runs from a group not
     // yet in the foreground.
     #[cfg(unix)]
@@ -48,7 +48,7 @@ pub(super) fn setup_signals() -> std::io::Result<(TerminalClaim, ScopeNode)> {
         }
     }
     let shutdown = [Ambient::Root(RootCause::Terminated)];
-    let scope = hear_signals(&shutdown, IfIgnored::Hear)?;
+    hear_signals(&shutdown, IfIgnored::Hear)?;
     #[cfg(unix)]
     {
         use ral_core::process::{Disposition, install};
@@ -56,7 +56,7 @@ pub(super) fn setup_signals() -> std::io::Result<(TerminalClaim, ScopeNode)> {
         install(libc::SIGTSTP, Disposition::Ignore)?;
         install(libc::SIGTTIN, Disposition::Ignore)?;
     }
-    Ok((TerminalClaim, scope))
+    Ok(TerminalClaim)
 }
 
 /// Hear `signals` though the parent blocked them: every thread and child takes
