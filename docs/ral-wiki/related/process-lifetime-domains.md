@@ -41,7 +41,7 @@ A namespace changes PID visibility and needs permission to create it; it is not 
 
 - Normal process creation inherits job membership. An outer job that permits neither breakaway mode retains descendants, including members of nested jobs. Not every combination of job restrictions admits valid nesting.
 - `TerminateJobObject` terminates a job and its child jobs. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` acts when the **last** job handle closes, so handles retained by other processes change that lifetime.
-- Completion-port delivery is [not generally guaranteed][completion], `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` included. Notifications can wake a reader, but [accounting state][accounting] must establish completion, and admission must first close as on Linux. A job handle is not a general waitable empty-event.
+- Completion-port delivery is [not generally guaranteed][completion], `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` included. Notifications can wake a reader, but [accounting state][accounting] must establish completion, and admission must first close as on Linux. After `TerminateJobObject` even that state does not: members leave the count while they still end, and only their own handles tell of it ([[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]]). A job handle is not a general waitable empty-event.
 - A request to an external service is not inherited process creation; Microsoft excludes `Win32_Process.Create` from automatic job association.
 
 ## macOS

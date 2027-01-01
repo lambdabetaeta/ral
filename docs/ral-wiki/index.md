@@ -238,7 +238,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-deny-is-read-once|a-deny-is-read-once]] — On Linux each fs deny is read from disk once, when the launch is planned, and bwrap and Landlock both take that one reading.
 - [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]] — Every proper ancestor of a deny that lies within a write prefix, the prefix's root included, is frozen in its parent on every platform.
 - [[invariants/a-listed-path-says-what-ral-says-there|a-listed-path-says-what-ral-says-there]] — At every place that a grant names, the Windows list says what ral's own rules give there.
-- [[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]] — On Windows what ral holds for a launch is let go only once the program's job is empty.
+- [[invariants/held-folders-outlive-the-job|held-folders-outlive-the-job]] — On Windows what ral holds for a launch is let go only once every process in the program's job is seen to have ended.
 - [[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]] — Under a grant, every filesystem effect is judged in process by the grant stack or performed by a child under the OS sandbox; there is no third path.
 - [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]] — Every displayed grant is its layer's grant value printed by ral's one value printer, and decoding that value on its host yields the layer back.
 - [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts as a grant value and recorded narrowings as opaque `RecordedGrants`, both resolved and held only where enforced.

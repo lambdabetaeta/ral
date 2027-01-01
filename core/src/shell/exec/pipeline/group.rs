@@ -83,15 +83,13 @@ impl PipelineGroup {
     }
 }
 
-/// Wait for all Job members, including descendants. Kill the Job once if
-/// `scope` is cancelled.
+/// Wait for all Job members, including descendants. Once `scope` is cancelled,
+/// kill those there are, until none is left.
 #[cfg(windows)]
 pub(super) fn drain_job(job: &GroupHandle, scope: &Scope) {
-    let mut killed = false;
     while !job.drained_within(crate::process::POLL_SLICE) {
-        if !killed && scope.is_cancelled() {
+        if scope.is_cancelled() {
             job.kill();
-            killed = true;
         }
     }
 }

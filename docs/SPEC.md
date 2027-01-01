@@ -5072,7 +5072,7 @@ Where a grant opens a place, the permissions of a folder in it keep no program o
 - a granted single file, and the program's own, cannot be replaced, so an editor that saves by renaming fails on it;
 - the program cannot delete a granted folder that lies in another writable one.
 
-**The end.** Every confined program has a job of its own. When the program ends, whatever it left running is ended, and only then are the folders let go and the end reported. If Windows does not report the job empty within five seconds, ral says so and holds them until ral itself ends.
+**The end.** Every confined program has a job of its own. When the program ends, whatever it left running is ended, and only then are the folders let go and the end reported. If that is not seen to be over within five seconds, ral says so and holds them until ral itself ends.
 
 **Other limits of a program.** The clipboard cannot be read. The network is open or shut as a whole. The GPU cannot be withheld. Windows has no path-based executable filter, so an admitted program may run any other it can see. A program can make no hard link and no junction, starts no MSYS program such as Git Bash, and meets no server that runs on this computer outside its sandbox (`localhost`).
 

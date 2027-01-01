@@ -167,7 +167,7 @@ impl GroupHandle {
         self.as_job().interrupt();
     }
 
-    /// `SIGKILL` every member; on Windows, terminate the Job. Idempotent.
+    /// `SIGKILL` every member; on Windows, `TerminateProcess` each. Idempotent.
     pub(crate) fn kill(&self) {
         #[cfg(unix)]
         self.signal(KILL);
