@@ -226,7 +226,7 @@ struct Colors {
 
 impl Colors {
     fn current(shell: &Shell) -> Self {
-        if shell.io.stdout.takes_color() {
+        if shell.dynamic.control.io.stdout.takes_color() {
             Self {
                 bold: BOLD,
                 cyan: CYAN,
@@ -487,7 +487,7 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     if !found_argv_builtin && shell.session.runtime.builtins.argv_builtin(name).is_some() {
         sites.push(Where::Builtin);
     }
-    match Command::find(name, &shell.dynamic_env, shell.baseline()).state() {
+    match Command::find(name, shell).state() {
         Ok(admitted) => sites.push(match admitted.program() {
             Program::File { arg0, .. } => Where::Path(arg0.clone()),
             Program::Tool(_) => Where::Bundled,
@@ -514,7 +514,10 @@ mod tests {
         let name = "ral-explain-probe.exe";
         let at = shown(dir.join(name));
         let mut shell = crate::test_helper::core_shell();
-        shell.dynamic_env.set_env_var("PATH", shown(&dir)).unwrap();
+        shell
+            .ambient_mut()
+            .set_env_var("PATH", shown(&dir))
+            .unwrap();
         for name in [name, &at] {
             assert!(
                 locate_all(name, &shell).is_empty(),
@@ -626,7 +629,7 @@ mod tests {
     fn a_hosts_library_docs_are_summarised_by_help_and_printed_by_explain() {
         let help = |shell: &mut Shell| {
             let (sink, written) = crate::io::new_buffer();
-            shell.io.stdout = sink;
+            shell.control_mut().io_mut().stdout = sink;
             builtin_help(&[], shell).expect("a buffer sink cannot fail");
             String::from_utf8(written.take().bytes).unwrap()
         };

@@ -9,6 +9,7 @@ use crate::shell::runtime::{
     Binding, Env, HandlerFrame, Runtime, SessionImage, Signature, Value, View,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 mod ir;
 pub(crate) use ir::Unadmitted;
@@ -62,7 +63,7 @@ pub(super) fn image(
         .environment(flat.env)
         .map_err(|error| error.field("env"))?;
     flat.env.map_or(Ok(()), |root| schemed(&flat.rows, root))?;
-    let dynamic_env = flat
+    let mut context = flat
         .context
         .validate()
         .map_err(|error| error.field("context"))?;
@@ -73,19 +74,19 @@ pub(super) fn image(
         .map(|(index, frame)| {
             reader
                 .frame(frame)
+                .map(Arc::new)
                 .map_err(|error| error.index(index.into()).field("handlers"))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut dynamic_env = dynamic_env.map_handlers(|()| handlers);
-    if flat.terms.ceiling_len > dynamic_env.grants.len() {
+        .collect::<Result<_, _>>()?;
+    if flat.terms.ceiling_len > context.grants.len() {
         return Err(DecodeFailure::new(DecodeCause::CeilingOverrun {
             ceiling_len: flat.terms.ceiling_len.into(),
-            grants: dynamic_env.grants.len().into(),
+            grants: context.grants.len().into(),
         })
         .field("ceiling_len")
         .field("terms"));
     }
-    dynamic_env.grants.rehold();
+    context.grants.rehold();
     let grant = flat
         .grant
         .validate()
@@ -93,7 +94,8 @@ pub(super) fn image(
     Ok((
         SessionImage {
             env,
-            dynamic_env,
+            context,
+            handlers,
             sources: flat.sources,
             terms: flat.terms,
         },

@@ -16,6 +16,7 @@ use crate::shell::runtime::Value;
 use crate::test_helper::{self, Tree, absolute, layer, trace};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use strum::VariantArray;
 
 fn map(entries: Vec<(&str, Value)>) -> Value {
@@ -295,6 +296,17 @@ fn a_root_reached_through_a_symlink_denotes_top() {
         let writing = layer(files(vec![], written, vec![]));
         assert_eq!(test_helper::stack([writing]).fs_is_top(), top, "{dir}");
     }
+}
+
+#[test]
+fn a_layer_pushed_on_a_clone_shares_all_beneath_it() {
+    let beneath = test_helper::stack([layer(shell_of(&[ShellVerb::Chdir]))]);
+    let mut above = beneath.clone();
+    above.push(Layer::root());
+    let depths = |stack: &GrantStack| stack.chains().flatten().cloned().collect::<Vec<_>>();
+    let (beneath, above) = (depths(&beneath), depths(&above));
+    assert_eq!(above.len(), beneath.len() + 1);
+    assert!(beneath.iter().zip(&above).all(|(a, b)| Arc::ptr_eq(a, b)));
 }
 
 // ── Laws ──────────────────────────────────────────────────────────────────

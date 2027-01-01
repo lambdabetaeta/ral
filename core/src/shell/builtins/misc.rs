@@ -112,8 +112,8 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .output
         .try_clone()
         .and_then(|tty| {
-            let mut tty = Sink::File(Arc::new(tty));
-            Ok(tty.write_under(&shell.scope, question.as_bytes())?)
+            let tty = Sink::File(Arc::new(tty));
+            Ok(tty.write_under(&shell.dynamic.control.scope, question.as_bytes())?)
         })
         .map_err(|e| match e.downcast::<Cancellation>() {
             Ok(stop) => Break::from(stop),
@@ -124,7 +124,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
     let mut line = terminal
         .input
         .try_clone()
-        .and_then(|input| read_answer(input, &shell.scope))
+        .and_then(|input| read_answer(input, &shell.dynamic.control.scope))
         .map_err(|e| read_failure(e, IoSubject::Terminal, "ask"))?;
     if line.is_empty() {
         return Err(Error::new(StateFailure::TerminalEof).into());

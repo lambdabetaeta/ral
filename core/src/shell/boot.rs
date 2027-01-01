@@ -298,7 +298,7 @@ pub fn boot_shell(
 /// fallbacks. [`EnvVars::for_child`] supplies `PWD` from the shell's cwd.
 ///
 /// # Panics
-/// Panics if the fixed seed list includes a reserved name.
+/// If the fixed seed list includes a reserved name, or a machine is running.
 pub fn seed_host_env(shell: &mut Shell) {
     // Nor does `USERNAME` stand in for a `USER` that is no text: children get its bytes.
     let user = site!(Silent::HostEnvSeed, crate::host::user())
@@ -347,7 +347,7 @@ pub fn seed_host_env(shell: &mut Shell) {
             .chain(facts),
     )
     .expect("no seeded name is reserved");
-    shell.dynamic_env.overlay_env(&seeded);
+    shell.overlay_env(&seeded);
 }
 
 /// Default only if `key` is unset. Leave non-UTF-8 values out of the overlay
@@ -382,7 +382,7 @@ mod tests {
         with_var("SHELL", None, || {
             let mut shell = crate::test_helper::core_shell();
             super::seed_host_env(&mut shell);
-            assert!(shell.dynamic_env.env_overrides.get("SHELL").is_none());
+            assert!(shell.env_overrides().get("SHELL").is_none());
         });
     }
 

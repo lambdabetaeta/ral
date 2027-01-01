@@ -3,7 +3,7 @@
 //!
 //! They are made as `temp-file` makes its own: under the session's grants, and
 //! at a name that nobody had. They may hold whatever the session can read, so
-//! [`Shell::narrow`] puts them out of reach of all that reads less.
+//! [`Shell::narrowed`] puts them out of reach of all that reads less.
 
 use crate::authority::grant::freeze::PathBase;
 use crate::authority::grant::value::{Grant, Side, listed};
@@ -24,19 +24,30 @@ impl Shell {
         Some(name)
     }
 
-    /// Narrow this session by `layer`, and what its runs printed goes with the
-    /// files that the layer takes away.
+    /// Narrow this session by `layer`, as [`Self::narrowed`] has it.
     ///
     /// # Errors
     /// As [`Self::less_kept`].
+    ///
+    /// # Panics
+    /// If a machine is running.
     pub(crate) fn narrow(&mut self, layer: Layer) -> Result<(), Error> {
-        let layer = if layer.files.is_any() {
+        let layer = self.narrowed(layer)?;
+        self.push_session_capabilities(layer);
+        Ok(())
+    }
+
+    /// `layer`, which also takes away what this session's runs printed if it takes
+    /// away files.
+    ///
+    /// # Errors
+    /// As [`Self::less_kept`].
+    pub(crate) fn narrowed(&self, layer: Layer) -> Result<Layer, Error> {
+        Ok(if layer.files.is_any() {
             layer
         } else {
             layer.extend(self.less_kept()?)
-        };
-        self.push_session_capabilities(layer);
-        Ok(())
+        })
     }
 
     /// Narrow a resumed session by what narrowed it before, perhaps over another
@@ -95,7 +106,7 @@ impl Shell {
     }
 
     fn writable(&self, located: Located) -> Option<Located<Writing>> {
-        let grants = &self.dynamic_env.grants;
+        let grants = &self.dynamic.ambient.grants;
         grants.judge::<Writing, _>(self.baseline(), located).ok()
     }
 }
@@ -182,10 +193,10 @@ mod tests {
                 Shell::child_of(runtime, &image, |_| unreachable!("no profile"), root).unwrap();
             assert_eq!(looks(&mut child), (reaches, reaches), "a spawn");
             let layer = shell.resolve_grant(&grant, "test").unwrap();
-            let at = shell.dynamic_env.grants.len();
+            let at = shell.dynamic.ambient.grants.len();
             shell.narrow(layer).unwrap();
             assert_eq!(looks(&mut shell), (reaches, reaches), "a block");
-            shell.dynamic_env.grants.remove(at);
+            shell.ambient_mut().grants.remove(at);
         }
     }
 
@@ -211,14 +222,14 @@ mod tests {
             ..Grant::default()
         };
         shell.with_layer(crate::test_helper::layer(writing), |shell| {
-            let before = shell.dynamic_env.grants.len();
+            let before = shell.dynamic.ambient.grants.len();
             let nothing = crate::authority::policy::Layer::default();
             let error = shell.narrow(nothing).unwrap_err();
             assert!(
                 format!("{error:?}").contains("nothing ran under"),
                 "{error:?}"
             );
-            assert_eq!(shell.dynamic_env.grants.len(), before);
+            assert_eq!(shell.dynamic.ambient.grants.len(), before);
         });
     }
 

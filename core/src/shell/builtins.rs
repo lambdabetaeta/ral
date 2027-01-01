@@ -337,7 +337,7 @@ builtin_registry! {
         call: |args, _mooring, shell| help::builtin_explain(args, shell), },
     AnsiOk { names: ["_ansi-ok"], ty: scheme::pure_bool,
         doc: "_ansi-ok  — true if stdout, here and now, is ral's own and that takes ANSI colour: false within a redirect, pipe or capture, under NO_COLOR, and off a terminal unless RAL_INTERACTIVE_MODE=full.",
-        call: |_args, _mooring, shell| Ok(Value::bool(shell.io.stdout.takes_color())), },
+        call: |_args, _mooring, shell| Ok(Value::bool(shell.dynamic.control.io.stdout.takes_color())), },
 }
 
 static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(

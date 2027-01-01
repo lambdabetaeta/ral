@@ -35,13 +35,13 @@ impl Shell {
     ///
     /// # Errors
     /// The thread that cuts a blocked call could not be started.
-    pub fn hold_to(&mut self, scope: Scope) -> Result<(), Error> {
+    pub fn held_to(mut self, scope: Scope) -> Result<Self, Error> {
         crate::io::start_watcher().map_err(|e| {
             let thread = IoSubject::Thread("ral-io-watch".into());
             Error::io(IoOperation::StartThread, thread, &e)
         })?;
-        self.scope = scope;
-        Ok(())
+        self.control_mut().scope = scope;
+        Ok(self)
     }
 
     /// A cancel handle for a run the host has not started yet, to be passed back
@@ -199,7 +199,10 @@ impl Shell {
                     .terminal_access
                     .reach(self.session.terminal_lease.as_ref(), &mooring.home)
                     .filter(|permit| {
-                        permit.lends(matches!(self.io.stdout, Sink::Stdout) && !self.confines())
+                        permit.lends(
+                            matches!(self.dynamic.control.io.stdout, Sink::Stdout)
+                                && !self.confines(),
+                        )
                     }),
                 interactive: self.local.interactive,
             },
@@ -224,13 +227,13 @@ impl Shell {
     /// The invocation positionals (`args`) a CLI host passes after
     /// the program path.
     pub fn set_args(&mut self, args: Vec<String>) {
-        self.dynamic_env.args = args;
+        self.session.args = args;
     }
 
     /// The acting principal: `USER` from the dynamic env, with no host-env
     /// fallback, so it names nobody until a front end seeds it.
     pub fn principal(&self) -> Option<String> {
-        self.dynamic_env.principal()
+        self.dynamic.ambient.principal()
     }
 
     /// Set a session env-var override. Scoped overrides installed by
@@ -238,17 +241,23 @@ impl Shell {
     ///
     /// # Errors
     /// The pair cannot be bound.
+    ///
+    /// # Panics
+    /// If a machine is running.
     pub fn set_env_var(
         &mut self,
         k: impl Into<String>,
         v: impl Into<String>,
     ) -> Result<(), DecodeCause> {
-        self.dynamic_env.set_env_var(k, v)
+        self.session_ambient().set_env_var(k, v)
     }
 
     /// Merge `over` into the session's env-var overrides; its bindings win.
+    ///
+    /// # Panics
+    /// If a machine is running.
     pub fn overlay_env(&mut self, over: &EnvVars) {
-        self.dynamic_env.overlay_env(over);
+        self.session_ambient().overlay_env(over);
     }
 
     /// Read an env var through the dynamic overlay, falling back to the host
@@ -256,19 +265,19 @@ impl Shell {
     /// obeys.  A host driving command completion reads `PATH` here.  A host
     /// variable that the grants do not give reads as unset.
     pub fn env_var(&self, name: &str) -> Option<String> {
-        let env = self.dynamic_env.env_overrides();
+        let env = self.env_overrides();
         let shown = env.get(name).is_some() || self.gives_env(name);
         shown.then(|| env.get_or_host(name)).flatten()
     }
 
     /// Whether the grants in force give the host's variable `name`.
     pub fn gives_env(&self, name: &str) -> bool {
-        self.dynamic_env.grants.gives(name.as_ref())
+        self.dynamic.ambient.grants.gives(name.as_ref())
     }
 
     /// The dynamic overlay itself, for an overlay-aware host helper.
     pub fn env_overrides(&self) -> &EnvVars {
-        self.dynamic_env.env_overrides()
+        self.dynamic.ambient.env_overrides()
     }
 }
 
@@ -301,7 +310,7 @@ mod tests {
             .enumerate()
             {
                 shell.session.terminal_lease = lease;
-                shell.io.stdout = if to_terminal {
+                shell.control_mut().io_mut().stdout = if to_terminal {
                     Sink::Stdout
                 } else {
                     crate::io::new_buffer().0
@@ -336,7 +345,8 @@ mod tests {
             {
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
                 shell.session.terminal_lease = Some(lease());
-                let membership = crate::process::Membership::new(group, shell.scope.clone());
+                let membership =
+                    crate::process::Membership::new(group, shell.dynamic.control.scope.clone());
                 shell.local.stage = Some(membership);
                 let mooring = Mooring {
                     terminal_access: Leased,

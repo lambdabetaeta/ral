@@ -55,7 +55,7 @@ impl Shell {
         // Filesystem holds do not cross the protocol.
         ceiling.rehold();
         self.push_session_stack(ceiling);
-        self.session.ceiling_len = self.dynamic_env.grants.len();
+        self.session.ceiling_len = self.dynamic.ambient.grants.len();
         if !recorded.is_empty() {
             self.narrow_again(recorded.open()?)?;
         }
@@ -119,7 +119,7 @@ impl Engine {
         let mut shell = Shell::fresh_under(runtime, cwd, session.console, root);
         shell.hold_beneath(house);
         crate::shell::boot::seed_host_env(&mut shell);
-        shell.dynamic_env.overlay_env(&session.env);
+        shell.overlay_env(&session.env);
         let host_ceiling = (definition.boot)(&session, &mut shell)?;
         shell.push_session_stack(host_ceiling);
         shell.lay(session.ceiling, &session.recorded)?;
@@ -139,13 +139,13 @@ impl Engine {
         let mut laid = GrantStack::root();
         laid.push_stack(ceiling.clone());
         let (shell, len) = (&mut self.shell, laid.len());
-        if len == shell.session.ceiling_len && shell.dynamic_env.grants.starts_with(&laid) {
+        if len == shell.session.ceiling_len && shell.dynamic.ambient.grants.starts_with(&laid) {
             return Ok(false);
         }
-        let had = std::mem::replace(&mut shell.dynamic_env.grants, GrantStack::root());
+        let had = std::mem::replace(&mut shell.session_ambient().grants, GrantStack::root());
         let depth = shell.session.ceiling_len;
         shell.lay(ceiling.clone(), recorded).inspect_err(|_| {
-            shell.dynamic_env.grants = had;
+            shell.session_ambient().grants = had;
             shell.session.ceiling_len = depth;
         })?;
         Ok(true)
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
         let engine = boot(fresh(|session| session.ceiling = received)).unwrap();
-        let grants = &engine.shell.dynamic_env.grants;
+        let grants = &engine.shell.dynamic.ambient.grants;
         let held = crate::test_helper::trace(tmp.path()).last_id();
         assert_eq!(grants.held_ids(), [Some(held)]);
         assert_eq!(grants.len(), depth);
@@ -302,7 +302,7 @@ mod tests {
         let runtime = crate::Builtins::default().install(Runtime::bare_on(
             Baseline::of_host().unwrap(),
             terminal,
-            Source::Reader(stdin),
+            Source::Reader(stdin.into()),
         ));
         let origin = fresh(|session| session.console = console).origin;
         let (house, root) = (GrantStack::default(), SessionScope::default());
@@ -401,7 +401,10 @@ mod tests {
         };
         let grants = |engine: &Engine| {
             let shell = &engine.shell;
-            (shell.dynamic_env.grants.clone(), shell.recorded_grants())
+            (
+                shell.dynamic.ambient.grants.clone(),
+                shell.recorded_grants(),
+            )
         };
         for recorded in [
             RecordedGrants::default(),
@@ -448,7 +451,8 @@ mod tests {
             let child = boot(&house, child);
             assert!(
                 child
-                    .dynamic_env
+                    .dynamic
+                    .ambient
                     .grants
                     .layers()
                     .any(|layer| *layer == offline)

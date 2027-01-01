@@ -2,7 +2,7 @@
 
 use super::redirect::{Left, with_redirects};
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
-use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
+use crate::authority::policy::{self, Admitted};
 use crate::authority::sandbox::{Confinement, Denials, ProgramImage, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
@@ -16,9 +16,7 @@ use crate::process::launch::nul_free;
 use crate::process::{
     CancelCause, Group, Ownership, Placement, Scope, Spawned, Unstarted, WaitOutcome,
 };
-use crate::shell::runtime::{
-    Break, CommandOrigin, DynamicEnv, Mooring, Settled, Shell, Value, View,
-};
+use crate::shell::runtime::{Break, CommandOrigin, Mooring, Settled, Shell, Value, View};
 use crate::source::Span;
 use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
@@ -129,13 +127,12 @@ impl Missing {
 impl Command<Lookup> {
     /// Find the program and check that the grants let it run. Reports
     /// nothing.
-    pub(crate) fn find(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Self {
+    pub(crate) fn find(name: &str, shell: &Shell) -> Self {
         let (origin, state) = if path::names_a_path(name) {
-            let file = dynamic_env.resolver().for_launch(name);
-            let state = lookup_path(&file, name, &dynamic_env.grants, baseline);
-            (Origin::Path, state)
+            let file = shell.resolver().for_launch(name);
+            (Origin::Path, lookup_path(&file, name, shell))
         } else {
-            (Origin::Bare, lookup_bare(name, dynamic_env, baseline))
+            (Origin::Bare, lookup_bare(name, shell))
         };
         Self {
             shown: name.to_owned(),
@@ -185,10 +182,11 @@ impl Origin {
 }
 
 /// Look up a tool built into ral, else a program along `PATH`.
-fn lookup_bare(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Lookup {
-    let grants = &dynamic_env.grants;
+fn lookup_bare(name: &str, shell: &Shell) -> Lookup {
+    let ambient = &shell.dynamic.ambient;
     if let Some(tool) = crate::uutils::bundled_name(OsStr::new(name)) {
-        return check_exec(grants, baseline, name, policy::Program::Tool(tool)).map_err(|denial| {
+        let tool = policy::Program::Tool(tool);
+        return check_exec(&ambient.grants, shell.baseline(), name, tool).map_err(|denial| {
             LookupFailure::Refused {
                 at: name.to_owned(),
                 denial,
@@ -196,11 +194,11 @@ fn lookup_bare(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Loo
             }
         });
     }
-    let path = dynamic_env.env_overrides().get_or_host("PATH");
-    let path = SearchPath::of(path.unwrap_or_default(), Some(dynamic_env.cwd()));
+    let path = ambient.env_overrides.get_or_host("PATH");
+    let path = SearchPath::of(path.unwrap_or_default(), Some(&shell.cwd));
     let mut failures = Vec::new();
     for file in path.candidates(name) {
-        match try_file(file, Origin::Bare, name, grants, baseline) {
+        match try_file(file, Origin::Bare, name, shell) {
             Ok(admitted) => return Ok(admitted),
             Err(failure) => failures.push(failure),
         }
@@ -210,14 +208,14 @@ fn lookup_bare(name: &str, dynamic_env: &DynamicEnv, baseline: &Baseline) -> Loo
 
 /// Look up a path the user typed. On Windows, if it is missing, suggest an
 /// extension that would find it.
-fn lookup_path(file: &Path, shown: &str, grants: &GrantStack, baseline: &Baseline) -> Lookup {
+fn lookup_path(file: &Path, shown: &str, shell: &Shell) -> Lookup {
     let lookup = Candidate::walk(file).map_or(Err(LookupFailure::ABSENT), |file| {
-        try_file(file, Origin::Path, shown, grants, baseline)
+        try_file(file, Origin::Path, shown, shell)
     });
     #[cfg(windows)]
     if lookup.as_ref().is_err_and(LookupFailure::is_absent) {
         let suggested_extension = path::with_exec_extensions(file).find_map(|(ext, file)| {
-            try_file(file, Origin::Path, shown, grants, baseline)
+            try_file(file, Origin::Path, shown, shell)
                 .is_ok()
                 .then_some(ext)
         });
@@ -231,13 +229,8 @@ fn lookup_path(file: &Path, shown: &str, grants: &GrantStack, baseline: &Baselin
 
 /// Check grants before using the walk result, so refusal does not reveal
 /// whether the path exists.
-fn try_file(
-    file: Candidate,
-    origin: Origin,
-    shown: &str,
-    grants: &GrantStack,
-    baseline: &Baseline,
-) -> Lookup {
+fn try_file(file: Candidate, origin: Origin, shown: &str, shell: &Shell) -> Lookup {
+    let (grants, baseline) = (&shell.dynamic.ambient.grants, shell.baseline());
     let Candidate { spelled, walked } = file;
     let at = path::shown(spelled.as_path());
     let located = match walked {
@@ -317,7 +310,7 @@ impl Command<Lookup> {
         shell: &mut Shell,
     ) -> Settled<Command<Result<Admitted, Error>>> {
         let offer = |e| offer_path_as_text(e, exec);
-        let command = Self::find(program, &shell.dynamic_env, shell.baseline());
+        let command = Self::find(program, shell);
         let names_no_program = matches!(
             &command.state,
             Err(LookupFailure::Missing(missing)) if missing.names_no_program()
@@ -390,8 +383,7 @@ impl Command<Lookup> {
 /// `PATH`, and admitted by the grants in force. Returns the error the run
 /// would raise.
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    let command =
-        Command::find(name, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
+    let command = Command::find(name, shell).admit(mooring, shell)?;
     command.state.map(drop).map_err(Break::from)
 }
 
@@ -425,11 +417,12 @@ impl Command<Call<'_>> {
             origin,
             state: (admitted, args),
         } = self;
-        let confinement = Confinement::of(&shell.dynamic_env.grants, shell.baseline(), &admitted);
+        let confinement =
+            Confinement::of(&shell.dynamic.ambient.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = ProgramImage::from(admitted);
-        let env = (shell.dynamic_env.env_overrides())
-            .for_child(shell.dynamic_env.cwd(), &shell.dynamic_env.grants);
+        let env = (shell.dynamic.ambient.env_overrides())
+            .for_child(&shell.cwd, &shell.dynamic.ambient.grants);
         let mut launch = confinement.launch(&image, &args, ownership, &env)?;
         launch.launch_mut().situate(&env);
         #[cfg(unix)]
@@ -445,7 +438,7 @@ impl Command<Call<'_>> {
             launch.launch_mut(),
             Identity::Work,
             ownership,
-            shell.dynamic_env.grants.offline(),
+            shell.dynamic.ambient.grants.offline(),
             &shown,
             &args,
         )?;
@@ -520,24 +513,24 @@ impl Prepared {
     /// Run the command on the shell's streams and wait for it.
     pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
         if shell.is_interactive() {
-            let home = shell.dynamic_env.home();
+            let home = shell.dynamic.ambient.home();
             let title = path::abbreviate_home(&self.program.shown, home.as_deref());
             shell.terminal().set_title(&title);
         }
         let placement = Placement::command(shell.target_group(mooring));
-        self.run_placed(placement, &shell.io.stdin, shell)
+        self.run_placed(placement, &shell.dynamic.control.io.stdin, shell)
     }
 
     /// Run the command where `placement` says, with `stdin` for the shell's own.
     fn run_placed(self, placement: Placement, stdin: &Source, shell: &Shell) -> Settled<Value> {
         let io = Connection::new(
             stdin.offered(placement.input()),
-            &shell.io.stdout,
-            &shell.io.stderr,
+            &shell.dynamic.control.io.stdout,
+            &shell.dynamic.control.io.stderr,
         )
         .map_err(|e| self.connection_error(&e))?;
-        self.start(io, placement, &shell.scope)
-            .map_err(|failure| failure.settle(&shell.scope))?
+        self.start(io, placement, &shell.dynamic.control.scope)
+            .map_err(|failure| failure.settle(&shell.dynamic.control.scope))?
             .collect(shell)
             .map(|()| Value::UNIT)
     }
@@ -779,9 +772,14 @@ impl Shell {
         args: &[Value],
         mooring: &Mooring,
     ) -> Settled<Value> {
-        Command::find(program, &self.dynamic_env, self.baseline())
-            .admit(mooring, self)?
-            .run(args, &Redirects::default(), None, None, mooring, self)
+        Command::find(program, self).admit(mooring, self)?.run(
+            args,
+            &Redirects::default(),
+            None,
+            None,
+            mooring,
+            self,
+        )
     }
 }
 

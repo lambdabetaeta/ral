@@ -16,6 +16,7 @@ use crate::test_helper::{Tree, fresh_shell, process_cwd, steps, trace};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 const SCRATCH: &str = if cfg!(windows) {
     r"C:\the\session\scratch"
@@ -48,9 +49,8 @@ fn full() -> Shell {
     let mut shell = fresh_shell();
     let source = "let kept = 7; let blk = { return $kept }; let id = { |x| return $x }";
     run(&mut shell, source);
-    let env = &mut shell.dynamic_env;
-    env.set_env_var("MARSHAL_DYNAMIC_ENV", "value").unwrap();
-    env.args = vec!["first".into(), String::new()];
+    shell.set_env_var("MARSHAL_DYNAMIC_ENV", "value").unwrap();
+    shell.session.args = vec!["first".into(), String::new()];
     shell.session.stack_limit = 12_345;
     shell.session.child_limits = crate::process::ChildLimits {
         open_files: Some(128),
@@ -68,13 +68,16 @@ fn full() -> Shell {
     shell.arm_worker_retention(5);
     let block = shell.env.get("blk").unwrap().clone();
     let arm = |name: &str| (name.to_owned(), block.clone());
-    shell.dynamic_env.handlers = vec![
+    shell.ambient_mut().handlers = [
         HandlerFrame::Within {
             arms: vec![arm("one"), arm("two")],
             catch_all: Some(block.clone()),
         },
         HandlerFrame::Persistent(arm("persistent")),
-    ];
+    ]
+    .map(Arc::new)
+    .into_iter()
+    .collect();
     shell
         .register_hook(
             HookName::session("prompt"),
@@ -95,8 +98,8 @@ fn child_under(
     let image = parent.marshal(grant);
     let root = crate::process::SessionScope::default();
     let child = Shell::child_of(runtime().into(), &image, resolve, root).unwrap();
-    let layers = parent.dynamic_env.grants.len();
-    assert_eq!(child.dynamic_env.grants.len(), layers + 1);
+    let layers = parent.dynamic.ambient.grants.len();
+    assert_eq!(child.dynamic.ambient.grants.len(), layers + 1);
     child
 }
 
@@ -159,7 +162,10 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     let (session, sent) = (&child.session, &parent.session);
     assert!(session.hooks.is_none());
     assert!(session.terminal_lease.is_none());
-    assert!(matches!(child.io.stdin, crate::io::Source::Empty));
+    assert!(matches!(
+        child.dynamic.control.io.stdin,
+        crate::io::Source::Empty
+    ));
 
     assert_eq!(session.stack_limit, 12_345);
     assert_eq!(session.child_limits, sent.child_limits);
@@ -170,9 +176,16 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert_eq!(child.scratch(), Some(SCRATCH));
     assert!(session.written_before.is_some());
     assert_eq!(session.written_before, sent.written_before);
-    assert_eq!(child.dynamic_env.args, ["first", ""]);
+    assert_eq!(child.session.args, ["first", ""]);
+    let handlers: Vec<_> = child
+        .dynamic
+        .ambient
+        .handlers
+        .iter()
+        .map(Arc::as_ref)
+        .collect();
     assert!(matches!(
-        child.dynamic_env.handlers.as_slice(),
+        handlers.as_slice(),
         [HandlerFrame::Within { arms, catch_all: Some(_) }, HandlerFrame::Persistent(_)]
             if arms.len() == 2
     ));
@@ -203,7 +216,7 @@ fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
         })
     }
     let child = child_under(&full(), &SpawnGrant::Profile("confined".into()), confined);
-    let layer = child.dynamic_env.grants.layers().last().unwrap();
+    let layer = child.dynamic.ambient.grants.layers().last().unwrap();
     assert!(layer.written().deny.net.is_some());
     let read = layer.files.allows(FsOp::Read).filter_map(FsAllow::stated);
     let cwd = process_cwd();
@@ -225,8 +238,8 @@ fn a_restriction_resolves_against_the_childs_inherited_cwd() {
     let cwd = tree.path("child");
     parent.seed_cwd(crate::path::CwdPath::new(cwd.clone()).unwrap());
     let child = child_under(&parent, &cwd_grant(), unexpected_profile);
-    assert_eq!(child.dynamic_env.cwd().as_path(), cwd);
-    let grants = &child.dynamic_env.grants;
+    assert_eq!(child.cwd(), cwd);
+    let grants = &child.dynamic.ambient.grants;
     assert!(reads(grants, &tree.path("child/inside")));
     assert!(!reads(grants, &tree.path("outside")));
 }
@@ -337,7 +350,7 @@ fn a_nonunicode_cwd_crosses_losslessly() {
     let mut parent = fresh_shell();
     parent.seed_cwd(crate::path::CwdPath::new(path.clone().into()).unwrap());
     let back = image(&parent.marshal(&SpawnGrant::Inherit));
-    assert_eq!(back.dynamic_env.cwd().as_path(), Path::new(&path));
+    assert_eq!(back.context.cwd.as_path(), Path::new(&path));
 }
 
 /// Filesystem holds are the receiving process's own.
@@ -351,7 +364,7 @@ mod holds {
     /// A session under a layer that reads `read` but not `deny`.
     fn granted(read: &Path, deny: &[&Path]) -> Shell {
         let mut parent = fresh_shell();
-        parent.dynamic_env.grants.push(layer(Grant {
+        parent.ambient_mut().grants.push(layer(Grant {
             allow: Side {
                 read: listed([absolute(read)]),
                 ..Side::default()
@@ -369,14 +382,14 @@ mod holds {
         let tmp = tempfile::tempdir().unwrap();
         let secret = Tree::lay(tmp.path(), ["secret"]).path("secret");
         let parent = granted(Path::new("/"), &[&secret]);
-        let held = parent.dynamic_env.grants.held_ids();
+        let held = parent.dynamic.ambient.grants.held_ids();
         assert_eq!(held, [Some(trace(&secret).last_id())]);
         let sent = parent.marshal(&SpawnGrant::Inherit);
         let document = JsonDocument::parse(&sent.0).unwrap();
         let flat: Flat = decode_structural(document.root()).unwrap();
         let unheld = flat.context.validate().unwrap();
         assert_eq!(unheld.grants.held_ids(), [None]);
-        assert_eq!(image(&sent).dynamic_env.grants.held_ids(), held);
+        assert_eq!(image(&sent).context.grants.held_ids(), held);
     }
 
     #[test]
@@ -388,7 +401,7 @@ mod holds {
         let sent = granted(Path::new("/"), &[&secret]).marshal(&SpawnGrant::Inherit);
         std::fs::rename(&secret, tree.path("old-secret")).unwrap();
         std::fs::write(&secret, "new").unwrap();
-        let grants = image(&sent).dynamic_env.grants;
+        let grants = image(&sent).context.grants;
         assert_eq!(grants.held_ids(), [None]);
         assert!(!reads(&grants, &secret), "the position stays denied");
         assert!(
@@ -407,7 +420,7 @@ mod holds {
         let sent = granted(&link, &[]).marshal(&SpawnGrant::Inherit);
         std::fs::rename(&link, tree.path("old-link")).unwrap();
         std::os::unix::fs::symlink("new", &link).unwrap();
-        let grants = image(&sent).dynamic_env.grants;
+        let grants = image(&sent).context.grants;
         assert!(reads(&grants, &tree.path("old/f")));
         assert!(!reads(&grants, &tree.path("new/f")));
     }

@@ -164,7 +164,8 @@ fn file(real: &str) -> Program {
 /// Whether the live stack admits running the file whose real path is `real`.
 pub fn admits_file(shell: &Shell, real: &str) -> bool {
     shell
-        .dynamic_env
+        .dynamic
+        .ambient
         .grants
         .admit(shell.baseline(), file(real))
         .is_ok()
@@ -176,7 +177,7 @@ pub fn admits_file(shell: &Shell, real: &str) -> bool {
 /// `Err` if the active grant denies the file.
 pub fn check_file(shell: &mut Shell, real: &str) -> Settled<()> {
     check_exec(
-        &shell.dynamic_env.grants,
+        &shell.dynamic.ambient.grants,
         shell.baseline(),
         real,
         file(real),

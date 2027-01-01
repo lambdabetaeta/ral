@@ -153,10 +153,10 @@ mod tests {
         )));
         let mut shell = crate::test_helper::core_shell();
         let m = Mooring::adrift();
-        shell.scope = crate::process::Scope::clone(&m.home);
-        shell.io.stdin = crate::io::Source::Reader(
+        shell.control_mut().scope = crate::process::Scope::clone(&m.home);
+        shell.control_mut().io_mut().stdin = crate::io::Source::Reader(std::sync::Arc::new(
             crate::io::SourceReader::from_bytes(b"a\nb\n".to_vec()).expect("stdin pipe"),
-        );
+        ));
         let err = builtin_fold_lines(&[func, Value::string("")], &m, &mut shell)
             .expect_err("a cancelled scope must abort fold-lines");
         assert_eq!(err.code(), 130);
@@ -168,7 +168,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         let home = Mooring::adrift().home;
         home.cancel(crate::process::CancelCause::Interrupted);
-        shell.scope = crate::process::Scope::clone(&home);
+        shell.control_mut().scope = crate::process::Scope::clone(&home);
         let range = |end| builtin_range(&[Value::int(0), Value::int(end)], &shell);
         assert_eq!(range(4096).unwrap_err().code(), 130);
         assert_eq!(range(10).unwrap().as_list("range").unwrap().len(), 10);

@@ -9,7 +9,7 @@ impl Shell {
         Observation::instant(
             self.call_site(),
             crate::path::shown(self.cwd()),
-            self.dynamic_env.principal(),
+            self.principal(),
             what,
         )
     }

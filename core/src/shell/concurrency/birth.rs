@@ -43,7 +43,7 @@ where
         .reserve(mooring.worker_cap)
         .map_err(Error::new)?;
 
-    let WorkerParent { scope, group } = &shell.local.worker_parent;
+    let WorkerParent { scope, group } = &shell.dynamic.control.workers;
     let node = scope.child();
     // Session workers surface to the session host, which outlives the run.
     let group = group.clone();
@@ -103,7 +103,7 @@ where
                     |child| work(mooring, child),
                 )
             });
-            let end = end.flush_streams(&child.io, &child.scope);
+            let end = end.flush_streams(&child.dynamic.control.io, &child.dynamic.control.scope);
             let end = convert_own_stop(end, &child.session.root);
             let done = end.done(child);
             let receipt =
@@ -122,7 +122,7 @@ where
                     elapsed_ms,
                     outcome,
                 };
-                surface.emit(Surfaced::Done(done), &child.scope);
+                surface.emit(Surfaced::Done(done), &child.dynamic.control.scope);
             }
         })
         .inspect_err(|_| handle.claim_and_stop())?;
@@ -202,12 +202,10 @@ pub(crate) fn gathered(
 ) -> Settled<Value> {
     // A panic drops the group, which stops the children.
     let group = WorkerGroupGuard::new(owner);
-    let parent = std::mem::replace(
-        &mut shell.local.worker_parent,
-        WorkerParent::owning(scope.clone(), group.group()),
+    let body = shell.with_control(
+        |control| control.workers = WorkerParent::owning(scope.clone(), group.group()),
+        body,
     );
-    let body = body(shell);
-    shell.local.worker_parent = parent;
     exit_worker_group(&group, body, grace, shell)
 }
 

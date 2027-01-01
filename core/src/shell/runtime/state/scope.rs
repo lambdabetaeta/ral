@@ -13,11 +13,11 @@ impl Shell {
     /// supplies a thunk or builtin of the handler map's arm type.
     ///
     /// # Panics
-    /// If an evaluator machine is running.
+    /// If a machine is running.
     pub fn install_handler(&mut self, name: String, thunk: Value) {
         self.remove_handler(&name);
         let frame = HandlerFrame::Persistent((name, thunk));
-        self.dynamic_env.handlers.push(frame);
+        self.session_ambient().handlers.push_back(Arc::new(frame));
     }
 
     /// Bind `name` to `value` with its host-declared closed scheme.
@@ -54,7 +54,7 @@ impl Shell {
     /// Every scoped and persistent handler name, innermost first: a shadowed
     /// one appears once per frame that binds it.
     pub fn handler_names(&self) -> impl Iterator<Item = &str> {
-        let frames = self.dynamic_env.handlers.iter().rev();
+        let frames = self.dynamic.ambient.handlers.iter().rev();
         frames.flat_map(|frame| frame.arms().iter().map(|(name, _)| name.as_str()))
     }
 
@@ -84,25 +84,18 @@ impl Shell {
     /// Remove the persistent handler for `name`, reporting whether it was present.
     ///
     /// # Panics
-    /// If an evaluator machine is running.
+    /// If a machine is running.
     pub fn remove_handler(&mut self, name: &str) -> bool {
-        self.assert_handler_edits_allowed();
-        let frames = &mut self.dynamic_env.handlers;
+        let frames = &mut self.session_ambient().handlers;
         let found = frames.iter().rposition(|f| f.is_persistent_for(name));
         found.map(|at| frames.remove(at)).is_some()
-    }
-
-    fn assert_handler_edits_allowed(&self) {
-        assert!(
-            self.local.machine_depth == 0,
-            "cannot install or remove persistent handlers while an evaluator machine is running"
-        );
     }
 
     /// True if a persistent handler frame is installed for `name`.
     /// Scoped `within` frames do not count, even with the same shape.
     pub fn has_handler(&self, name: &str) -> bool {
-        self.dynamic_env
+        self.dynamic
+            .ambient
             .handlers
             .iter()
             .any(|f| f.is_persistent_for(name))
@@ -112,7 +105,7 @@ impl Shell {
     /// catch-all, then the argv builtins. A catch-all skips an argv builtin.
     pub(crate) fn lookup_handler(&self, name: &str) -> Option<HandlerLookup> {
         let builtin = self.session.runtime.builtins.argv_builtin(name);
-        let frames = self.dynamic_env.handlers.iter().rev();
+        let frames = self.dynamic.ambient.handlers.iter().rev();
         let arm = frames.enumerate().find_map(|(hidden, frame)| {
             let named = frame.arms().iter().find(|(bound, _)| bound == name);
             let thunk = match (named, builtin) {

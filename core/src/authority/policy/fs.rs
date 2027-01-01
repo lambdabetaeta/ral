@@ -6,7 +6,7 @@
 //! exclusions still apply to it.
 
 use super::exec::{ExecRules, nest};
-use super::lattice::{Extent, GrantPath, Peers};
+use super::lattice::{Chain, Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{GrantStack, Join, Layer, Meet};
 use crate::authority::grant::freeze::host_absolute;
@@ -295,9 +295,10 @@ pub(crate) fn places(rules: &FsRules) -> Option<Vec<RealPath>> {
     rules.live().map(|at| at.real().cloned()).collect()
 }
 
-fn chain_region(chain: &[Peers], op: FsOp) -> FsRules {
+fn chain_region(chain: &Chain, op: FsOp) -> FsRules {
     if op == FsOp::Write {
-        let writes = chain.iter().flatten().map(|layer| layer.files.table(op));
+        let layers = chain.iter().flat_map(|peers| peers.iter());
+        let writes = layers.map(|layer| layer.files.table(op));
         return writes.fold(any(), Meet::meet);
     }
     let (mut reads, mut runs) = (any(), vec![ExecRules::any()]);
@@ -305,7 +306,7 @@ fn chain_region(chain: &[Peers], op: FsOp) -> FsRules {
     let last = chain
         .iter()
         .rposition(|peers| peers.iter().any(|l| speaks(&l)));
-    for peers in &chain[..last.map_or(0, |last| last + 1)] {
+    for peers in chain.iter().take(last.map_or(0, |last| last + 1)) {
         let paired = nest(&runs, peers);
         for (layer, runs) in paired.iter().filter(|(layer, _)| speaks(layer)) {
             let places = Table::new(runs.places(), []);

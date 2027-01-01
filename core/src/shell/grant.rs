@@ -17,11 +17,11 @@ impl Shell {
     /// The environment overlay, logical cwd, session scratch and the authority of
     /// the grants in force, used by grant resolution.
     pub fn grant_resolver(&self) -> GrantResolver {
-        let env = self.dynamic_env.env_overrides().clone();
-        GrantResolver::at(env, self.dynamic_env.cwd().clone())
+        let env = self.env_overrides().clone();
+        GrantResolver::at(env, self.cwd.clone())
             .with_scratch(self.scratch())
-            .reading(self.dynamic_env.grants.read_region(self.baseline()))
-            .within(&self.dynamic_env.grants, self.session.ceiling_len)
+            .reading(self.dynamic.ambient.grants.read_region(self.baseline()))
+            .within(&self.dynamic.ambient.grants, self.session.ceiling_len)
             .with_rewritable(self.session.written_before.clone())
     }
 
@@ -244,10 +244,8 @@ mod tests {
         ));
         shell.with_layer(above, |shell| {
             shell.narrow(layer(files(&[], &[]))).unwrap();
-            shell
-                .dynamic_env
-                .grants
-                .remove(shell.dynamic_env.grants.len() - 1);
+            let pushed = shell.dynamic.ambient.grants.len() - 1;
+            shell.ambient_mut().grants.remove(pushed);
         });
     }
 

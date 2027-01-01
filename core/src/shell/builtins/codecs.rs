@@ -444,10 +444,12 @@ mod tests {
     use crate::shell::runtime::{Break, Env, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
     use crate::ty::Ty;
+    use std::sync::Arc;
 
     fn input(bytes: &[u8]) -> Shell {
         let mut shell = crate::test_helper::core_shell();
-        shell.io.stdin = Source::Reader(SourceReader::from_bytes(bytes.to_vec()).unwrap());
+        shell.control_mut().io_mut().stdin =
+            Source::Reader(Arc::new(SourceReader::from_bytes(bytes.to_vec()).unwrap()));
         shell
     }
 
@@ -569,9 +571,10 @@ mod tests {
                 let (read, mut write) = crate::process::cloexec_pipe().unwrap();
                 write.write_all(written).unwrap();
                 let mut shell = crate::test_helper::core_shell();
-                shell.io.stdin = Source::Reader(SourceReader::pipe(read));
+                shell.control_mut().io_mut().stdin =
+                    Source::Reader(Arc::new(SourceReader::pipe(read)));
                 let scope = SessionScope::default().child();
-                shell.scope = Scope::clone(&scope);
+                shell.control_mut().scope = Scope::clone(&scope);
                 let stopped = std::thread::scope(|threads| {
                     let scope = &scope;
                     let cancel = move || scope.cancel(CancelCause::Interrupted);

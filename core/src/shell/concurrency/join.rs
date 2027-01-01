@@ -25,9 +25,9 @@ fn already_claimed(verb: &str) -> Error {
 fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Settled<Value> {
     let (Streams { stdout, stderr }, mut end) = (settle.written, settle.end);
     shell.write_stdout(&stdout.bytes)?;
-    shell.io.stdout.lose(stdout.dropped());
+    shell.dynamic.control.io.stdout.lose(stdout.dropped());
     shell.write_stderr(&stderr.bytes)?;
-    shell.io.stderr.lose(stderr.dropped());
+    shell.dynamic.control.io.stderr.lose(stderr.dropped());
     for (stream, written) in [
         (StandardStream::Stdout, stdout),
         (StandardStream::Stderr, stderr),

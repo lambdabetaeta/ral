@@ -13,6 +13,7 @@ use crate::environ::{VarName, is_common};
 use crate::fact::DecodeFailure;
 use crate::path::{Excluded, GrantSpelling, MatchedBy, RealPath, Subject, Trace};
 use std::ffi::OsStr;
+use std::sync::Arc;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 // ── Evidence and its operators ────────────────────────────────────────────
@@ -435,6 +436,9 @@ fn every<V: VariantArray + Copy>(flag: fn(V) -> Flag) -> Vec<(Privilege, Item<V>
 /// each means alone, so their order says nothing.
 pub(crate) type Peers = Vec<Layer>;
 
+/// A lexical chain of peers, oldest first. A push on a clone shares all beneath it.
+pub(crate) type Chain = imbl::Vector<Arc<Peers>>;
+
 /// A shell's stack holds independent lexical chains of attenuating layers.
 ///
 /// Within one lexical chain (`grant { ... }` nesting), `fs::region` pairs each
@@ -446,7 +450,7 @@ pub(crate) type Peers = Vec<Layer>;
 /// It is its chains, oldest first, each of its peers; none is empty. A layer
 /// pushed alone is its own only peer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GrantStack(Vec<Vec<Peers>>);
+pub struct GrantStack(Vec<Chain>);
 
 impl GrantStack {
     /// Where every shell starts; `grant { ... }` blocks and the session-wide
@@ -456,12 +460,13 @@ impl GrantStack {
     }
 
     /// One chain, less the depths at which nothing stands.
-    pub(crate) fn of_chain(mut peers: Vec<Peers>) -> Self {
-        peers.retain(|peers| !peers.is_empty());
-        Self(if peers.is_empty() {
+    pub(crate) fn of_chain(peers: Vec<Peers>) -> Self {
+        let occupied = peers.into_iter().filter(|peers| !peers.is_empty());
+        let chain: Chain = occupied.map(Arc::new).collect();
+        Self(if chain.is_empty() {
             vec![]
         } else {
-            vec![peers]
+            vec![chain]
         })
     }
 
@@ -526,7 +531,7 @@ impl GrantStack {
 
     /// The stack's depth: peers count once.
     pub fn len(&self) -> usize {
-        self.0.iter().map(Vec::len).sum()
+        self.0.iter().map(Chain::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -534,30 +539,36 @@ impl GrantStack {
     }
 
     pub fn layers(&self) -> impl Iterator<Item = &Layer> {
-        self.0.iter().flatten().flatten()
+        self.depths().flatten()
+    }
+
+    /// The peers of every chain, oldest first.
+    fn depths(&self) -> impl Iterator<Item = &Peers> {
+        self.0.iter().flatten().map(Arc::as_ref)
     }
 
     /// Each independent lexical chain, oldest first.
-    pub(crate) fn chains(&self) -> impl Iterator<Item = &[Peers]> {
-        self.0.iter().map(Vec::as_slice)
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &Chain> {
+        self.0.iter()
     }
 
     /// Whether its oldest depths are those of `other`.
     pub(crate) fn starts_with(&self, other: &Self) -> bool {
-        (self.0.iter().flatten().take(other.len())).eq(other.0.iter().flatten())
+        (self.depths().take(other.len())).eq(other.depths())
     }
 
     /// What stands above the first `ceiling` depths, less those that are all the ambient
     /// [`Layer::root`]: one chain, with which [`push_stack`](Self::push_stack) continues a ceiling.
     pub(crate) fn above(&self, ceiling: usize) -> Self {
         let says = |peers: &&Peers| peers.iter().any(|layer| *layer != Layer::root());
-        let above = self.0.iter().flatten().skip(ceiling).filter(says);
+        let above = self.depths().skip(ceiling).filter(says);
         Self::of_chain(above.cloned().collect())
     }
 
     /// Reacquire exclusions' handles on this host; absent objects stay unheld.
     pub fn rehold(&mut self) {
-        (self.0.iter_mut().flatten().flatten()).for_each(Layer::rehold);
+        let depths = self.0.iter_mut().flat_map(|chain| chain.iter_mut());
+        depths.flat_map(Arc::make_mut).for_each(Layer::rehold);
     }
 
     /// The identity of every object the fs exclusions hold, `None` where one
@@ -586,7 +597,7 @@ impl GrantStack {
     pub(crate) fn shuts_sockets(&self) -> bool {
         let everywhere = |layer: &&Layer| layer.files.writes_everywhere();
         // Each peer lies beneath what follows as if alone, so one is enough to go on.
-        (self.chains().flatten())
+        (self.depths())
             .take_while(|peers| peers.iter().any(|layer| everywhere(&layer)))
             .any(|peers| (peers.iter().filter(everywhere)).any(Layer::restricts_beyond_files))
     }
@@ -623,7 +634,9 @@ impl GrantStack {
 /// The independent chains, each a list of peers, oldest first.
 impl Datum for GrantStack {
     fn encode(self) -> FOValue {
-        self.0.encode()
+        let plain = |chain: Chain| chain.into_iter().map(Arc::unwrap_or_clone).collect();
+        let chains: Vec<Vec<Peers>> = self.0.into_iter().map(plain).collect();
+        chains.encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {

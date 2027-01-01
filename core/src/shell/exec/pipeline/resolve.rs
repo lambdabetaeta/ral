@@ -90,7 +90,10 @@ fn resolve_launch(
         Some(args)
             if exec.redirects.is_empty()
                 && !shell.local.audit.captures_bytes()
-                && !matches!(shell.io.stdout, crate::io::Sink::Watch { .. }) =>
+                && !matches!(
+                    shell.dynamic.control.io.stdout,
+                    crate::io::Sink::Watch { .. }
+                ) =>
         {
             StageLaunch::Direct { command, args }
         }

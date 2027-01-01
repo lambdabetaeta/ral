@@ -22,7 +22,7 @@ impl Shell {
     /// # Errors
     /// `Err` if a layer of the active stack withholds it.
     pub fn check(&mut self, flag: Flag, who: &str) -> Settled<()> {
-        check_flag(&self.dynamic_env.grants, flag, who)
+        check_flag(&self.dynamic.ambient.grants, flag, who)
             .map_err(|denial| self.record_refusal(None, denial).into())
     }
 
@@ -50,14 +50,15 @@ impl Shell {
     /// The grant's refusal.
     pub fn judge<O: Op>(&mut self, located: Located) -> Settled<Located<O>> {
         let path = self.anchor(located.real().as_path());
-        self.dynamic_env
+        self.dynamic
+            .ambient
             .grants
             .judge::<O, _>(self.baseline(), located)
             .map_err(|refused| self.refuse_fs::<O>(&path, refused).into())
     }
 
     fn refuse_fs<O: Op>(&mut self, path: &LexicalPath, refused: Refused) -> Error {
-        let denial = fs_denial(&self.dynamic_env.grants, refused, O::FS, path);
+        let denial = fs_denial(&self.dynamic.ambient.grants, refused, O::FS, path);
         self.record_refusal(None, denial)
     }
 
@@ -96,7 +97,8 @@ impl Shell {
     ) -> Result<H::As<O>, Error> {
         check_device_name(path).map_err(denied)?;
         let verdict = self
-            .dynamic_env
+            .dynamic
+            .ambient
             .grants
             .locate::<O, H>(self.baseline(), path);
         self.raised::<O, _>(operation, path, verdict)
@@ -141,7 +143,8 @@ impl Shell {
             Ok(located) => located,
             Err(e) => {
                 let verdict =
-                    self.dynamic_env
+                    self.dynamic
+                        .ambient
                         .grants
                         .judge_failure(self.baseline(), O::FS, path, &e);
                 self.raised::<O, _>(IoOperation::Walk, path, verdict)?;
@@ -152,7 +155,7 @@ impl Shell {
                 };
             }
         };
-        let held = (self.dynamic_env.grants)
+        let held = (self.dynamic.ambient.grants)
             .judge_named::<O, _>(self.baseline(), path, located)
             .map_err(|refused| self.refuse_fs::<O>(path, refused))?;
         Ok(held.stat().is_some().then_some(held))
@@ -166,7 +169,8 @@ impl Shell {
     ) -> Option<Located<O>> {
         check_device_name(path).ok()?;
         let located = walk(path, leaf).ok()?;
-        self.dynamic_env
+        self.dynamic
+            .ambient
             .grants
             .judge::<O, _>(self.baseline(), located)
             .ok()
@@ -176,7 +180,8 @@ impl Shell {
     /// audit, no refusal: the question an fs check asks about a *side* read it
     /// may simply forgo, such as a write's before-image.
     pub fn admits_fs(&self, op: FsOp, trace: &Trace) -> bool {
-        self.dynamic_env
+        self.dynamic
+            .ambient
             .grants
             .admits_fs(self.baseline(), op, trace)
     }
@@ -184,46 +189,52 @@ impl Shell {
     /// The OS-renderable projection of the live capability stack; `None` when
     /// no layer restricts enough to need an OS sandbox at all.
     pub fn sandbox_projection(&self) -> Option<SandboxProjection> {
-        SandboxProjection::of(&self.dynamic_env.grants, self.baseline(), None)
+        SandboxProjection::of(&self.dynamic.ambient.grants, self.baseline(), None)
     }
 
     /// Run `f` with the caller's authority intersected with `layer`, removing it on unwind too.
     pub fn with_layer<R>(&mut self, layer: Layer, f: impl FnOnce(&mut Self) -> R) -> R {
-        let at = self.dynamic_env.grants.len();
-        self.dynamic_env.grants.push(layer);
+        let at = self.dynamic.ambient.grants.len();
+        self.push_layer(layer);
+        self.bracketed(f, |shell| shell.ambient_mut().grants.remove(at))
+    }
+
+    /// Push one layer, and observe its deputy prefixes.
+    pub(crate) fn push_layer(&mut self, layer: Layer) {
+        self.ambient_mut().grants.push(layer);
         self.audit_deputy_prefixes();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
-        self.dynamic_env.grants.remove(at);
-        match result {
-            Ok(value) => value,
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
     }
 
     /// Push a layer for the remainder of the session.
+    ///
+    /// # Panics
+    /// If a machine is running.
     pub fn push_session_capabilities(&mut self, layer: Layer) {
-        self.dynamic_env.grants.push(layer);
-        self.audit_deputy_prefixes();
+        self.session_ambient();
+        self.push_layer(layer);
     }
 
     /// Push `grants` for the remainder of the session, peers side by side:
     /// the first chain continues the session's, the rest are independent.
+    ///
+    /// # Panics
+    /// If a machine is running.
     pub fn push_session_stack(&mut self, grants: GrantStack) {
-        self.dynamic_env.grants.push_stack(grants);
+        self.session_ambient().grants.push_stack(grants);
         self.audit_deputy_prefixes();
     }
 
     /// Put `house` beneath the session's grants, as chains of its own and part of its ceiling.
     pub(crate) fn hold_beneath(&mut self, house: &GrantStack) {
+        let grants = &mut self.session_ambient().grants;
+        *grants = house.clone().meet(std::mem::take(grants));
         self.session.ceiling_len = self.session.ceiling_len.saturating_add(house.len());
-        let session = std::mem::take(&mut self.dynamic_env.grants);
-        self.dynamic_env.grants = house.clone().meet(session);
         self.audit_deputy_prefixes();
     }
 
     /// The narrowings pushed above this session's launch ceiling.
     pub(crate) fn recorded_grants(&self) -> GrantStack {
-        self.dynamic_env.grants.above(self.session.ceiling_len)
+        self.dynamic.ambient.grants.above(self.session.ceiling_len)
     }
 
     /// Observe a `deputy` capability check per flagged prefix of the stack
@@ -235,8 +246,10 @@ impl Shell {
         if !self.local.audit.active() {
             return;
         }
-        let prefixes =
-            crate::authority::policy::deputy_prefixes(&self.dynamic_env.grants, self.baseline());
+        let prefixes = crate::authority::policy::deputy_prefixes(
+            &self.dynamic.ambient.grants,
+            self.baseline(),
+        );
         for prefix in prefixes {
             let fields = BTreeMap::from([("prefix".to_string(), prefix.shown())]);
             self.record_check(None, Check::new(Resource::Deputy, fields));
@@ -245,12 +258,12 @@ impl Shell {
 
     /// Whether every program launched here is confined.
     pub(crate) fn confines(&self) -> bool {
-        SandboxProjection::confines(&self.dynamic_env.grants)
+        SandboxProjection::confines(&self.dynamic.ambient.grants)
     }
 
     /// True when a non-root capabilities layer is active.
     pub(crate) fn has_active_capabilities(&self) -> bool {
-        self.dynamic_env.grants.is_restrictive()
+        self.dynamic.ambient.grants.is_restrictive()
     }
 }
 

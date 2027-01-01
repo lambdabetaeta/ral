@@ -439,7 +439,7 @@ impl Sink {
 
     /// Write all of `bytes`, or error; no variant reports a short write.  A
     /// blocked write reads `scope` between slices, through `Tee`.
-    pub(crate) fn write_under(&mut self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
+    pub(crate) fn write_under(&self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
         match self {
             #[cfg(unix)]
             Self::Stdout => write_shared(rustix::stdio::stdout(), scope, bytes),
@@ -557,7 +557,7 @@ impl<'a> Words<'a> {
 
 impl Write for Words<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut to = self.to.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let to = self.to.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let piece = &bytes[..bytes.len().min(PIPE_CHUNK)];
         let within = if self.scope.is_cancelled() {
             Scope::clone(&SessionScope::default().child_for(TEARDOWN_GRACE))
@@ -641,7 +641,7 @@ mod tests {
     fn a_loss_reaches_every_buffer_of_a_tee_and_ends_its_prefix() {
         let node = SessionScope::default().child();
         let under = Arc::new(CapturedBytes::new(4));
-        let (mut sink, over) = tee_with_buffer(Sink::Buffer(under.clone()), 4);
+        let (sink, over) = tee_with_buffer(Sink::Buffer(under.clone()), 4);
         sink.write_under(&node, b"ab").unwrap();
         sink.lose(2);
         sink.write_under(&node, b"c").unwrap();
@@ -717,11 +717,7 @@ mod tests {
         let _clock = TestClock::enter(Instant::now());
         let shield = node.shielded(Duration::from_secs(1));
         edge.mark_dead();
-        let stop = write_stopped(
-            sink.clone()
-                .write_under(&shield, b"x")
-                .expect_err("dead edge"),
-        );
+        let stop = write_stopped(sink.write_under(&shield, b"x").expect_err("dead edge"));
         drop((sink, writer));
         assert_eq!(stop.cause, CancelCause::ReaderGone);
         assert_eq!(stop.owner, node.id());
@@ -738,7 +734,7 @@ mod tests {
     #[test]
     fn live_writes_and_empty_dead_writes_do_not_strike_the_stage() {
         let node = SessionScope::default().child();
-        let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
+        let (_reader, sink, edge, _writer) = pipe_sink(&node);
         sink.write_under(&node, b"x").expect("live edge");
         node.poll().expect("a live write must not strike");
         edge.mark_dead();
@@ -750,7 +746,7 @@ mod tests {
     fn the_dead_write_names_the_stage_without_overriding_a_stronger_outer_stop() {
         let outer = SessionScope::default().child();
         let node = outer.child();
-        let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
+        let (_reader, sink, edge, _writer) = pipe_sink(&node);
         let _clock = TestClock::enter(Instant::now());
         outer.cancel(CancelCause::Interrupted);
         node.cancel(CancelCause::Interrupted);
@@ -772,7 +768,7 @@ mod tests {
     #[test]
     fn a_write_to_a_closed_pipe_is_a_broken_pipe() {
         let node = SessionScope::default().child();
-        let (reader, mut sink, edge, _writer) = pipe_sink(&node);
+        let (reader, sink, edge, _writer) = pipe_sink(&node);
         edge.mark_dead();
         drop(reader);
         assert!(matches!(
@@ -789,7 +785,7 @@ mod tests {
             SessionScope::default().child(),
             SessionScope::default().child(),
         );
-        let (_reader, mut sink, _edge, writer) = pipe_sink(&node);
+        let (_reader, sink, _edge, writer) = pipe_sink(&node);
         fill(&writer);
         let writer_scope = scope.clone();
         let (send, receive) = std::sync::mpsc::channel();
@@ -815,7 +811,7 @@ mod tests {
     #[test]
     fn a_write_under_a_shield_waits() {
         let node = SessionScope::default().child();
-        let (mut reader, mut sink, _edge, writer) = pipe_sink(&node);
+        let (mut reader, sink, _edge, writer) = pipe_sink(&node);
         node.cancel(CancelCause::Interrupted);
         let shield = node.shielded(Duration::from_secs(1));
         fill(&writer);
@@ -830,7 +826,7 @@ mod tests {
     #[test]
     fn an_always_ready_pipe_still_polls_per_chunk() {
         let scope = SessionScope::default().child();
-        let (mut reader, mut sink, _edge, writer) = pipe_sink(&SessionScope::default().child());
+        let (mut reader, sink, _edge, writer) = pipe_sink(&SessionScope::default().child());
         let cancelled = scope.clone();
         let drain = std::thread::spawn(move || {
             reader.read_exact(&mut [0; 4096]).unwrap();
@@ -848,7 +844,7 @@ mod tests {
     #[test]
     fn a_full_dead_edge_stops_a_blocked_write() {
         let node = SessionScope::default().child();
-        let (mut reader, mut sink, edge, writer) = pipe_sink(&node);
+        let (mut reader, sink, edge, writer) = pipe_sink(&node);
         fill(&writer);
         edge.mark_dead();
         let start = Instant::now();
@@ -909,7 +905,7 @@ mod tests {
             (&["a\nb\nc"], "a", &["a"]),
             (&["tail"], "tail", &["tail"]),
         ] {
-            let (mut sink, seen) = watch(panics.as_bytes());
+            let (sink, seen) = watch(panics.as_bytes());
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 sink.flush_pending(&node).unwrap();
                 for bytes in written {
@@ -946,7 +942,7 @@ mod tests {
     #[test]
     fn a_long_watched_line_goes_out_in_pieces() {
         let node = SessionScope::default().child();
-        let (mut sink, seen) = watch(b"none");
+        let (sink, seen) = watch(b"none");
         let exact = "a".repeat(LINE_CAP);
         let split = format!("{}é", "b".repeat(LINE_CAP - 1));
         for bytes in [&format!("{exact}\n{exact}\r"), "\n", &split, "\n"] {
@@ -968,7 +964,7 @@ mod tests {
         std::thread::JoinHandle<Result<(), WriteFault>>,
     ) {
         crate::io::start_watcher().expect("the watcher");
-        let (reader, mut sink, _edge, writer) = pipe_sink(node);
+        let (reader, sink, _edge, writer) = pipe_sink(node);
         (&*writer).write_all(&[0; 1024]).expect("the zeros");
         let worker = std::thread::spawn(move || sink.write_under(&scope, &[1; 4096]));
         // A write that waits shows more bytes than were there; else go on.

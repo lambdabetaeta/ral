@@ -1,20 +1,24 @@
 //! Runtime installation and session construction.
 
 use super::bindings::{BindingLease, BindingLedger};
-use super::{DEFAULT_STACK_LIMIT, DynamicEnv, LocalState, Scratch, SessionState, Shell};
+use super::{
+    Ambient, Context, Control, DEFAULT_STACK_LIMIT, Dynamic, Handlers, LocalState, Scratch,
+    SessionState, Shell,
+};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
 use crate::environ::EnvVars;
+use crate::error::Provenance;
 use crate::fact::{IoOperation, IoSubject, StandardStream};
 use crate::io::terminal::TerminalState;
-use crate::io::{Io, Source, SourceReader};
+use crate::io::{Source, SourceReader};
 use crate::path::{CwdPath, RealPath};
 use crate::process::{Scope, SessionScope, TerminalLease};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::grant::{NamedProfile, SpawnGrant};
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
-use crate::source::SourceDb;
+use crate::source::{CallSite, SourceDb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -71,7 +75,7 @@ impl Runtime {
         Ok(match &*self.stdin {
             Source::Terminal => Source::Terminal,
             Source::Empty => Source::Empty,
-            Source::Reader(r) => Source::Reader(r.try_clone()?),
+            Source::Reader(r) => Source::Reader(Arc::new(r.try_clone()?)),
         })
     }
 
@@ -115,7 +119,7 @@ fn fd0(
         return Ok(Source::Terminal);
     }
     match duplicate() {
-        Ok(file) => Ok(Source::Reader(SourceReader::file(file))),
+        Ok(file) => Ok(Source::Reader(Arc::new(SourceReader::file(file)))),
         Err(e) if closed_stdin(&e) => Ok(Source::Empty),
         Err(e) => Err(e),
     }
@@ -207,7 +211,8 @@ impl Terms {
 /// Session state carried in a marshalled parent image.
 pub(crate) struct SessionImage {
     pub(crate) env: Env,
-    pub(crate) dynamic_env: DynamicEnv,
+    pub(crate) context: Context,
+    pub(crate) handlers: Handlers,
     pub(crate) sources: SourceDb,
     pub(crate) terms: Terms,
 }
@@ -216,13 +221,13 @@ impl SessionImage {
     fn empty(cwd: CwdPath) -> Self {
         Self {
             env: Env::new(),
-            dynamic_env: DynamicEnv {
+            context: Context {
                 env_overrides: EnvVars::default(),
                 cwd,
                 grants: GrantStack::root(),
-                handlers: Vec::new(),
                 args: Vec::new(),
             },
+            handlers: Handlers::new(),
             sources: SourceDb::default(),
             terms: Terms::fresh(),
         }
@@ -240,10 +245,17 @@ impl Shell {
     ) -> Self {
         let SessionImage {
             env,
-            dynamic_env,
+            context,
+            handlers,
             sources,
             terms,
         } = image;
+        let Context {
+            env_overrides,
+            cwd,
+            grants,
+            args,
+        } = context;
         let Terms {
             stack_limit,
             child_limits,
@@ -269,9 +281,27 @@ impl Shell {
         let worker_parent = WorkerParent::loose(Scope::clone(&root));
         Self {
             env,
-            dynamic_env,
-            io: Io::default(),
-            scope: anchor.clone(),
+            cwd,
+            dynamic: Arc::new(Dynamic {
+                ambient: Arc::new(Ambient {
+                    env_overrides,
+                    grants,
+                    handlers,
+                }),
+                control: Control {
+                    io: Arc::default(),
+                    site: Provenance::resolved(
+                        "session",
+                        CallSite {
+                            script: "<session>".into(),
+                            line: 1,
+                            col: 1,
+                        },
+                    ),
+                    scope: anchor.clone(),
+                    workers: worker_parent,
+                },
+            }),
             session: SessionState {
                 anchor,
                 root,
@@ -288,10 +318,10 @@ impl Shell {
                 hooks,
                 workers,
                 bindings,
+                args,
             },
             local: LocalState {
                 audit: Audit::default(),
-                worker_parent,
                 machine_depth: 0,
                 interactive: false,
                 stage: None,
@@ -303,7 +333,13 @@ impl Shell {
     pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
         let image = SessionImage {
             env: self.env.clone(),
-            dynamic_env: self.dynamic_env.clone(),
+            context: Context {
+                env_overrides: self.dynamic.ambient.env_overrides.clone(),
+                cwd: self.cwd.clone(),
+                grants: self.dynamic.ambient.grants.clone(),
+                args: self.session.args.clone(),
+            },
+            handlers: self.dynamic.ambient.handlers.clone(),
             sources: self.session.sources.clone(),
             terms: Terms::of(self),
         };
@@ -385,6 +421,7 @@ mod tests {
                 panic!("acquired stdin stays a reader")
             };
             let scope = crate::process::SessionScope::default().child();
+            let reader = std::sync::Arc::into_inner(reader).expect("a fresh duplicate");
             let mut reader = reader.interruptible(crate::process::Scope::clone(&scope));
             let mut byte = [0];
             reader.read_exact(&mut byte).unwrap();

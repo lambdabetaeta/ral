@@ -13,27 +13,16 @@ use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
 use crate::process::{Membership, Ownership, Placement, Scope, StageTerminal, TerminalInput};
-use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
 
 /// The stage's own source: its upstream pipe, else what the parent offers.
-pub(super) fn stage_stdin(route: ByteIn, shell: &Shell, input: TerminalInput) -> Settled<Source> {
-    let reader = match route {
-        ByteIn::Upstream(r) => SourceReader::pipe(r),
-        ByteIn::Parent => match shell.io.stdin.offered(input) {
-            Source::Empty => return Ok(Source::Empty),
-            Source::Terminal => return Ok(Source::Terminal),
-            Source::Reader(r) => r.try_clone().map_err(|e| {
-                Error::io(
-                    crate::fact::IoOperation::Duplicate,
-                    crate::fact::IoSubject::Stream(crate::fact::StandardStream::Stdin),
-                    &e,
-                )
-            })?,
-        },
-    };
-    Ok(Source::Reader(reader))
+pub(super) fn stage_stdin(route: ByteIn, shell: &Shell, input: TerminalInput) -> Source {
+    match route {
+        ByteIn::Upstream(r) => Source::Reader(Arc::new(SourceReader::pipe(r))),
+        ByteIn::Parent => shell.dynamic.control.io.stdin.offered(input).clone(),
+    }
 }
 
 pub(super) struct PipelineLaunch<'a> {
@@ -100,7 +89,7 @@ fn launch_external_stage(
     sender: &StageSender,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
     let mooring = pipeline.mooring;
-    let membership = pipeline.membership(&pipeline.shell.scope, &stdout);
+    let membership = pipeline.membership(&pipeline.shell.dynamic.control.scope, &stdout);
     let input = pipeline.input;
     let shell = &mut *pipeline.shell;
     shell.at_site(command.shown.clone(), span, |shell| {
@@ -110,25 +99,29 @@ fn launch_external_stage(
             let upstream;
             let stdin = match stdin {
                 ByteIn::Upstream(r) => {
-                    upstream = Source::Reader(SourceReader::pipe(r));
+                    upstream = Source::Reader(Arc::new(SourceReader::pipe(r)));
                     &upstream
                 }
-                ByteIn::Parent => shell.io.stdin.offered(input),
+                ByteIn::Parent => shell.dynamic.control.io.stdin.offered(input),
             };
             let (io, held) = match stdout {
                 ByteOut::Parent => (
-                    Connection::new(stdin, &shell.io.stdout, &shell.io.stderr),
+                    Connection::new(
+                        stdin,
+                        &shell.dynamic.control.io.stdout,
+                        &shell.dynamic.control.io.stderr,
+                    ),
                     None,
                 ),
                 ByteOut::Downstream { writer, held } => (
-                    Connection::to_pipe(stdin, writer, &shell.io.stderr),
+                    Connection::to_pipe(stdin, writer, &shell.dynamic.control.io.stderr),
                     Some(held),
                 ),
             };
             let placement = Placement::Join(membership);
             let io =
                 io.map_err(|e| crate::shell::runtime::Break::from(command.connection_error(&e)))?;
-            let started = command.start(io, placement, &shell.scope)?;
+            let started = command.start(io, placement, &shell.dynamic.control.scope)?;
             Ok((started, held))
         })();
         match launched {
@@ -137,8 +130,8 @@ fn launch_external_stage(
                     provenance: shell.frame(),
                     record,
                 };
-                let run_output =
-                    shell.io.stderr.is_stdout() || held.is_none() && shell.io.stdout.is_stdout();
+                let run_output = shell.dynamic.control.io.stderr.is_stdout()
+                    || held.is_none() && shell.dynamic.control.io.stdout.is_stdout();
                 let stage = started.register(sender, Some(Box::new(frame)), run_output);
                 Ok((stage, held))
             }
@@ -160,15 +153,15 @@ mod tests {
     fn a_stages_external_reads_the_stages_stdin_however_it_runs() {
         for input in [TerminalInput::Readable, TerminalInput::Withheld] {
             let mut shell = crate::test_helper::core_shell();
-            shell.io.stdin = Source::Terminal;
-            let given = stage_stdin(ByteIn::Parent, &shell, input).expect("stage_stdin");
+            shell.control_mut().io_mut().stdin = Source::Terminal;
+            let given = stage_stdin(ByteIn::Parent, &shell, input);
             let readable = matches!(input, TerminalInput::Readable);
             assert_eq!(matches!(given, Source::Terminal), readable);
-            shell.io.stdin = given;
+            shell.control_mut().io_mut().stdin = given;
             // Unix can represent membership with a synthetic group ID.
             #[cfg(unix)]
             {
-                let node = shell.scope.child();
+                let node = shell.dynamic.control.scope.child();
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
                 shell.local.stage = Some(crate::process::Membership::new(
                     group,
@@ -177,12 +170,14 @@ mod tests {
                 let placed = Placement::command(shell.target_group(&Mooring::adrift()));
                 assert!(matches!(placed, Placement::Join(_)));
                 assert_eq!(
-                    matches!(shell.io.stdin.offered(placed.input()), Source::Terminal),
+                    matches!(
+                        shell.dynamic.control.io.stdin.offered(placed.input()),
+                        Source::Terminal
+                    ),
                     readable
                 );
             }
-            let nested =
-                stage_stdin(ByteIn::Parent, &shell, TerminalInput::Readable).expect("stage_stdin");
+            let nested = stage_stdin(ByteIn::Parent, &shell, TerminalInput::Readable);
             assert_eq!(matches!(nested, Source::Terminal), readable);
         }
     }

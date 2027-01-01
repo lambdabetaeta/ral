@@ -28,10 +28,10 @@ fn write_sink_preserves_a_tee_prefix_and_a_typed_stream_io_failure() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let read_only = std::fs::File::open(file.path()).unwrap();
     let (prefix, written) = new_buffer();
-    let mut sink = Sink::Tee(Box::new(prefix), Box::new(Sink::File(Arc::new(read_only))));
+    let sink = Sink::Tee(Box::new(prefix), Box::new(Sink::File(Arc::new(read_only))));
     let scope = crate::process::SessionScope::default().child();
     let Err(Break::Error(error)) =
-        Shell::write_sink(&mut sink, &scope, b"prefix", StandardStream::Stdout)
+        Shell::write_sink(&sink, &scope, b"prefix", StandardStream::Stdout)
     else {
         panic!("read-only file cannot accept bytes");
     };
@@ -55,13 +55,13 @@ fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
     let edge = crate::io::Edge::new();
     edge.mark_dead();
     let stage = session.child();
-    let mut sink = crate::io::Sink::Pipe {
+    let sink = crate::io::Sink::Pipe {
         writer: std::sync::Arc::new(writer),
         edge,
         stage: stage.clone(),
     };
     let Err(Break::Escape(crate::shell::runtime::Escape::Stopped(stop))) =
-        Shell::write_sink(&mut sink, &scope, b"unwritten", StandardStream::Stdout)
+        Shell::write_sink(&sink, &scope, b"unwritten", StandardStream::Stdout)
     else {
         panic!("cancellation remains a stop")
     };
@@ -93,11 +93,11 @@ fn at_site_restores_the_site_on_unwind() {
 fn with_layer_pops_its_layer_on_unwind() {
     use crate::authority::policy::Layer;
     let mut shell = crate::test_helper::core_shell();
-    let depth = shell.dynamic_env.grants.len();
+    let depth = shell.dynamic.ambient.grants.len();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         shell.with_layer(Layer::root(), |shell| {
             assert_eq!(
-                shell.dynamic_env.grants.len(),
+                shell.dynamic.ambient.grants.len(),
                 depth + 1,
                 "the layer is pushed"
             );
@@ -105,5 +105,5 @@ fn with_layer_pops_its_layer_on_unwind() {
         })
     }));
     assert!(unwound.is_err());
-    assert_eq!(shell.dynamic_env.grants.len(), depth);
+    assert_eq!(shell.dynamic.ambient.grants.len(), depth);
 }

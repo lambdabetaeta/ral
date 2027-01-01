@@ -11,13 +11,14 @@ use std::sync::Arc;
 pub(super) fn flatten(image: SessionImage, grant: &SpawnGrant) -> Flat {
     let SessionImage {
         env,
-        dynamic_env,
+        context,
+        handlers,
         sources,
         terms,
     } = image;
     let mut writer = Writer::default();
     writer.visit(Node::Env(&env));
-    for frame in &dynamic_env.handlers {
+    for frame in &handlers {
         let arms = frame.arms().iter().map(|(_, thunk)| thunk);
         for value in arms.chain(frame.catch_all()) {
             if let Some(node) = node_of(value) {
@@ -25,12 +26,11 @@ pub(super) fn flatten(image: SessionImage, grant: &SpawnGrant) -> Flat {
             }
         }
     }
-    let handlers = dynamic_env
-        .handlers
+    let handlers = handlers
         .iter()
         .map(|frame| {
             let arm = |(name, thunk): &(String, Value)| (name.clone(), writer.value(thunk));
-            match frame {
+            match frame.as_ref() {
                 HandlerFrame::Within { arms, catch_all } => HandlerFrame::Within {
                     arms: arms.iter().map(arm).collect(),
                     catch_all: catch_all.as_ref().map(|thunk| writer.value(thunk)),
@@ -42,7 +42,7 @@ pub(super) fn flatten(image: SessionImage, grant: &SpawnGrant) -> Flat {
     Flat {
         env: writer.env_id(&env),
         rows: writer.rows,
-        context: RawDatum::from_datum(dynamic_env.map_handlers(drop)),
+        context: RawDatum::from_datum(context),
         handlers,
         sources,
         terms,

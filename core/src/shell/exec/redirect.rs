@@ -67,7 +67,7 @@ impl RedirectState {
             let mut writes = Vec::new();
             match open_targets(redirects, span, mooring, shell, &mut writes) {
                 Ok(patch) => Ok(Self {
-                    prior: shell.io.swap(patch),
+                    prior: shell.control_mut().io_mut().swap(patch),
                     writes,
                 }),
                 Err(b) => settle(writes, Err(b), None, Some(mooring), shell)
@@ -84,14 +84,14 @@ impl RedirectState {
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<T> {
-        drop(shell.io.swap(self.prior));
+        shell.control_mut().io_mut().restore(self.prior);
         settle(self.writes, ending, left, Some(mooring), shell)
     }
 
     /// For a panic: restore the streams and drop the writes unobserved.
     /// Dropping an atomic write unlinks its staging file.
     pub(crate) fn abandon(self, shell: &mut Shell) {
-        drop(shell.io.swap(self.prior));
+        shell.control_mut().io_mut().restore(self.prior);
     }
 }
 
@@ -146,9 +146,11 @@ fn open_targets(
             Some(open_output_sink(path, *mode, span, mooring, shell, writes)?)
         }
         // `2>&1` uses the effective stdout.
-        Some(StderrTarget::Stdout) => {
-            Some(stdout.clone().unwrap_or_else(|| shell.io.stdout.clone()))
-        }
+        Some(StderrTarget::Stdout) => Some(
+            stdout
+                .clone()
+                .unwrap_or_else(|| shell.dynamic.control.io.stdout.clone()),
+        ),
         None => None,
     };
     Ok(IoPatch {
@@ -171,7 +173,7 @@ fn open_stdin_source(
                 open_discard()
             } else {
                 let located = shell.locate::<Reading>(&rp)?;
-                opened(&shell.scope, || located.read())?
+                opened(&shell.dynamic.control.scope, || located.read())?
             }
             .map_err(io_error(IoOperation::Open, path))?;
             shell.observe(Some(mooring), Observed::Read(Read { path: path.clone() }));
@@ -187,7 +189,7 @@ fn open_stdin_source(
             })?
         }
     };
-    Ok(Source::Reader(reader))
+    Ok(Source::Reader(Arc::new(reader)))
 }
 
 /// Open a target; a stop on `scope` cuts the wait for a FIFO's other end.
@@ -305,8 +307,10 @@ fn open_write_target(
     };
     let mut handle = match streaming {
         Some(access) => WriteHandle::Stream(
-            opened(&shell.scope, || located.open_streaming(access))?
-                .map_err(io_error(IoOperation::Open, path))?,
+            opened(&shell.dynamic.control.scope, || {
+                located.open_streaming(access)
+            })?
+            .map_err(io_error(IoOperation::Open, path))?,
         ),
         None => WriteHandle::Atomic(
             located

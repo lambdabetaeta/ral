@@ -95,7 +95,8 @@ fn list(handles: &[&HandleInner]) -> [Value; 1] {
 /// Make `shell`'s births the children of a gather, whose guard this is.
 fn gathering(shell: &mut Shell) -> WorkerGroupGuard {
     let group = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
-    shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), group.group());
+    shell.control_mut().workers =
+        WorkerParent::owning(shell.dynamic.control.scope.clone(), group.group());
     group
 }
 
@@ -369,7 +370,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         let (sink, m) = Deferred::default().mooring();
         let mut shell = core_shell();
         let (_, birthplace) = shell.register_root(&source("birth.ral"));
-        let _born_at = shell.local.audit.enter_site(birthplace.clone());
+        shell.control_mut().site = birthplace.clone();
         let handle = spawn_with(&m, &mut shell, body);
         let (_, done) = sink.settled();
         let Done::Err(done) = done.outcome else {
@@ -381,7 +382,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         );
 
         let (_, elsewhere) = shell.register_root(&source("reader.ral"));
-        let _read_at = shell.local.audit.enter_site(elsewhere);
+        shell.control_mut().site = elsewhere;
         let polled = builtin_poll(&arg(&handle), &shell).unwrap();
         let (_, polled) = tagged(field(tagged(&polled).1, "outcome"));
         assert_eq!(
@@ -457,7 +458,8 @@ fn await_fails_for_a_cut_stream() {
         let (handle, finish) = unborn(buffers);
         finish(end);
         let (sinks, written) = Streams::both(new_buffer).unzip();
-        (shell.io.stdout, shell.io.stderr) = (sinks.stdout, sinks.stderr);
+        let io = shell.control_mut().io_mut();
+        (io.stdout, io.stderr) = (sinks.stdout, sinks.stderr);
         let ended = await_handle(&handle, "await", &mut shell);
         (ended, written.map(|buf| buf.take()))
     };
@@ -495,7 +497,7 @@ fn await_fails_for_a_cut_stream() {
     let (handle, finish) = unborn(buffers);
     finish(End::Err(Error::new(Reason::TimedOut)));
     let unwritable = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
-    shell.io.stderr = crate::io::Sink::File(Arc::new(unwritable.unwrap()));
+    shell.control_mut().io_mut().stderr = crate::io::Sink::File(Arc::new(unwritable.unwrap()));
     let ended = await_handle(&handle, "await", &mut shell);
     assert_eq!(error(ended.unwrap_err()).reason, Reason::TimedOut);
 }
@@ -526,7 +528,7 @@ fn race_skips_claimed_handles_and_fails_with_none_left() {
 fn a_wait_sees_a_claim_and_a_stop_made_during_it() {
     let mut shell = core_shell();
     let foreground = SessionScope::default().child();
-    shell.scope = Scope::clone(&foreground);
+    shell.control_mut().scope = Scope::clone(&foreground);
     let wait = |during: &dyn Fn(&HandleInner)| {
         let (handle, _finish) = unborn(Streams::default());
         let sweep = |handle: &HandleInner| {
@@ -575,7 +577,7 @@ fn a_stopped_waiter_takes_no_result() {
             }
             let foreground = SessionScope::default().child();
             foreground.cancel(CancelCause::Interrupted);
-            shell.scope = Scope::clone(&foreground);
+            shell.control_mut().scope = Scope::clone(&foreground);
             assert!(matches!(
                 wait(&handle, &mut shell),
                 Err(Break::Escape(Escape::Stopped(_)))
@@ -962,7 +964,7 @@ fn a_walled_gather_drains_its_children_within_the_grace() {
 fn a_gathers_child_ends_with_the_run() {
     let mut shell = core_shell();
     let m = Mooring::adrift();
-    shell.scope = Scope::clone(&m.home);
+    shell.control_mut().scope = Scope::clone(&m.home);
     let _group = gathering(&mut shell);
     let child = spawn_with(&m, &mut shell, until_struck);
     assert_eq!(shell.session.workers.snapshot()[0].owner, Owner::Gather);

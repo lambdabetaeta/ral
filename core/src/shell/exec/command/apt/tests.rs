@@ -115,7 +115,7 @@ fn a_narrower_exec_refuses_whatever_apt_stands_first_in_path() {
     std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut shell = core_shell();
     let path = dir.path().to_str().unwrap().to_owned();
-    shell.dynamic_env.set_env_var("PATH", path).unwrap();
+    shell.ambient_mut().set_env_var("PATH", path).unwrap();
     let error = under(&mut shell, only_beneath(dir.path()), |shell| {
         call(shell, &["install", "tree"])
     });
@@ -248,7 +248,7 @@ fn the_checker_reads_that_apt_takes_words() {
             FileId::DUMMY,
             None,
             Unit::Script,
-            &shell.scope,
+            &shell.dynamic.control.scope,
             &mut no_modules,
         );
         let Err(CompileError::Types(errors)) = refused else {

@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
+use std::sync::Arc;
 
 use crate::process::{Scope, StdioSpec, TerminalInput};
 #[cfg(unix)]
@@ -13,11 +14,12 @@ use std::os::windows::io::OwnedHandle as Owned;
 ///
 /// `Terminal` reads the inherited terminal. `Reader` covers redirects and
 /// inherited non-terminal input. `Empty` supplies EOF independently of
-/// foreground authority and uses the null device for children.
+/// foreground authority and uses the null device for children. Clones share their descriptor.
+#[derive(Clone)]
 pub enum Source {
     Terminal,
     Empty,
-    Reader(SourceReader),
+    Reader(Arc<SourceReader>),
 }
 
 /// A pipe or file, read only through [`Self::interruptible`].
@@ -188,7 +190,7 @@ mod tests {
     #[test]
     fn reader_borrows_rather_than_takes_a_pipe_source() {
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let source = Source::Reader(SourceReader::pipe(r));
+        let source = Source::Reader(Arc::new(SourceReader::pipe(r)));
         let scope = SessionScope::default().child();
         let duplicate = || {
             let reader = source.reader().expect("reader").expect("some reader");

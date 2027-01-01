@@ -202,8 +202,9 @@ pub fn unheard_shell(runtime: Runtime, cwd: CwdPath) -> Result<Shell, Error> {
     })?;
     let sink = crate::io::Sink::File(Arc::new(discard));
     let mut shell = Shell::fresh(runtime.into(), cwd, true);
-    shell.io.stdout = sink.clone();
-    shell.io.stderr = sink;
+    let io = shell.control_mut().io_mut();
+    io.stdout = sink.clone();
+    io.stderr = sink;
     Ok(shell)
 }
 
@@ -222,14 +223,21 @@ pub fn evaluate_closed(
     options: Option<&'static Table>,
 ) -> Result<Value, LoadError> {
     let top = check_source(source, origin, &Env::new(), shell, options)?;
-    let cwd = shell.dynamic_env.cwd().clone();
+    let cwd = shell.cwd.clone();
     let fresh = shell.session.workers.fresh();
     let workers = std::mem::replace(&mut shell.session.workers, fresh);
-    let stdin = std::mem::replace(&mut shell.io.stdin, crate::io::Source::Empty);
-    let ran = run_closed(&top, mooring, shell);
-    shell.io.stdin = stdin;
-    shell.session.workers = workers;
-    shell.restore_cwd(cwd);
+    let ran = shell.bracketed(
+        |shell| {
+            shell.with_control(
+                |control| control.io_mut().stdin = crate::io::Source::Empty,
+                |shell| run_closed(&top, mooring, shell),
+            )
+        },
+        |shell| {
+            shell.session.workers = workers;
+            shell.restore_cwd(cwd);
+        },
+    );
     ran.outcome.map_err(LoadError::Run)
 }
 
@@ -293,10 +301,10 @@ pub(crate) fn load_module(
 ) -> Result<(Arc<Module>, usize), UseRefusal> {
     let written = match written {
         UsePath::Text(path) => Cow::Borrowed(path),
-        UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev)?),
+        UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic.ambient.expand(abbrev)?),
     };
     let written = written.as_ref();
-    let resolver = shell.dynamic_env.resolver();
+    let resolver = shell.resolver();
     let path = match script {
         Some(script) => resolver
             .resolve_in_script(written, script)
@@ -387,7 +395,7 @@ pub(crate) fn compile_source(
     let chain = origin
         .file()
         .map(|path| {
-            let path = shell.dynamic_env.resolver().anchor(path);
+            let path = shell.resolver().anchor(path);
             walk_lenient(&path, LeafMode::Follow)
                 .ok()
                 .and_then(|trace| SourceFile::new(trace.real().as_path().to_path_buf()).ok())
@@ -421,7 +429,7 @@ fn check_source(
     let text = Arc::new(Source::from_text(origin.clone(), source));
     let file = shell.session.sources.register(Arc::clone(&text));
     let schemes = shell.schemes_over(env);
-    let scope = shell.scope.clone();
+    let scope = shell.dynamic.control.scope.clone();
     compile_source(
         &text,
         file,
@@ -490,7 +498,7 @@ mod tests {
         .unwrap();
         let mut shell = crate::test_helper::core_shell();
         let at = import_site(&mut shell);
-        let previous = shell.local.audit.call_site().clone();
+        let previous = shell.dynamic.control.site.clone();
         let module = load_module(
             at,
             UsePath::Text("module.ral"),
@@ -501,7 +509,7 @@ mod tests {
         )
         .expect("link module")
         .0;
-        assert_eq!(shell.local.audit.call_site(), &previous);
+        assert_eq!(shell.dynamic.control.site, previous);
         assert_eq!(module.origin.file(), Some(path.as_path()));
         let source = shell
             .session
@@ -694,7 +702,7 @@ mod tests {
         let origin = SourceOrigin::named("<importer>");
         let mut shell = crate::test_helper::core_shell();
         let home = SessionScope::default().child();
-        shell.scope = Scope::clone(&home);
+        shell.control_mut().scope = Scope::clone(&home);
         home.cancel(CancelCause::TimedOut);
         let before = shell.sources().next_id().0;
         let checked = check_source(&source, &origin, &Env::new(), &mut shell, None);

@@ -324,7 +324,7 @@ pub(crate) fn evaluate_trusted(
     .map_err(failed)?;
     let limit = (run != Run::Starting).then(|| shell.cancel_handle().child_for(PATIENCE));
     if let Some(limit) = &limit {
-        shell.hold_to(Scope::clone(limit)).map_err(failed)?;
+        shell = shell.held_to(Scope::clone(limit)).map_err(failed)?;
     }
     // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();

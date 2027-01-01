@@ -45,7 +45,6 @@ mod coerce;
 pub(crate) use coerce::decode_utf8_strict;
 
 pub mod audit;
-pub(crate) use audit::DisplacedSite;
 pub(crate) use audit::report_value;
 pub use audit::{Audit, TrailScope, epoch_us};
 
@@ -67,8 +66,8 @@ pub use mooring::{
 
 mod state;
 pub use crate::fact::{HookRegistrationFailure, HookSignature};
-pub(crate) use state::DynamicEnv;
 pub use state::hooks::{DefaultPolicy, Hook};
+pub(crate) use state::{Context, Control, Handlers};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{SessionImage, Terms};
 

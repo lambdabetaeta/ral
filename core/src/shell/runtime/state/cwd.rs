@@ -9,22 +9,22 @@ use std::path::Path;
 impl Shell {
     /// The shell's logical working directory.
     pub fn cwd(&self) -> &Path {
-        self.dynamic_env.cwd().as_path()
+        self.cwd.as_path()
     }
 
     /// Set the shell's working directory without changing the process cwd.
     pub fn seed_cwd(&mut self, cwd: CwdPath) {
-        self.dynamic_env.cwd = cwd;
+        self.cwd = cwd;
     }
 
     /// Enter a lexical cwd scope without requiring `chdir` authority.
     pub(crate) fn enter_cwd(&mut self, dir: CwdPath) -> CwdPath {
-        std::mem::replace(&mut self.dynamic_env.cwd, dir)
+        std::mem::replace(&mut self.cwd, dir)
     }
 
     /// Put back a cell [`Self::enter_cwd`] saved, undoing every `cd` since.
     pub(crate) fn restore_cwd(&mut self, saved: CwdPath) {
-        self.dynamic_env.cwd = saved;
+        self.cwd = saved;
     }
 
     /// Move the cwd to the directory `target` names, resolved as every path
@@ -40,7 +40,7 @@ impl Shell {
         let dir = self.locate_for::<Reading, Dir>(IoOperation::Chdir, &resolved)?;
         let cwd = CwdPath::new(dir.real().as_path().to_path_buf())
             .map_err(|e| Error::invalid("cd", InvalidCause::Path((&e).into())))?;
-        self.dynamic_env.cwd = cwd;
+        self.cwd = cwd;
         Ok(())
     }
 
@@ -48,13 +48,13 @@ impl Shell {
     /// [`crate::path::LexicalPath`] that the fs guards consume directly; a
     /// caller that opens the file takes `.into_inner()` / `.as_path()`.
     pub fn resolve(&self, path: &str) -> crate::path::LexicalPath {
-        self.dynamic_env.resolver().resolve(path)
+        self.resolver().resolve(path)
     }
 
     /// [`Self::resolve`] for a path the host already holds, taken as it is:
     /// see [`crate::path::Resolver::anchor`].
     pub fn anchor(&self, path: &std::path::Path) -> crate::path::LexicalPath {
-        self.dynamic_env.resolver().anchor(path)
+        self.resolver().anchor(path)
     }
 }
 

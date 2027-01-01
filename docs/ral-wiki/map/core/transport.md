@@ -1,6 +1,6 @@
 ---
-generated_at_commit: aa65c3b6c
-generated_at_date: 2026-12-30
+generated_at_commit: 8bf3ec042
+generated_at_date: 2027-01-01
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -25,7 +25,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 ## Marshalled parent
 
 - `marshal.rs` — `write` encodes a parent's `SessionImage` and a spawn's `SpawnGrant` in one `protocol::Marshalled` JSON document; `read` decodes it structurally. `Terms.ceiling_len` delimits post-ceiling narrowings across children. The host relays the document unread. It relays `protocol::RecordedGrants` too (`RecordedGrants::{seal, open}`), which it opens only before a resume ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
-- `marshal/flat.rs` — flat-DAG `Flat` (`Row::{Env, List, Map}`, `FlatValue { tags, scalar }`, `FlatScalar`). Terms and schemes cross as `Unadmitted`. `SessionImage::dynamic_env` splits into the `context: RawDatum<DynamicEnv<()>>` field and the handler `Frame`s; `grant: RawDatum<SpawnGrant>` is separate.
+- `marshal/flat.rs` — flat-DAG `Flat` (`Row::{Env, List, Map}`, `FlatValue { tags, scalar }`, `FlatScalar`). Terms and schemes cross as `Unadmitted`. `SessionImage::context` crosses as `context: RawDatum<Context>` (env overrides, cwd, grants, `args`) and `SessionImage::handlers` apart as `handlers`, their arms in the value graph; `grant: RawDatum<SpawnGrant>` is separate.
 - `marshal/write.rs` — `flatten` uses one borrowed iterative walk (`NodeKey::{Env, List, Map}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
 - `marshal/read.rs` — `nesting` bounds JSON depth (`NESTING_LIMIT` 65 536, with a 64 MiB decode stack). `image` admits and constructs rows in order: row `i` refers only to rows `j < i` of the expected `RowKind`, and map keys must be ascending and distinct. Builtin names resolve through Σ, handles arrive withheld, and a `ceiling_len` past the grant stack is `CeilingOverrun`.
 - `marshal/read/ir.rs` — `Unadmitted<T>` holds a decoded term or scheme, and `admit` is the only way out: it checks in place, over `ir::Part`, what the types cannot say ([[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]]).
@@ -37,5 +37,5 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 ## Frames
 
 - `protocol/frame.rs` — `encode`, `put`, `read_frame` and the `MAX_FRAME_LEN` fuse ([[map/core/engine-protocol|engine-protocol]]). A frame body is a `Datum`'s tokens, which `json::to_datum_vec` writes and `json::from_datum_slice` reads.
-- A core type that crosses a process boundary implements `Datum`, whose `decode` makes each semantic refusal a typed `DecodeFailure` at its path; a serde graph that embeds one names `RawDatum<T>` or `as_datum`. `GrantStack` crosses as its independent chains of peers, `DynamicEnv<()>` and `SpawnGrant` as the marshalled parent's `context` and `grant`. A path leaf is its type's `Datum`, an OS string crossing losslessly as a `unix` (bytes) or `windows` (UTF-16 units) variant that the other platform refuses; a data position is an `FOValue`.
+- A core type that crosses a process boundary implements `Datum`, whose `decode` makes each semantic refusal a typed `DecodeFailure` at its path; a serde graph that embeds one names `RawDatum<T>` or `as_datum`. `GrantStack` crosses as its independent chains of peers, `Context` and `SpawnGrant` as the marshalled parent's `context` and `grant`. A path leaf is its type's `Datum`, an OS string crossing losslessly as a `unix` (bytes) or `windows` (UTF-16 units) variant that the other platform refuses; a data position is an `FOValue`.
 - A run's captured stream, `Retained`, is a `Datum` of its kept prefix and its total; a prefix longer than the total is refused as `CaptureOverrun`, so none is read as whole.

@@ -438,7 +438,9 @@ mod guest {
         let runtime = crate::Builtins::default().install(crate::Runtime::bare_on(
             crate::authority::policy::Baseline::of_host().expect("the host's baseline"),
             crate::io::terminal::TerminalState::default(),
-            crate::io::Source::Reader(crate::io::SourceReader::file(std::fs::File::from(stdin))),
+            crate::io::Source::Reader(std::sync::Arc::new(crate::io::SourceReader::file(
+                std::fs::File::from(stdin),
+            ))),
         ));
         Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true)
     }
@@ -751,7 +753,7 @@ mod guest {
 
     fn shell_under(scope: &Scope) -> Shell {
         let mut shell = crate::test_helper::core_shell();
-        shell.scope = Scope::clone(scope);
+        shell.control_mut().scope = Scope::clone(scope);
         shell
     }
 

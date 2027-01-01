@@ -67,8 +67,8 @@ impl CapabilityFile {
                 .anchor(path)
                 .into_inner();
             let mut shell = library::reader(here)
-                .map_err(|e| e.with_context("the capability loader cannot start"))?;
-            shell.hold_to(stop.clone())?;
+                .map_err(|e| e.with_context("the capability loader cannot start"))?
+                .held_to(stop.clone())?;
             let common = Grant {
                 allow: Side {
                     env: listed([]),

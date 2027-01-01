@@ -65,7 +65,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
         arms: vec![("captured".into(), arm(command.clone()))],
         catch_all: Some(arm(lam("name", command))),
     };
-    parent.dynamic_env.handlers.push(frame);
+    parent.ambient_mut().handlers.push_back(Arc::new(frame));
 
     let mut child = child(&parent);
     let get = |name| child.env.get(name).unwrap();
@@ -75,7 +75,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
     let View::Map(map) = get("map").view() else {
         panic!("the map stays a map")
     };
-    let frame = child.dynamic_env.handlers.iter().last().unwrap();
+    let frame = child.dynamic.ambient.handlers.back().unwrap();
     let in_capture = |block| captured(Some(block)).get("live").unwrap();
     let handles = [
         get("live"),

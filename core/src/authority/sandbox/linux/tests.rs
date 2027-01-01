@@ -144,7 +144,7 @@ fn start_granted<R>(
         ..Grant::default()
     });
     shell.with_layer(layer, |shell| {
-        let command = Command::find("/bin/sh", &shell.dynamic_env, shell.baseline())
+        let command = Command::find("/bin/sh", shell)
             .admit(&crate::shell::runtime::Mooring::adrift(), shell)
             .expect("the grant admits /bin/sh");
         let args = ["-c", script].map(crate::shell::runtime::Value::string);
@@ -158,7 +158,7 @@ fn start_granted<R>(
             .start(
                 Connection::new(&Source::Empty, &discard, &discard).unwrap(),
                 Placement::Inherit,
-                &shell.scope,
+                &shell.dynamic.control.scope,
             )
             .unwrap_or_else(|broke| panic!("the confined sh must start: {broke:?}"));
         then(started, shell)

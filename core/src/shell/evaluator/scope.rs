@@ -5,6 +5,7 @@ use crate::fact::{InvalidCause, InvalidFailure};
 use crate::shell::runtime::{Error, HandlerFrame, MapRef, Settled, Shell, Value};
 
 use crate::path::{CwdPath, Reading};
+use std::sync::Arc;
 
 /// Parsed `within [...]` options; each key becomes a `Shell::with_*` scope.
 pub(crate) struct WithinScope {
@@ -62,13 +63,15 @@ impl WithinScope {
             handlers,
         } = self;
         let saved_env = env_overrides.map(|overrides| {
-            let saved = shell.dynamic_env.env_overrides.clone();
-            shell.dynamic_env.overlay_env(&overrides);
+            let saved = shell.env_overrides().clone();
+            shell.ambient_mut().overlay_env(&overrides);
             saved
         });
         let saved_cwd = cwd.map(|dir| shell.enter_cwd(dir));
         let pushed_handlers = handlers.is_some();
-        shell.dynamic_env.handlers.extend(handlers);
+        if let Some(frame) = handlers {
+            shell.ambient_mut().handlers.push_back(Arc::new(frame));
+        }
         WithinUndo {
             saved_env,
             saved_cwd,
@@ -111,14 +114,17 @@ impl WithinUndo {
     /// Undo in the reverse of install order: handlers, then cwd, then env.
     pub(crate) fn apply(self, shell: &mut Shell) {
         if self.pushed_handlers {
-            let frame = shell.dynamic_env.handlers.pop();
-            debug_assert!(matches!(frame, Some(HandlerFrame::Within { .. })));
+            let frame = shell.ambient_mut().handlers.pop_back();
+            debug_assert!(matches!(
+                frame.as_deref(),
+                Some(HandlerFrame::Within { .. })
+            ));
         }
         if let Some(saved) = self.saved_cwd {
             shell.restore_cwd(saved);
         }
         if let Some(saved) = self.saved_env {
-            shell.dynamic_env.env_overrides = saved;
+            shell.ambient_mut().env_overrides = saved;
         }
     }
 }

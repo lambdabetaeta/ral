@@ -22,14 +22,13 @@ pub(in crate::shell) fn detach(
         let refusal = Error::new(LaunchFailure::DetachInDomain(domain));
         return Err(refusal.with_context("detach").into());
     }
-    let command =
-        Command::find(program, &shell.dynamic_env, shell.baseline()).admit(mooring, shell)?;
+    let command = Command::find(program, shell).admit(mooring, shell)?;
     let origin = CommandOrigin::Detached;
     command.with_record(argv, origin, None, mooring, shell, |command, shell| {
         let pid = command
             .called_with(argv)?
             .prepare(Ownership::Surrendered, shell)?
-            .detach(&shell.scope)?;
+            .detach(&shell.dynamic.control.scope)?;
         Ok(Value::from_datum(Receipt {
             pid,
             desc: desc.into(),

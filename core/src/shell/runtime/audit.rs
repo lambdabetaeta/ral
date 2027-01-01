@@ -6,10 +6,9 @@
 mod fan_out;
 mod observation;
 
-use super::{Provenance, Value};
+use super::Value;
 use crate::fact::Observation;
 pub use crate::protocol::CapturePolicy;
-use crate::source::{CallSite, Span};
 
 /// Token returned by [`Audit::open`] and consumed by [`Audit::close`] to
 /// restore the enclosing scope's capture policy.
@@ -20,62 +19,13 @@ pub struct TrailScope {
 }
 
 /// A shell's audit collector, active when `trail` is `Some`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Audit {
     trail: Option<Vec<Observation>>,
     capture: CapturePolicy,
-    /// The innermost visible frame; written only by bracketed
-    /// [`Self::enter_site`] and [`Self::restore_site`].
-    call_site: Provenance<Span>,
-}
-
-/// The register an [`Audit::enter_site`] displaced; only
-/// [`Audit::restore_site`] consumes it.
-#[must_use = "a displaced call site must be restored"]
-pub(crate) struct DisplacedSite(Provenance<Span>);
-
-impl Default for Audit {
-    fn default() -> Self {
-        Self {
-            trail: None,
-            capture: CapturePolicy::default(),
-            call_site: Provenance::resolved(
-                "session",
-                CallSite {
-                    script: "<session>".into(),
-                    line: 1,
-                    col: 1,
-                },
-            ),
-        }
-    }
 }
 
 impl Audit {
-    /// An inactive collector whose register already names `call_site`: a
-    /// child's, so its first observation resolves where its parent stood.
-    pub(crate) fn dispatched_from(call_site: Provenance<Span>) -> Self {
-        Self {
-            call_site,
-            ..Self::default()
-        }
-    }
-
-    /// The innermost visible frame.
-    pub(crate) fn call_site(&self) -> &Provenance<Span> {
-        &self.call_site
-    }
-
-    /// Make `site` the innermost visible frame until the returned token is
-    /// restored.
-    pub(crate) fn enter_site(&mut self, site: Provenance<Span>) -> DisplacedSite {
-        DisplacedSite(std::mem::replace(&mut self.call_site, site))
-    }
-
-    pub(crate) fn restore_site(&mut self, DisplacedSite(site): DisplacedSite) {
-        self.call_site = site;
-    }
-
     /// True when a scope is collecting.
     pub(crate) fn active(&self) -> bool {
         self.trail.is_some()

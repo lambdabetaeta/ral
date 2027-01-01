@@ -3,6 +3,7 @@
 use super::{Sink, Source};
 use std::mem::replace;
 
+#[derive(Clone)]
 pub(crate) struct Io {
     /// Where the running computation reads.
     pub stdin: Source,

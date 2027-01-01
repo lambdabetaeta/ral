@@ -227,10 +227,10 @@ impl PendingDrain {
         let run = move || {
             let Self {
                 reader,
-                mut sink,
+                sink,
                 stream,
             } = self;
-            deliver_unix(&reader, &listener, &mut sink, stream, &scope, || true)
+            deliver_unix(&reader, &listener, &sink, stream, &scope, || true)
         };
         #[cfg(test)]
         let run = move || {
@@ -282,8 +282,8 @@ impl PendingDrain {
         };
         let mut disposition = None;
         let delivery = catch_unwind(AssertUnwindSafe(|| {
-            let mut sink = sink;
-            deliver_unix(&reader, &*wake, &mut sink, stream, &scope, || {
+            let sink = sink;
+            deliver_unix(&reader, &*wake, &sink, stream, &scope, || {
                 disposition = receive();
                 matches!(
                     &disposition,
@@ -331,17 +331,17 @@ impl PendingDrain {
     ) -> Result<(), DrainFailure> {
         let Self {
             reader,
-            mut sink,
+            sink,
             stream,
         } = self;
         let mut refused = Ok(());
         let mut buf = [0; CHUNK];
         let result = loop {
             if requested.load(Ordering::Acquire) {
-                break deliver_cut(&reader, &mut sink, &mut refused, scope, &mut buf);
+                break deliver_cut(&reader, &sink, &mut refused, scope, &mut buf);
             }
             let read = read_chunk(&mut &reader, reading, &mut buf);
-            match read.map(|read| deliver(&mut sink, &mut refused, scope, &buf, read)) {
+            match read.map(|read| deliver(&sink, &mut refused, scope, &buf, read)) {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(end)) => break end,
                 Err(error) => break Err(error.into()),
@@ -370,7 +370,7 @@ fn read_chunk(reader: &mut impl Read, scope: &Scope, buf: &mut [u8]) -> io::Resu
 /// as if it wrote there itself, and ral does where it was the run's own output.
 /// Any other fault is kept in `refused` and the drain reads on.
 fn deliver(
-    sink: &mut Sink,
+    sink: &Sink,
     refused: &mut io::Result<()>,
     scope: &Scope,
     buf: &[u8],
@@ -412,7 +412,7 @@ fn deliver(
 fn deliver_unix(
     reader: &os_pipe::PipeReader,
     wake: &impl std::os::fd::AsFd,
-    sink: &mut Sink,
+    sink: &Sink,
     stream: StandardStream,
     scope: &Scope,
     on_wake: impl FnMut() -> bool,
@@ -426,7 +426,7 @@ fn deliver_unix(
 fn pass_on(
     mut reader: &os_pipe::PipeReader,
     wake: &impl std::os::fd::AsFd,
-    sink: &mut Sink,
+    sink: &Sink,
     refused: &mut io::Result<()>,
     scope: &Scope,
     mut on_wake: impl FnMut() -> bool,
@@ -494,7 +494,7 @@ fn cut_before_read(
 
 fn deliver_cut(
     reader: &os_pipe::PipeReader,
-    sink: &mut Sink,
+    sink: &Sink,
     refused: &mut io::Result<()>,
     scope: &Scope,
     buf: &mut [u8],

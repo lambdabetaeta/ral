@@ -1,7 +1,7 @@
 //! In-process shell inheritance for workers, pipeline stages and REPL asides.
 
 use super::bindings::BindingLedger;
-use super::{LocalState, Mooring, SessionState, Shell};
+use super::{Control, Dynamic, LocalState, Mooring, SessionState, Shell};
 use crate::fact::{IoOperation, IoSubject};
 use crate::io::{Io, Sink, Source, Streams};
 use crate::process::{Membership, Scope, SessionScope};
@@ -44,9 +44,16 @@ impl Shell {
         } = holding;
         Self {
             env: self.env.clone(),
-            dynamic_env: self.dynamic_env.clone(),
-            io,
-            scope: scope.clone(),
+            cwd: self.cwd.clone(),
+            dynamic: Arc::new(Dynamic {
+                ambient: Arc::clone(&self.dynamic.ambient),
+                control: Control {
+                    io: Arc::new(io),
+                    site: self.dynamic.control.site.clone(),
+                    scope: scope.clone(),
+                    workers: worker_parent,
+                },
+            }),
             session: SessionState {
                 root,
                 anchor: scope,
@@ -63,10 +70,10 @@ impl Shell {
                 hooks: None,
                 workers,
                 bindings: BindingLedger::default(),
+                args: self.session.args.clone(),
             },
             local: LocalState {
-                audit: Audit::dispatched_from(self.local.audit.call_site().clone()),
-                worker_parent,
+                audit: Audit::default(),
                 machine_depth: 0,
                 interactive,
                 stage,
@@ -88,8 +95,8 @@ impl Shell {
             child_io: ChildIo {
                 io: Io {
                     stdin: Source::Empty,
-                    stdout: self.io.stdout.clone(),
-                    stderr: self.io.stderr.clone(),
+                    stdout: self.dynamic.control.io.stdout.clone(),
+                    stderr: self.dynamic.control.io.stderr.clone(),
                 },
                 console_stdin: self.session.console_stdin,
                 interactive: self.local.interactive,
@@ -169,7 +176,7 @@ impl Shell {
             root: self.session.root.clone(),
             scope: Scope::clone(&mooring.home),
             workers: self.session.workers.share(),
-            worker_parent: self.local.worker_parent.clone(),
+            worker_parent: self.dynamic.control.workers.clone(),
             child_io,
         });
         let live = self.session.workers.live_ticket();
@@ -226,7 +233,7 @@ mod tests {
     fn a_child_holds_no_hooks_and_reads_no_terminal() {
         fn holds(shell: &mut Shell) -> (bool, bool, usize) {
             let hooked = shell.has_hook(&HookName::session("prompt"));
-            let empty = matches!(shell.io.stdin, crate::io::Source::Empty);
+            let empty = matches!(shell.dynamic.control.io.stdin, crate::io::Source::Empty);
             (hooked, empty, shell.stack_limit())
         }
         let mut parent = core_shell();
@@ -253,9 +260,9 @@ mod tests {
         let mut parent = core_shell();
         parent.set_interactive(true);
         let group = crate::process::Pgid::from_raw(1).expect("1 is positive");
-        parent.local.stage = Some(Membership::new(group, parent.scope.clone()));
+        parent.local.stage = Some(Membership::new(group, parent.dynamic.control.scope.clone()));
         assert_eq!(in_worker(&parent, place), (false, false));
-        let membership = Membership::new(group, parent.scope.clone());
+        let membership = Membership::new(group, parent.dynamic.control.scope.clone());
         let stage = parent
             .spawn_stage(thread_mooring(), Io::default(), membership, |_, child| {
                 place(child)
@@ -285,7 +292,7 @@ mod tests {
         let aside = parent.join_session();
         assert_eq!(aside.session.root.id(), parent.session.root.id());
         assert_eq!(aside.session.anchor.id(), parent.session.anchor.id());
-        assert_eq!(aside.scope.id(), parent.session.anchor.id());
+        assert_eq!(aside.dynamic.control.scope.id(), parent.session.anchor.id());
     }
 
     /// A worker thread's ticket is dropped last, after the shell and the
@@ -315,7 +322,7 @@ mod tests {
             let mooring = mooring.for_thread(mooring.home.clone(), Some(Arc::new(probe())));
             let in_shell = probe();
             let worker = parent.spawn_worker(mooring, inherited(), move |_, child| {
-                child.io.stdout = Sink::heard_by(move |_| {
+                child.control_mut().io_mut().stdout = Sink::heard_by(move |_| {
                     let _ = &in_shell;
                 });
                 assert!(!unwinds, "a panic delivering the worker's end");

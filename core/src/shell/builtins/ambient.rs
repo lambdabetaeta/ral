@@ -18,7 +18,7 @@ pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
 /// ([`crate::path::Abbrev::shown`]), so `~/x` and `"!{home}/x"` are
 /// the same string on every host.
 pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
-    let home = shell.dynamic_env.require_home()?;
+    let home = shell.dynamic.ambient.require_home()?;
     Ok(Value::string(crate::path::shown(home)))
 }
 
@@ -27,9 +27,10 @@ pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
 pub(super) fn env(shell: &Shell) -> Value {
     Value::map(
         shell
-            .dynamic_env
+            .dynamic
+            .ambient
             .env_overrides()
-            .visible(&shell.dynamic_env.grants)
+            .visible(&shell.dynamic.ambient.grants)
             .map(|(k, v)| (k, Value::string(v))),
     )
 }
@@ -56,7 +57,7 @@ fn withheld(mismatch: &Mismatch, shell: &Shell) -> Option<Break> {
         return None;
     }
     let variable = Privilege::Env(Some(name.as_str().into()));
-    let why = shell.dynamic_env.grants.withheld(&variable)?;
+    let why = shell.dynamic.ambient.grants.withheld(&variable)?;
     let (name, denied) = (name.clone(), matches!(why, Withheld::Excluded { .. }));
     let witness = (mismatch.witness()).and_then(|at| shell.sources().passage(at));
     let refusal = Error::new(Denial::Env { name, denied });
@@ -66,7 +67,7 @@ fn withheld(mismatch: &Mismatch, shell: &Shell) -> Option<Break> {
 pub(super) fn args(shell: &Shell) -> Value {
     Value::list(
         shell
-            .dynamic_env
+            .session
             .args
             .iter()
             .cloned()
@@ -104,7 +105,7 @@ mod tests {
         crate::host::test_support::with_var(NAME, Some("hunter2"), || {
             let mut shell = crate::test_helper::fresh_shell();
             shell
-                .dynamic_env
+                .ambient_mut()
                 .grants
                 .push(crate::test_helper::layer(Grant {
                     allow: Side {

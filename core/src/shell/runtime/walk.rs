@@ -31,7 +31,7 @@ impl Shell {
         who: &'static str,
         walk: impl FnOnce(&LexicalPath) -> Walk<F>,
     ) -> Settled<Option<AdmittedWalk<F>>> {
-        let (root, spelled) = self.dynamic_env.resolver().resolve_named(named);
+        let (root, spelled) = self.resolver().resolve_named(named);
         // A root that could not be reached is not absent: the walk reports it.
         if self
             .locate_existing::<Reading>(&root, LeafMode::NoFollow)?
@@ -40,9 +40,9 @@ impl Shell {
         {
             return Ok(None);
         }
-        let region = self.dynamic_env.grants.read_region(self.baseline());
+        let region = self.dynamic.ambient.grants.read_region(self.baseline());
         Ok(Some(AdmittedWalk {
-            entries: walk(&root).entries(region, self.scope.clone()),
+            entries: walk(&root).entries(region, self.dynamic.control.scope.clone()),
             spelled,
             who,
         }))

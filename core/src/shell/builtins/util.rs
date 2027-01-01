@@ -24,10 +24,10 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
 
 /// Resolve stdin to its installed reader, EOF for `Empty`, or an error for a terminal.
 pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io::BufRead>> {
-    if matches!(shell.io.stdin, Source::Terminal) {
+    if matches!(shell.dynamic.control.io.stdin, Source::Terminal) {
         return Err(Error::new(StateFailure::NoByteInput(name.into())).into());
     }
-    let Some(reader) = shell.io.stdin.reader().map_err(|e| {
+    let Some(reader) = shell.dynamic.control.io.stdin.reader().map_err(|e| {
         Error::io(
             IoOperation::Duplicate,
             IoSubject::Stream(StandardStream::Stdin),
@@ -38,7 +38,7 @@ pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io
         return Ok(Box::new(std::io::empty()));
     };
     // Bound to the scope in focus, so a cleanup's reads are masked with it.
-    let reader = reader.interruptible(shell.scope.clone());
+    let reader = reader.interruptible(shell.dynamic.control.scope.clone());
     Ok(Box::new(std::io::BufReader::new(reader)))
 }
 
@@ -129,6 +129,7 @@ mod tests {
     use crate::io::SourceReader;
     use crate::shell::runtime::Break;
     use std::io::Read;
+    use std::sync::Arc;
 
     /// A tool's command reads `Empty`, so it never steals the terminal; at a
     /// terminal the builtin itself refuses.
@@ -138,11 +139,13 @@ mod tests {
         for (source, held) in [
             (Source::Empty, ""),
             (
-                Source::Reader(SourceReader::from_bytes(b"bytes".to_vec()).unwrap()),
+                Source::Reader(Arc::new(
+                    SourceReader::from_bytes(b"bytes".to_vec()).unwrap(),
+                )),
                 "bytes",
             ),
         ] {
-            shell.io.stdin = source;
+            shell.control_mut().io_mut().stdin = source;
             let mut text = String::new();
             stdin_reader("test", &shell)
                 .unwrap()
@@ -150,7 +153,7 @@ mod tests {
                 .unwrap();
             assert_eq!(text, held);
         }
-        shell.io.stdin = Source::Terminal;
+        shell.control_mut().io_mut().stdin = Source::Terminal;
         let Err(Break::Error(refused)) = stdin_reader("test", &shell) else {
             panic!("a terminal is refused")
         };

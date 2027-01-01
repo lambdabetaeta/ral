@@ -162,9 +162,9 @@ pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
         crate::source::FileId::DUMMY,
         None,
         crate::typecheck::Unit::Script,
-        &shell.scope.clone(),
+        &shell.dynamic.control.scope.clone(),
         &mut |at, written, script| {
-            let mut check = crate::shell::load::Check::under(&shell.scope);
+            let mut check = crate::shell::load::Check::under(&shell.dynamic.control.scope);
             crate::shell::load::load_module(at, written, script, &[], &mut check, shell)
                 .map(|(module, _)| module)
         },
@@ -191,7 +191,7 @@ mod tests {
             crate::source::FileId::DUMMY,
             None,
             crate::typecheck::Unit::Script,
-            &shell.scope,
+            &shell.dynamic.control.scope,
             &mut crate::compile::no_modules,
         )
         .expect("compile");

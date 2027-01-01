@@ -167,8 +167,9 @@ fn a_path_folding_to_the_discard_device_is_the_file_it_walks_to() {
         panic!("a file is read through a reader");
     };
     let mut read = String::new();
-    reader
-        .interruptible(shell.scope.clone())
+    Arc::into_inner(reader)
+        .expect("its one holder")
+        .interruptible(shell.dynamic.control.scope.clone())
         .read_to_string(&mut read)
         .unwrap();
     assert_eq!(read, "old\n");

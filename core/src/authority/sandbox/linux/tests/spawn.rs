@@ -362,7 +362,7 @@ fn spawned(
 /// `spawned`, waited for as a command in a shell whose scope is `scope`.
 fn waited(spawned: Spawned<Group>, scope: &Scope) -> (WaitOutcome, Option<CancelCause>) {
     let mut shell = crate::test_helper::core_shell();
-    shell.scope = scope.clone();
+    shell.control_mut().scope = scope.clone();
     crate::shell::exec::pipeline::lone_end(spawned, &shell)
 }
 

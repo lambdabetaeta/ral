@@ -100,16 +100,15 @@ fn install(
 ) -> Settled<Value> {
     let mut judge = |program: &str| {
         let file = PathBuf::from(format!("/usr/bin/{program}"));
-        let grants = &shell.dynamic_env.grants;
         Command {
             shown: program.to_owned(),
             origin: Origin::Path,
-            state: lookup_path(&file, program, grants, shell.baseline()),
+            state: lookup_path(&file, program, shell),
         }
         .admit(mooring, shell)
     };
     let (typed, dpkg, apt_get) = (judge(name)?, judge("dpkg")?, judge("apt-get")?);
-    if shell.dynamic_env.grants.offline() {
+    if shell.dynamic.ambient.grants.offline() {
         return Err(shell.exec_refused(Denial::offline(name.to_owned()), mooring));
     }
     let origin = CommandOrigin::External;
@@ -184,7 +183,7 @@ fn as_root(
         &mut launch,
         Identity::Root,
         Ownership::Kept,
-        shell.dynamic_env.grants.offline(),
+        shell.dynamic.ambient.grants.offline(),
         shown,
         args,
     )?;

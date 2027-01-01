@@ -479,7 +479,8 @@ impl CollectState {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let sender = StageSender { ix: 0, tx };
-        let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
+        let run_output = shell.dynamic.control.io.stdout.is_stdout()
+            || shell.dynamic.control.io.stderr.is_stdout();
         let mut stage = started.register(&sender, None, run_output);
         let terminal = std::mem::take(&mut stage.terminal);
         // A lone leader's zombie pins its group through settlement. In a stage it
@@ -494,7 +495,7 @@ impl CollectState {
             owned,
             terminal,
             rx,
-            scope: shell.scope.clone(),
+            scope: shell.dynamic.control.scope.clone(),
             cleanup_grace: Duration::ZERO,
             teardown: None,
             refused: None,
@@ -927,7 +928,7 @@ impl Started {
         collect.drive();
         #[cfg(windows)]
         if let Some(job) = &collect.owned {
-            super::group::drain_job(job, &shell.scope);
+            super::group::drain_job(job, &shell.dynamic.control.scope);
         }
         collect.settle_lone()
     }

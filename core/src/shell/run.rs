@@ -1,8 +1,7 @@
 //! Run source text or a registered hook on a persistent [`Shell`].
 //!
-//! Run-local settings live in a borrowed [`Mooring`]. [`IoLoan`] restores the
-//! shell's streams, scope, call-site register, and worker parent on drop,
-//! including during unwind.
+//! Run-local settings live in a borrowed [`Mooring`]; a run's streams, scope and
+//! call site are the shell's only while it runs.
 
 use crate::authority::policy::Layer;
 use crate::diagnostic::Rejection;
@@ -11,9 +10,9 @@ use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer
 use crate::process::domain::Session;
 use crate::process::{Scope, ScopeNode};
 use crate::protocol::{Program, Run};
-use crate::shell::concurrency::{WorkerGroupOwner, WorkerParent, gathered};
+use crate::shell::concurrency::{WorkerGroupOwner, gathered};
 use crate::shell::runtime::{
-    DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation, Provenance,
+    Control, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation, Provenance,
     SessionHost, Settled, Shell, SurfaceSink, Surfaced, TrailScope, Value, panic_text,
 };
 use crate::source::{CallSite, Source as SourceText, Span};
@@ -109,7 +108,7 @@ impl RunReport {
 impl Shell {
     /// Run synchronously under the session's cancellation anchor.
     ///
-    /// A panic restores `env`, `dynamic_env`, and the binding ledger. A
+    /// A panic restores `env`, the ambient, `cwd`, `args` and the binding ledger. A
     /// panicking source run still advances both session clocks.
     pub fn run<'a>(&mut self, req: impl Into<RunRequest<'a>>) -> RunReport {
         let anchor = self.session.anchor.clone();
@@ -133,7 +132,7 @@ impl Shell {
             req.session = None;
             self.beside(|aside| {
                 aside.env = Env::new();
-                aside.dynamic_env.handlers.clear();
+                aside.ambient_mut().handlers.clear();
                 // The compiler reads modules, so it too stands under the layer.
                 aside.with_layer(Layer::default(), |aside| aside.run_here(under, req))
             })
@@ -169,7 +168,9 @@ impl Shell {
         }
         let checkpoint = (
             self.env.clone(),
-            self.dynamic_env.clone(),
+            Arc::clone(&self.dynamic.ambient),
+            self.cwd.clone(),
+            self.session.args.clone(),
             self.session.bindings.clone(),
         );
         let keep_over = req.run.keep_over;
@@ -209,7 +210,15 @@ impl Shell {
             }
             Err(payload) => panic_text(payload.as_ref()),
         };
-        (self.env, self.dynamic_env, self.session.bindings) = checkpoint;
+        let ambient;
+        (
+            self.env,
+            ambient,
+            self.cwd,
+            self.session.args,
+            self.session.bindings,
+        ) = checkpoint;
+        *self.ambient_mut() = Arc::unwrap_or_clone(ambient);
         RunReport::Ran {
             ending: End::Panic(text),
             compact: None,
@@ -370,8 +379,8 @@ impl Shell {
             terminal_access: run.terminal,
         };
         let Streams { stdout, stderr } = sinks.unwrap_or_else(|| Streams {
-            stdout: self.io.stdout.clone(),
-            stderr: self.io.stderr.clone(),
+            stdout: self.dynamic.control.io.stdout.clone(),
+            stderr: self.dynamic.control.io.stderr.clone(),
         });
         let next = Io {
             stdin,
@@ -386,45 +395,6 @@ impl Shell {
             captured: buffers.map(|buffers| buffers.map(|buf| buf.take())),
             // `run_under` fills the trail after closing the scope.
             trail: Vec::new(),
-        }
-    }
-}
-
-/// Restore the shell's byte streams, scope, call site, and worker parent on drop.
-struct IoLoan<'s> {
-    shell: &'s mut Shell,
-    saved: Io,
-    saved_scope: Scope,
-    /// A panic unwinds past the frames that would give it back.
-    saved_workers: WorkerParent,
-    /// `Some` until `Drop` restores it.
-    saved_site: Option<DisplacedSite>,
-}
-
-impl<'s> IoLoan<'s> {
-    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Provenance<Span>) -> Self {
-        let saved = std::mem::replace(&mut shell.io, next);
-        let saved_scope = std::mem::replace(&mut shell.scope, scope);
-        let saved_site = Some(shell.local.audit.enter_site(base));
-        let saved_workers = shell.local.worker_parent.clone();
-        Self {
-            shell,
-            saved,
-            saved_scope,
-            saved_workers,
-            saved_site,
-        }
-    }
-}
-
-impl Drop for IoLoan<'_> {
-    fn drop(&mut self) {
-        // The swap leaves the run's streams in the guard to close on drop.
-        std::mem::swap(&mut self.shell.io, &mut self.saved);
-        std::mem::swap(&mut self.shell.scope, &mut self.saved_scope);
-        std::mem::swap(&mut self.shell.local.worker_parent, &mut self.saved_workers);
-        if let Some(site) = self.saved_site.take() {
-            self.shell.local.audit.restore_site(site);
         }
     }
 }
@@ -483,9 +453,24 @@ fn run_framed(
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
     let boundary = root.at().is_some();
-    let guard = IoLoan::install(shell, next, Scope::clone(&mooring.home), root);
-    let shell = &mut *guard.shell;
+    let install = |control: &mut Control| {
+        control.io = Arc::new(next);
+        control.scope = Scope::clone(&mooring.home);
+        control.site = root;
+    };
+    shell.with_control(install, |shell| {
+        run_installed(mooring, shell, last, boundary, body)
+    })
+}
 
+/// The body of [`run_framed`], its streams, scope and call site installed.
+fn run_installed(
+    mooring: &Mooring,
+    shell: &mut Shell,
+    last: bool,
+    boundary: bool,
+    body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
+) -> End {
     // A trail opened by this run reports the deputy prefixes of the stack it runs under.
     shell.audit_deputy_prefixes();
     let ending = shell.base(&mooring.home, |shell| {
@@ -507,8 +492,6 @@ fn run_framed(
     if boundary && !matches!(ending, End::Panic(_)) {
         shell.emit_ready_boundary_notices(mooring);
     }
-
-    drop(guard);
 
     ending
 }

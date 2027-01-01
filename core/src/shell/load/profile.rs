@@ -167,7 +167,7 @@ mod tests {
     fn a_profile_reads_none_of_the_programs_input() {
         let mut shell = shell();
         let input = crate::io::SourceReader::from_bytes(b"the program's".to_vec()).unwrap();
-        shell.io.stdin = crate::io::Source::Reader(input);
+        shell.control_mut().io_mut().stdin = crate::io::Source::Reader(input.into());
         load_capabilities_from_str(
             &Mooring::adrift(),
             &mut shell,
@@ -290,13 +290,12 @@ mod tests {
 
         let mut shell = shell();
         shell
-            .dynamic_env
             .set_env_var("HOME", home.path().to_string_lossy().into_owned())
             .unwrap();
         apply_session_profiles(&Mooring::adrift(), &mut shell, &[profile_path]).unwrap();
 
         let expected = home.path().join("data");
-        let pushed = shell.dynamic_env.grants.layers().last().unwrap();
+        let pushed = shell.dynamic.ambient.grants.layers().last().unwrap();
         let fs = &pushed.files;
         assert!(
             fs.allows(FsOp::Read)

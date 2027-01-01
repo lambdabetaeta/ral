@@ -6,7 +6,7 @@ use crate::data::json::RawDatum;
 use crate::data::{Finite, Str};
 use crate::ir::Comp;
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{DynamicEnv, HandlerFrame, Terms};
+use crate::shell::runtime::{Context, HandlerFrame, Terms};
 use crate::source::SourceDb;
 use crate::ty::Scheme;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub(super) type RowId = u32;
 pub(super) struct Flat {
     pub rows: Vec<Row>,
     pub env: Option<RowId>,
-    pub context: RawDatum<DynamicEnv<()>>,
+    pub context: RawDatum<Context>,
     pub handlers: Vec<HandlerFrame<FlatValue>>,
     pub sources: SourceDb,
     pub terms: Terms,

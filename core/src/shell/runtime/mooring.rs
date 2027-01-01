@@ -65,7 +65,7 @@ pub struct Mooring<'a> {
     /// A child thread cannot send enquiries on the foreground run's channel.
     pub(crate) enquiry: Option<&'a EnquiryHandler<'a>>,
     /// The run, worker or stage's owner scope. Terminal cancellation targets
-    /// this node. Frame-local polls use `Shell::scope`, which starts here.
+    /// this node. Frame-local polls use the shell's scope, which starts here.
     pub home: ScopeNode,
     /// What a `guard` cleanup gets, from the strike, before the stop ends
     /// it: the run's [`Run::cleanup_grace`](crate::protocol::Run::cleanup_grace),

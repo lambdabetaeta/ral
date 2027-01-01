@@ -249,12 +249,12 @@ fn a_struck_check_or_refusal_is_a_stop() {
 fn a_check_registers_its_source_and_binds_nothing() {
     let mut shell = core_shell();
     let before = shell.sources().next_id().0;
-    let site = shell.local.audit.call_site().clone();
+    let site = shell.dynamic.control.site.clone();
     let report = check(&mut shell, "let checked_only = 1");
     assert!(matches!(report, RunReport::Checked { .. }));
     assert!(shell.scope_lookup("checked_only").is_none());
     assert_eq!(shell.sources().next_id().0, before + 1);
-    assert_eq!(shell.local.audit.call_site(), &site);
+    assert_eq!(shell.dynamic.control.site, site);
     assert_eq!(report.into_report(&shell).code(), 0);
 }
 
@@ -441,7 +441,7 @@ fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
     // A run sweeps what it registered, so the order shows in a compile alone.
     let mut shell = core_shell();
     let root = shell.sources().next_id();
-    let scope = shell.scope.clone();
+    let scope = shell.dynamic.control.scope.clone();
     let origin = SourceOrigin::named("<test>");
     assert!(compile_run(&mut shell, &src, &origin, &scope).is_ok());
     let text = |id| shell.sources().get(id).unwrap().as_str();
@@ -736,12 +736,12 @@ fn mid_script_wall_keeps_the_bindings_that_landed() {
 fn an_inheriting_run_writes_to_the_sessions_stdout_and_gives_it_back() {
     let mut shell = core_shell();
     let (sink, buffer) = new_buffer();
-    shell.io.stdout = sink;
+    shell.control_mut().io_mut().stdout = sink;
     shell.run(Run {
         io: RunIo::Inherit,
         ..captured("echo hi")
     });
-    assert!(matches!(&shell.io.stdout, Sink::Buffer(b) if Arc::ptr_eq(b, &buffer)));
+    assert!(matches!(&shell.dynamic.control.io.stdout, Sink::Buffer(b) if Arc::ptr_eq(b, &buffer)));
     assert_eq!(buffer.peek().bytes, b"hi\n");
 }
 
@@ -874,7 +874,7 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
         .run(captured("let visible = { echo nested; return () }"))
         .expect_ran();
     crate::shell::evaluator::run_source(LIBRARY, &mut shell).expect("the library compiles");
-    let before = shell.local.audit.call_site().clone();
+    let before = shell.dynamic.control.site.clone();
     for (setup, body, frame, at) in [
         ("", "last []", "last", (2, 7)),
         ("let _last = $last", "_last []", "_last", (2, 7)),
@@ -927,7 +927,7 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
         assert_eq!(record.frame, frame, "{body}");
         assert_eq!(record.site.script.as_ref(), "<test>", "{body}");
         assert_eq!((record.site.line, record.site.col), at, "{body}");
-        assert_eq!(shell.local.audit.call_site(), &before, "{body}");
+        assert_eq!(shell.dynamic.control.site, before, "{body}");
     }
 }
 
@@ -935,12 +935,12 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
 fn recurse(limit: usize, body: &str, n: u32) -> String {
     let mut shell = core_shell();
     shell.set_stack_limit(limit);
-    let before = shell.local.audit.call_site().clone();
+    let before = shell.dynamic.control.site.clone();
     let src = format!(
         "let loop = {{ |n| if $[$n == 0] {{ return $[0] }} else {{ {body} }} }}\nloop $[{n}]"
     );
     let (verdict, _) = played(&mut shell, captured(src));
-    assert_eq!(shell.local.audit.call_site(), &before, "{body}");
+    assert_eq!(shell.dynamic.control.site, before, "{body}");
     verdict
 }
 
@@ -995,9 +995,9 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
 
 // ── The session's grants and the dispatch's trail ────────────────────
 
-/// The block's frame leaves by position, not by count.
+/// A machine would undo a session edit as it ended, so none is made while one runs.
 #[test]
-fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
+fn a_session_edit_inside_a_grant_block_panics_and_leaves_the_session_as_it_was() {
     let offline = || Grant {
         deny: Side {
             net: Some(vec![Item::Any]),
@@ -1010,14 +1010,17 @@ fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
         shell.push_session_capabilities(layer(offline()));
     });
     let mut shell = shell_on(runtime);
-    let before = shell.dynamic_env.grants.len();
+    let before = shell.dynamic.ambient.grants.len();
     let (verdict, _) = played(
         &mut shell,
         captured("grant [deny: [net: [`any]]] { narrow }"),
     );
-    assert_eq!(verdict, "()");
-    assert_eq!(shell.dynamic_env.grants.len(), before + 1);
-    assert!(shell.dynamic_env.grants.offline());
+    assert_eq!(
+        verdict,
+        "panic: a session is not edited while a machine runs on it"
+    );
+    assert_eq!(shell.dynamic.ambient.grants.len(), before);
+    assert!(!shell.dynamic.ambient.grants.offline());
 }
 
 #[test]
@@ -1223,7 +1226,7 @@ fn an_acquire_struck_within_grace_installs_release_before_the_body_polls() {
         let (mut runtime, marked) = marking_runtime();
         install_act(&mut runtime, "finish-acquire", |_, shell| {
             TestClock::advance(Duration::from_millis(900));
-            assert_eq!(shell.scope.poll(), Ok(()));
+            assert_eq!(shell.dynamic.control.scope.poll(), Ok(()));
         });
         let src = format!(
             "let first = nth $[0]\n\
@@ -1317,9 +1320,14 @@ fn a_strike_buys_one_grace_shared_by_every_shield() {
         let crossed = Arc::new(AtomicBool::new(false));
         let flag = crossed.clone();
         install_act(&mut runtime, "cross-deadline", move |_, shell| {
-            assert_eq!(shell.scope.poll(), Ok(()));
+            assert_eq!(shell.dynamic.control.scope.poll(), Ok(()));
             TestClock::advance(Duration::from_millis(500));
-            let stop = shell.scope.poll().expect_err("grace expired");
+            let stop = shell
+                .dynamic
+                .control
+                .scope
+                .poll()
+                .expect_err("grace expired");
             assert_eq!(stop.cause, CancelCause::Interrupted);
             flag.store(true, Ordering::Relaxed);
         });
@@ -1359,7 +1367,11 @@ fn an_acquire_shields_a_worker_only_when_its_gather_is_opened_inside() {
         });
         install_act(&mut runtime, "resume-worker", move |_, shell| {
             TestClock::advance(LATE);
-            assert_eq!(shell.scope.poll(), Ok(()), "the acquisition is shielded");
+            assert_eq!(
+                shell.dynamic.control.scope.poll(),
+                Ok(()),
+                "the acquisition is shielded"
+            );
             resume_tx.send(started + LATE).unwrap();
         });
 

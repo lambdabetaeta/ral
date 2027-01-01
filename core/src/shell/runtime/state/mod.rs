@@ -4,7 +4,7 @@ pub(crate) mod bindings;
 mod checks;
 mod construct;
 pub(crate) mod cwd;
-mod dynamic_env;
+mod dynamic;
 pub(crate) mod hooks;
 mod host;
 mod inherit;
@@ -13,22 +13,20 @@ mod scope;
 use self::bindings::BindingLedger;
 pub use self::construct::Runtime;
 pub(crate) use self::construct::{SessionImage, Terms};
+pub(crate) use self::dynamic::{Ambient, Context, Control, Dynamic, Handlers};
 use super::Env;
-use super::HandlerFrame;
-use super::audit::{Audit, DisplacedSite};
+use super::audit::Audit;
 use super::flow::{Break, Settled};
 use super::mooring::{Mooring, no_enquiry_handler};
 use super::signature::Signature;
-use crate::authority::policy::GrantStack;
 use crate::data::datum::Datum;
-use crate::environ::EnvVars;
 use crate::error::{Error, FrameName, Provenance};
 use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
-use crate::io::{Io, WriteFault};
+use crate::io::WriteFault;
 use crate::path::{CwdPath, RealPath};
 use crate::process::{CancelCause, Scope, SessionScope};
 use crate::protocol::Fault;
-use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
+use crate::shell::concurrency::WorkerRegistryHandle;
 use crate::source::{CallSite, FileId, Source, SourceDb, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,26 +34,6 @@ use std::time::Duration;
 
 /// Default cap on evaluator frames.
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
-
-/// A thread child copies the dynamic environment; same-thread bodies share it.
-/// A marshalled one has `()` for its handlers, whose frames are sent apart.
-#[derive(Debug, Clone, Datum)]
-pub(crate) struct DynamicEnv<H = Vec<HandlerFrame>> {
-    /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`
-    /// below.
-    pub(crate) env_overrides: EnvVars,
-    /// The working-directory cell.  A fork copies it; a same-thread body
-    /// shares it, so a `cd` there persists unless a `within [dir: …]` around
-    /// it restores the cell.
-    cwd: CwdPath,
-    /// Capability restrictions, innermost last.
-    pub(crate) grants: GrantStack,
-    /// `within [handlers: …, handler: …]` effect-handler stack, innermost last.
-    pub(crate) handlers: H,
-
-    /// Invocation positionals (`args`), from the command line or `source`.
-    pub(crate) args: Vec<String>,
-}
 
 /// A session's scratch: as its front end spelled it, and where it lay then, whatever becomes of
 /// a link on the way.
@@ -92,7 +70,7 @@ pub struct SessionState {
     /// Whether [`RunStdin::Inherit`](crate::io::RunStdin::Inherit) reads the
     /// process's stdin: only a console-owning session and its asides do.
     pub(crate) console_stdin: bool,
-    /// The ceiling occupies this prefix of `dynamic_env.grants`.
+    /// The ceiling occupies this prefix of the session's grants.
     pub(crate) ceiling_len: usize,
     /// Cap on evaluator frames, set by `--recursion-limit` or `recursion-limit:`.
     pub(crate) stack_limit: usize,
@@ -107,6 +85,8 @@ pub struct SessionState {
     /// Per-shell lease ledger, inactive until armed. Workers and asides start
     /// inactive; an unmarshalled child inherits the parent's lease terms.
     pub(crate) bindings: BindingLedger,
+    /// Invocation positionals (`args`), from the command line or `source`.
+    pub(crate) args: Vec<String>,
 }
 
 /// This thread's own: rebuilt at every thread birth, shared by every
@@ -114,8 +94,6 @@ pub struct SessionState {
 pub struct LocalState {
     /// The active audit trail and its byte-capture policy.
     pub(crate) audit: Audit,
-    /// Pipeline stages inherit the worker parent of the enclosing shell.
-    pub(crate) worker_parent: WorkerParent,
     /// Depth of evaluator re-entry on this thread. Restore on normal return
     /// and before resuming a panic.
     pub(crate) machine_depth: usize,
@@ -128,18 +106,18 @@ pub struct LocalState {
 
 /// The runtime, partitioned by lifetime.
 ///
-/// A run checkpoints `env`, `dynamic_env` and the binding ledger and borrows
-/// `io` and `scope`. [`SessionState`] outlives runs; [`LocalState`] belongs to
-/// the current thread.
+/// A program reads `dynamic` and passes it on; `env` and `cwd` are what it can change and leave
+/// changed. [`SessionState`] outlives runs; [`LocalState`] belongs to the current thread.
 pub struct Shell {
     /// The session environment: the machine's focus environment between
     /// runs, extended by every `Define` that lands.
     pub(crate) env: Env,
-    pub(crate) dynamic_env: DynamicEnv,
-    pub(crate) io: Io,
-    /// Scope polled by the current computation. It starts at `Mooring::home`
-    /// and is replaced by a shield during cleanup.
-    pub(crate) scope: Scope,
+    /// The working directory. A `cd` outlives its block, unless a `within [dir: …]` around it puts
+    /// its own back.
+    pub(crate) cwd: CwdPath,
+    /// The register of what is inherited, written through [`Self::ambient_mut`],
+    /// [`Self::control_mut`] and [`Self::session_ambient`] alone.
+    pub(crate) dynamic: Arc<Dynamic>,
     pub(crate) session: SessionState,
     pub(crate) local: LocalState,
 }
@@ -157,30 +135,31 @@ impl Shell {
     /// # Errors
     /// The stop in force, as an escape naming its owner.
     pub fn poll(&self) -> Settled<()> {
-        self.scope.poll().map_err(Break::from)
+        self.dynamic.control.scope.poll().map_err(Break::from)
     }
 
     /// Enter a cleanup: the current scope becomes a shielded child for
     /// `grace` from the strike; the previous one comes back for the frame
     /// to restore.
     pub(crate) fn shield(&mut self, grace: Duration) -> Scope {
-        let shielded = self.scope.shielded(grace);
-        std::mem::replace(&mut self.scope, shielded)
+        let shielded = self.dynamic.control.scope.shielded(grace);
+        std::mem::replace(&mut self.control_mut().scope, shielded)
     }
 
     /// A call's span becomes the dispatch site, unless it lies outside the
     /// session's sources — the baked prelude's — so a prelude function's
     /// inner command is stamped where the user called the function.
     ///
-    /// Returns the register it displaced, for the frame to restore; `None`
-    /// when the register was left alone.
+    /// Returns the site it displaced, for the frame to restore; `None`
+    /// when the site was left alone.
     pub(crate) fn enter_frame(
         &mut self,
         name: impl Into<FrameName>,
         span: Option<Span>,
-    ) -> Option<DisplacedSite> {
+    ) -> Option<Provenance<Span>> {
         let span = span.filter(|&span| self.shows(span))?;
-        Some(self.local.audit.enter_site(Provenance::live(name, span)))
+        let site = Provenance::live(name, span);
+        Some(std::mem::replace(&mut self.control_mut().site, site))
     }
 
     /// Run `f` with `span` as the dispatch site, then restore the old one:
@@ -192,21 +171,16 @@ impl Shell {
         span: Option<Span>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let saved = self.enter_frame(name, span);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
-        if let Some(saved) = saved {
-            self.local.audit.restore_site(saved);
-        }
-        match result {
-            Ok(value) => value,
-            Err(payload) => std::panic::resume_unwind(payload),
+        match self.enter_frame(name, span) {
+            Some(saved) => self.bracketed(f, |shell| shell.control_mut().site = saved),
+            None => f(self),
         }
     }
 
     /// Whether `span` lies in one of the session's sources, and not in the prelude.
     pub(crate) fn shows(&self, span: Span) -> bool {
         // Asked at every step: most lie in the prelude or in the register's own text.
-        let here = self.local.audit.call_site().at();
+        let here = self.dynamic.control.site.at();
         span.file != FileId::DUMMY
             && (here.is_some_and(|at| at.file == span.file)
                 || self.session.sources.get(span.file).is_some())
@@ -214,7 +188,7 @@ impl Shell {
 
     /// The innermost visible frame, holding its text.
     pub(crate) fn frame(&self) -> Provenance {
-        self.local.audit.call_site().held(&self.session.sources)
+        self.dynamic.control.site.held(&self.session.sources)
     }
 
     /// Return the current dispatch site.
@@ -232,13 +206,13 @@ impl Shell {
         req: crate::data::FOValue,
     ) -> Settled<crate::data::FOValue> {
         let answer = match (mooring.enquiry, &mooring.session) {
-            (Some(run), _) => run(req, &self.scope),
-            (None, Some(session)) => session.enquire(req, &self.scope),
+            (Some(run), _) => run(req, &self.dynamic.control.scope),
+            (None, Some(session)) => session.enquire(req, &self.dynamic.control.scope),
             (None, None) => Err(no_enquiry_handler()),
         };
         answer.or_else(|error| {
             // A stop outranks the error that it made of the answer.
-            self.scope.poll()?;
+            self.dynamic.control.scope.poll()?;
             // As if it had crossed a socket.
             Err(Fault::from(error).into_error().into())
         })
@@ -270,10 +244,14 @@ impl Shell {
     ///
     /// # Errors
     /// See [`Self::write_sink`].
+    #[allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "a write changes what the shell has written"
+    )]
     pub(crate) fn write_stdout(&mut self, bytes: &[u8]) -> Settled<()> {
         Self::write_sink(
-            &mut self.io.stdout,
-            &self.scope,
+            &self.dynamic.control.io.stdout,
+            &self.dynamic.control.scope,
             bytes,
             StandardStream::Stdout,
         )
@@ -286,8 +264,8 @@ impl Shell {
     /// See [`Self::write_sink`].
     pub fn write_stderr(&mut self, bytes: &[u8]) -> Settled<()> {
         Self::write_sink(
-            &mut self.io.stderr,
-            &self.scope,
+            &self.dynamic.control.io.stderr,
+            &self.dynamic.control.scope,
             bytes,
             StandardStream::Stderr,
         )
@@ -295,7 +273,7 @@ impl Shell {
 
     /// Write all of `bytes` to `sink`, which serves `stream`.
     pub(crate) fn write_sink(
-        sink: &mut crate::io::Sink,
+        sink: &crate::io::Sink,
         scope: &Scope,
         bytes: &[u8],
         stream: StandardStream,

@@ -26,7 +26,7 @@ fn path_of(who: &str, arg: &Value, shell: &Shell) -> Settled<LexicalPath> {
 pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let rp = path_of("list-dir", &args[0], shell)?;
     let dir = shell.locate_dir::<Reading>(&rp)?;
-    let region = shell.dynamic_env.grants.read_region(shell.baseline());
+    let region = shell.dynamic.ambient.grants.read_region(shell.baseline());
     let mut entries: Vec<DirEntry> = Vec::new();
     let listing = dir
         .read_dir()
@@ -275,7 +275,7 @@ pub(super) fn builtin_absolute_path(args: &[Value], shell: &Shell) -> Settled<Va
 pub(super) fn builtin_abbreviate_home(args: &[Value], shell: &Shell) -> Settled<Value> {
     Ok(Value::string(crate::path::abbreviate_home(
         args[0].as_str("abbreviate-home")?,
-        shell.dynamic_env.home().as_deref(),
+        shell.dynamic.ambient.home().as_deref(),
     )))
 }
 

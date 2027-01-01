@@ -19,7 +19,7 @@ use std::path::Path;
 fn open(shell: &Shell, dir: &str) -> Option<(ReadRegion, Dir<Reading>)> {
     let dir = site!(Silent::ProbePath, Path::new(dir));
     let entered = walk_dir(&shell.anchor(dir)).ok()?;
-    let grants = &shell.dynamic_env.grants;
+    let grants = &shell.dynamic.ambient.grants;
     let judged = grants.judge::<Reading, _>(shell.baseline(), entered).ok()?;
     Some((grants.read_region(shell.baseline()), judged))
 }
@@ -58,7 +58,7 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
 /// what it withholds or cannot be read counts zero.
 pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
     let root = site!(Silent::ProbePath, Path::new(root));
-    Walk::all(&shell.anchor(root)).bytes(shell.dynamic_env.grants.read_region(shell.baseline()))
+    Walk::all(&shell.anchor(root)).bytes(shell.dynamic.ambient.grants.read_region(shell.baseline()))
 }
 
 #[cfg(test)]
