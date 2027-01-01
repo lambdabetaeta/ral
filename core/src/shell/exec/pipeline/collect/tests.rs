@@ -732,15 +732,11 @@ fn settle_managed_writer(
 ) -> Settled<()> {
     let mut launch = Launch::new("/bin/sh");
     launch.args(["-c", CUT_FIXTURE]);
-    let drains = Connection::new(
-        &Source::Empty,
-        &shell.dynamic.control.io.stdout,
-        &shell.dynamic.control.io.stderr,
-    )
-    .expect("audited stdout and stderr")
-    .install(&mut launch)
-    .start(stage)
-    .expect("start drains");
+    let drains = Connection::new(&Source::Empty, &shell.io().stdout, &shell.io().stderr)
+        .expect("audited stdout and stderr")
+        .install(&mut launch)
+        .start(stage)
+        .expect("start drains");
     launch.stdin(StdioSpec::from_owned(std::os::fd::OwnedFd::from(child)));
     let spawned = launch
         .spawn(Placement::Inherit, stage)
@@ -788,7 +784,7 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
             shell.control_mut().io_mut().stderr = output;
 
             let work = move |mooring: &Mooring, shell: &mut Shell| {
-                let Sink::Buffer(worker_bytes) = shell.dynamic.control.io.stderr.clone() else {
+                let Sink::Buffer(worker_bytes) = shell.io().stderr.clone() else {
                     panic!("spawn must capture worker stderr");
                 };
                 let watch = Sink::heard_by(move |line| {
@@ -798,11 +794,9 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
                         blocker.expect(b'G').expect("release the first delivery");
                     }
                 });
-                shell.control_mut().io_mut().stderr = Sink::Tee(
-                    Box::new(shell.dynamic.control.io.stderr.clone()),
-                    Box::new(watch),
-                );
-                let stage = shell.dynamic.control.scope.child();
+                shell.control_mut().io_mut().stderr =
+                    Sink::Tee(Box::new(shell.io().stderr.clone()), Box::new(watch));
+                let stage = shell.scope().child();
                 let (_reader, writer) = crate::process::cloexec_pipe().expect("stage edge");
                 let edge = crate::io::Edge::new();
                 edge.mark_dead();
@@ -1481,11 +1475,7 @@ fn a_lone_externals_windows_job_is_drained() {
             .join("cmd.exe");
     let mut launch = crate::process::Launch::new(cmd);
     launch.args(["/c", "exit 0"]);
-    let lone = owned(
-        launch
-            .spawn_leader(&shell.dynamic.control.scope)
-            .expect("spawn cmd.exe"),
-    );
+    let lone = owned(launch.spawn_leader(shell.scope()).expect("spawn cmd.exe"));
     assert!(
         lone.child.group().is_some(),
         "a leader's spawn registers its Job"

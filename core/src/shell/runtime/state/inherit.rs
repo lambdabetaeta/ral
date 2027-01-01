@@ -95,8 +95,8 @@ impl Shell {
             child_io: ChildIo {
                 io: Io {
                     stdin: Source::Empty,
-                    stdout: self.dynamic.control.io.stdout.clone(),
-                    stderr: self.dynamic.control.io.stderr.clone(),
+                    stdout: self.io().stdout.clone(),
+                    stderr: self.io().stderr.clone(),
                 },
                 console_stdin: self.session.console_stdin,
                 interactive: self.local.interactive,
@@ -233,7 +233,7 @@ mod tests {
     fn a_child_holds_no_hooks_and_reads_no_terminal() {
         fn holds(shell: &mut Shell) -> (bool, bool, usize) {
             let hooked = shell.has_hook(&HookName::session("prompt"));
-            let empty = matches!(shell.dynamic.control.io.stdin, crate::io::Source::Empty);
+            let empty = matches!(shell.io().stdin, crate::io::Source::Empty);
             (hooked, empty, shell.stack_limit())
         }
         let mut parent = core_shell();
@@ -260,9 +260,9 @@ mod tests {
         let mut parent = core_shell();
         parent.set_interactive(true);
         let group = crate::process::Pgid::from_raw(1).expect("1 is positive");
-        parent.local.stage = Some(Membership::new(group, parent.dynamic.control.scope.clone()));
+        parent.local.stage = Some(Membership::new(group, parent.scope().clone()));
         assert_eq!(in_worker(&parent, place), (false, false));
-        let membership = Membership::new(group, parent.dynamic.control.scope.clone());
+        let membership = Membership::new(group, parent.scope().clone());
         let stage = parent
             .spawn_stage(thread_mooring(), Io::default(), membership, |_, child| {
                 place(child)
@@ -292,7 +292,7 @@ mod tests {
         let aside = parent.join_session();
         assert_eq!(aside.session.root.id(), parent.session.root.id());
         assert_eq!(aside.session.anchor.id(), parent.session.anchor.id());
-        assert_eq!(aside.dynamic.control.scope.id(), parent.session.anchor.id());
+        assert_eq!(aside.scope().id(), parent.session.anchor.id());
     }
 
     /// A worker thread's ticket is dropped last, after the shell and the

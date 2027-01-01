@@ -1,17 +1,16 @@
-//! Parse and install the dynamic bindings of `within`.
+//! Parse the options of `within`.
 
 use crate::environ::EnvVars;
 use crate::fact::{InvalidCause, InvalidFailure};
 use crate::shell::runtime::{Error, HandlerFrame, MapRef, Settled, Shell, Value};
 
 use crate::path::{CwdPath, Reading};
-use std::sync::Arc;
 
-/// Parsed `within [...]` options; each key becomes a `Shell::with_*` scope.
+/// Parsed `within [...]` options, for the machine to lay on ψ.
 pub(crate) struct WithinScope {
-    env_overrides: Option<EnvVars>,
-    cwd: Option<CwdPath>,
-    handlers: Option<HandlerFrame>,
+    pub(super) env_overrides: Option<EnvVars>,
+    pub(super) cwd: Option<CwdPath>,
+    pub(super) handlers: Option<HandlerFrame>,
 }
 
 impl WithinScope {
@@ -52,32 +51,6 @@ impl WithinScope {
             handlers: saw_handlers.then_some(HandlerFrame::Within { arms, catch_all }),
         })
     }
-
-    /// Install the parsed keys into the store — env, then cwd, then
-    /// handlers — and return the token that undoes them, in reverse, once
-    /// the body has run.
-    pub(crate) fn enter(self, shell: &mut Shell) -> WithinUndo {
-        let Self {
-            env_overrides,
-            cwd,
-            handlers,
-        } = self;
-        let saved_env = env_overrides.map(|overrides| {
-            let saved = shell.env_overrides().clone();
-            shell.ambient_mut().overlay_env(&overrides);
-            saved
-        });
-        let saved_cwd = cwd.map(|dir| shell.enter_cwd(dir));
-        let pushed_handlers = handlers.is_some();
-        if let Some(frame) = handlers {
-            shell.ambient_mut().handlers.push_back(Arc::new(frame));
-        }
-        WithinUndo {
-            saved_env,
-            saved_cwd,
-            pushed_handlers,
-        }
-    }
 }
 
 /// Resolve and check the working directory before entering the scope.
@@ -98,35 +71,6 @@ fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
             )
         })?,
     )
-}
-
-/// Saved dynamic bindings for leaving a `within` scope.
-pub(crate) struct WithinUndo {
-    saved_env: Option<EnvVars>,
-    /// The whole cell, so a `cd` in the body is undone with the entry.
-    saved_cwd: Option<CwdPath>,
-    /// A handler frame was pushed. It is the innermost again: inner scopes and
-    /// arms have unwound, and persistent edits are forbidden during evaluation.
-    pushed_handlers: bool,
-}
-
-impl WithinUndo {
-    /// Undo in the reverse of install order: handlers, then cwd, then env.
-    pub(crate) fn apply(self, shell: &mut Shell) {
-        if self.pushed_handlers {
-            let frame = shell.ambient_mut().handlers.pop_back();
-            debug_assert!(matches!(
-                frame.as_deref(),
-                Some(HandlerFrame::Within { .. })
-            ));
-        }
-        if let Some(saved) = self.saved_cwd {
-            shell.restore_cwd(saved);
-        }
-        if let Some(saved) = self.saved_env {
-            shell.ambient_mut().env_overrides = saved;
-        }
-    }
 }
 
 #[cfg(test)]

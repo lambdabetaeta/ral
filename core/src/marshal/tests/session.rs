@@ -162,10 +162,7 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     let (session, sent) = (&child.session, &parent.session);
     assert!(session.hooks.is_none());
     assert!(session.terminal_lease.is_none());
-    assert!(matches!(
-        child.dynamic.control.io.stdin,
-        crate::io::Source::Empty
-    ));
+    assert!(matches!(child.io().stdin, crate::io::Source::Empty));
 
     assert_eq!(session.stack_limit, 12_345);
     assert_eq!(session.child_limits, sent.child_limits);

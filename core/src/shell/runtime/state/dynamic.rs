@@ -100,6 +100,16 @@ impl Shell {
         result.unwrap_or_else(|payload| resume_unwind(payload))
     }
 
+    /// The cancellation scope in force.
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.dynamic.control.scope
+    }
+
+    /// The streams in force.
+    pub(crate) fn io(&self) -> &Io {
+        &self.dynamic.control.io
+    }
+
     /// What anchors a written path before its walk: the environment and the directory in force.
     pub(crate) fn resolver(&self) -> Resolver<'_> {
         Resolver::at(&self.dynamic.ambient.env_overrides, &self.cwd)
@@ -113,10 +123,6 @@ impl Control {
 }
 
 impl Ambient {
-    pub fn env_overrides(&self) -> &EnvVars {
-        &self.env_overrides
-    }
-
     /// # Errors
     /// The pair cannot be bound.
     pub fn set_env_var(

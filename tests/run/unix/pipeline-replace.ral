@@ -18,7 +18,17 @@ let after = { |a p|
 for [
     [name: sort,     p: { sort > $f }],
     [name: if,       p: { if true { sort > $f } }],
-    [name: pipeline, p: { cat | sort > $f }]
+    [name: pipeline, p: { cat | sort > $f }],
+    # Nothing is left to do around these, so the stage still ends in the `>`.
+    [name: env,      p: { within [env: [:, A: b]] { sort > $f } }],
+    [name: dir,      p: { within [dir: $d] { sort > $f } }],
+    [name: returned, p: { within [dir: $d] { cat > f; return () } }],
+    [name: grant,    p: { grant [deny: [net: [`any]]] { sort > $f } }],
+    [name: arm,      p: { within [handlers: [:, put: { |_| sort > $f }]] { put } }],
+    [name: handler,  p: { try { fail [status: 1, message: x] } { |_| sort > $f } }],
+    # A `try` and an outer redirect have work left, so these are written at once.
+    [name: try,      p: { try { sort > $f } { |e| raise $e } }],
+    [name: under,    p: { !{ sort > $f } > "$d/o" }]
 ] { |row| echo $row[name] !{after $ok $row[p]} !{after $one $row[p]} }
 echo SIGKILL !{after $killed { sort > $f }}
 

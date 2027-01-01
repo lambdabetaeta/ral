@@ -26,7 +26,7 @@ pub(crate) use sink::{WriteFault, new_buffer, tee_with_buffer};
 pub use source::{Source, SourceReader};
 pub use streams::Streams;
 
-pub(crate) use state::{Io, IoPatch};
+pub(crate) use state::Io;
 
 use crate::fact::{IoCause, IoKind, IoLeaf, OsFailure, Unrunnable};
 use std::io;

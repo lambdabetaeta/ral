@@ -226,7 +226,7 @@ struct Colors {
 
 impl Colors {
     fn current(shell: &Shell) -> Self {
-        if shell.dynamic.control.io.stdout.takes_color() {
+        if shell.io().stdout.takes_color() {
             Self {
                 bold: BOLD,
                 cyan: CYAN,
@@ -307,7 +307,7 @@ fn fmt_line(
     }
 }
 
-pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_help(_args: &[Value], shell: &Shell) -> Settled<Value> {
     let colors = Colors::current(shell);
     let Colors {
         bold, dim, reset, ..
@@ -330,7 +330,7 @@ pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value>
     Ok(Value::UNIT)
 }
 
-pub(super) fn builtin_explain(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_explain(args: &[Value], shell: &Shell) -> Settled<Value> {
     let out = explanation(&args[0].to_string(), shell, Colors::current(shell));
     shell.write_stdout(out.as_bytes())?;
     Ok(Value::UNIT)

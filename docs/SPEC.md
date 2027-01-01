@@ -991,7 +991,12 @@ A program confined by a grant reports these statuses exactly as an unconfined on
 
 Runaway recursion is a failure of ral's own. Two limits apply, and a pipeline stage and a worker each start their own count.
 
-- Recursion deeper than the limit stops with `recursion limit exceeded (100000 frames)` and status 125. The limit counts the frames that nest, function calls, `within`, `try` and the like, but not tail calls. It is 100000 by default and may be set to any positive number (§21.2, §24.1).
+- Recursion deeper than the limit stops with `recursion limit exceeded (100000 frames)` and status 125. It is 100000 by default and may be set to any positive number (§21.2, §24.1). It bounds three things apart:
+  - the work that remains, such as the rest of a sequence, a `try`, a `guard` or a `dir` to put back, which a tail call leaves none of;
+  - the handlers in force;
+  - the layers of the grants.
+
+  Each of the two lists may grow by the limit from its length where the phrase, module, stage, worker or called-back block began, so what a profile or a plugin had laid down by then does not count. A loop through `within [env: …]` therefore runs in constant space. One through `within [handlers: …]` or `grant` piles them up, and one through `within [dir: …]` has a directory to put back each turn.
 - Some blocks nest at most 24 deep: those that `fold-lines` and the line functions over it, a host's builtin or a hook call, and the modules that `use` runs. This limit cannot be raised. Past it the error is `native re-entry depth exceeded (24)`.
 
 ### 7.5 Stops
@@ -1490,7 +1495,11 @@ A stage after a `|` may not take its standard input from elsewhere on the stage 
 
 **Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, named `.ral-write-…`, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. An `exit` or a stop discards it too, even if the program ends with status 0 on the stop's signal. A commit that fails is an error. For a device or other non-regular destination `>` streams instead.
 
-A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `^false | sort > f` keeps the old `f`, as `!{ ^false | sort } > f` does. A pipeline that is itself the last act of a stage leaves its files to the outer one. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
+A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `^false | sort > f` keeps the old `f`, as `!{ ^false | sort } > f` does. A pipeline that is itself the last act of a stage leaves its files to the outer one.
+
+A `>` is a stage's last act where no work is left around it. `within`, `grant` and a handler arm leave none, so ``^false | grant [deny: [net: [`any]]] { sort > f }`` keeps the old `f`. A `>` in the body of a `try`, in a `guard`, an `audit`, a `gather` or a capture, or under another redirect, has work around it and is decided when its own command ends: ``^false | !{ sort > inner } > outer`` leaves only `outer` to the pipeline. The handler of a `try` has none around it.
+
+Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
 
 Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends, or its pipeline. What a process that the command left behind writes later is added to the new file, or is lost if the command failed or another `>` has replaced that file since.
 
@@ -2459,7 +2468,7 @@ These are retention limits, not I/O limits: every byte still streams to its dest
 
 `new-bytes` and `old-bytes` are the target's whole content after and before (empty for a new file). Each is `` `none `` when the content cannot be read whole, being past 64 KiB, not a regular file or unreadable under the live grant. A write that did not land has neither.
 
-A write is observed when its body settles, or as `failed` where the target never opened. A streaming write (`>>`, `>~`, `2>`) is `committed` whatever the body did; only an atomic `>` can be `aborted`. One that is left to a pipeline (§9.6) is observed when the pipeline has ended, after the rows of its stages. Its `old-bytes` are what the file held when the `>` opened it. If it then fails to land, the `write` says so, and the command's `status` stays its own.
+A write is observed when its body settles, or as `failed` where the target never opened. A streaming write (`>>`, `>~`, `2>`) is `committed` whatever the body did; only an atomic `>` can be `aborted`. One that is left to a pipeline (§9.6) is observed when the pipeline has ended, after the rows of its stages. Its `old-bytes` are what the file held when the `>` opened it. Its `site` and `principal` are those of its opening. If it then fails to land, the `write` says so, the error is placed at that site, and the command's `status` stays its own.
 
 **`read`** is a `< file` redirect opening. **`worker`** is a session worker's birth; a gather's worker is not announced, and this includes a batch script's. **`act`** is an act that a host committed: its verb, what it acted on where it names one, the rendered argument, and whether the host refused it.
 
@@ -2915,10 +2924,10 @@ The letters below mean the same throughout this part, with or without a prime or
 | `e`, `k` | an error record, the cause of a stop |
 | `X`, `o` | a break, an outcome |
 | `κ`, `φ`, `•` | the stack, a frame, the empty stack |
-| `S`, `S0` | the shell state, some of its components saved |
+| `ψ`, `S` | what a computation inherits; the shell state that it can leave changed |
 | `sc`, `hs`, `tr`, `t` | a cancel scope, handler frames, a trail, a worker |
-| `G`, `ω` | a gather; an owner of workers: a gather or the session |
-| `ts`, `io`, `snk` | the opened targets of redirects, saved streams, a saved sink |
+| `G` | a gather |
+| `ts`, `snk` | the opened targets of redirects, the buffer of a capture |
 | `op` | a primitive operation |
 | `Δ`, `J`, `g` | the bindings of a pattern or phrase, the join of some arms, a gate |
 
@@ -3702,79 +3711,87 @@ u, v ::= () | Bool(b) | Int(z) | Float(d) | String(s) | Bytes(bs) | List(v⃗) |
 X    ::= error e | exit z | stop k
 o    ::= v | X
 
-κ ::= • | φ :: κ
-φ ::= □ · v | to q. N, γ | seq N, γ | try v? u | acquire u2 u3 sc | guard u3 v | cleanup o sc
-    | cap snk | redir ts io | restore S0 | audit tr | gather G ω
+κ ::= • | (□ · v) :: κ | φ^ψ :: κ
+φ ::= to q. N, γ | seq N, γ | try v? u | acquire u2 u3 | guard u3 v | cleanup o
+    | cap snk | redir ts | dir s | audit tr | gather G
 ```
 
-A configuration is `⟨M, γ | κ ; S⟩`, a computation closed by its environment, over a stack, or `⟨κ ; S⟩ ⊳ o`, an outcome on its way down. A rule of the second kind is called a *return* if `o` is a value and a *break* if it is `X`. The shell state `S` has:
+A configuration is `⟨M, γ, ψ | κ ; S⟩`, a computation closed by its environment, in a dynamic context `ψ`, over a stack, or `⟨κ ; S⟩ ⊳ o`, an outcome on its way down. A rule of the second kind is called a *return* if `o` is a value and a *break* if it is `X`. `ψ` is what a computation inherits from whoever runs it, and the shell state `S` is what a program can change and leave changed:
 
-| Component | Holds |
-| --- | --- |
-| `dir`, `env` | the working directory; the variables set over the host's |
-| `handlers` | handler frames, the innermost first; each has named arms and perhaps a catch-all |
-| `grants` | a list of layers |
-| `in`, `out`, `err` | where the streams go |
-| `trail` | a list of observations, or `off` |
-| `scope` | where a stop is looked for |
-| `held` | in a stage, the temporary files that its last act leaves to the pipeline, in order |
-| `group` | who owns a worker born here: a gather or the session |
+| Component | In | Holds |
+| --- | --- | --- |
+| `env` | `ψ` | the variables set over the host's |
+| `handlers` | `ψ` | handler frames, the innermost first; each has named arms and perhaps a catch-all |
+| `grants` | `ψ` | a list of layers |
+| `in`, `out`, `err` | `ψ` | where the streams go |
+| `scope` | `ψ` | where a stop is looked for |
+| `group` | `ψ` | who owns a worker born here: a gather or the session |
+| `dir` | `S` | the working directory |
+| `trail` | `S` | a list of observations, or `off` |
+| `held` | `S` | in a stage, the temporary files that its last act leaves to the pipeline, in order |
 
-Each thread has its own `S`. Files and processes are the world's, which all threads share, and stand in no rule. Only `Thunk` carries an environment, restricted to what its computation mentions; lists, maps and variants hold evaluated values. Records and maps are one carrier. `Builtin(c)` is a native entry and carries no arguments. `⟦V⟧γ` is the value of a term: a literal denotes itself, a variable is looked up in `γ` and then in `Σ`, `thunk M` is `Thunk(M, γ)`, and a collection evaluates its parts.
+`ψ` also holds the innermost visible call, which places errors and observations (§7.1, §13.2). The rules, which carry no places, leave it out.
+
+`ψ` is passed on as `γ` is, and a thunk carries `γ`, never `ψ`. A rule that changes `ψ` does so for the computation that it steps to, and pushes no frame for the change. A frame `φ^ψ` keeps the `ψ` in force where it was pushed, and its rule runs in that one; an argument `□ · v` keeps none. So a change of `ψ` ends where a value or a break reaches the frame beneath it.
+
+Each thread has its own `ψ` and `S`. Files and processes are the world's, which all threads share, and stand in no rule. Only `Thunk` carries an environment, restricted to what its computation mentions; lists, maps and variants hold evaluated values. Records and maps are one carrier. `Builtin(c)` is a native entry and carries no arguments. `⟦V⟧γ` is the value of a term: a literal denotes itself, a variable is looked up in `γ` and then in `Σ`, `thunk M` is `Thunk(M, γ)`, and a collection evaluates its parts.
 
 Evaluation starts from a checked unit. No frame checks a returned value against a type, and the checks that remain are for facts that are dynamic: a missing key, a bound, an option's value, a failure of the system, a stop, an exit status. A `case` needs no such check. A tail call still takes its caller's remaining arguments, and a host that applies a value supplies all of them. A builtin is, to a program, a block like any other.
 
 A stop also names the scope it struck, or none if the run's own output lost its reader; the rules leave that out, and only `verdict` reads it (§20.8).
 
-`⟨v | κ ; S⟩` abbreviates `⟨force x, {x ↦ v} | κ ; S⟩`: it runs the block `v`. `S[out ↦ …]` is `S` with that component replaced, `S[io]` and `S[S0]` are `S` with the saved streams or components put back, and `⟦R⟧γ`, `⟦O⟧γ` have the values of the terms in `R` and `O`.
+`⟨v, ψ | κ ; S⟩` abbreviates `⟨force x, {x ↦ v}, ψ | κ ; S⟩`: it runs the block `v`. `ψ[out ↦ …]` is `ψ` with that component replaced, likewise `S[…]`, and `⟦R⟧γ`, `⟦O⟧γ` have the values of the terms in `R` and `O`.
 
 ### 20.2 Rules for all computations
 
 ```text
-⟨M, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ stop k            if M is no lambda, and k is the strongest cause that strikes S.scope   (Poll)
-⟨φ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X             φ one of  □ · v,  to q. N, γ,  seq N, γ                           (Pass)
-⟨(restore S0) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S[S0]⟩ ⊳ o                                                  (Restore)
-⟨• ; S⟩ ⊳ o                                 final
+⟨M, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ stop k         if M is no lambda, and k is the strongest cause that strikes ψ.scope   (Poll)
+⟨(□ · v) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X                                                              (Pass-arg)
+⟨φ^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X            φ one of  to q. N, γ,  seq N, γ                       (Pass)
+⟨• ; S⟩ ⊳ o                                  final
 ```
 
 Every computation but a `lambda` polls once before its rule; a builtin polls again as it runs, and what waits or writes polls as it does. A run, a worker and a stage poll once more as they end. A stop found then takes the place of a value. It also takes the place of an error, or of a stop, that doesn't outrank it (§20.8). It never takes the place of an `exit`. External children are torn down and reaped before a stopped computation returns. An error that breaks through a `to` or `seq` whose remainder is written in the program is marked as having abandoned a tail (§7.7).
 
-The stack is bounded, by 100 000 frames unless the run says otherwise (§21.2): a rule that finds no room for its frame fails with an error before it does what the frame would undo. `guard` asks for three frames at once, and the arguments written at a builtin's own call take none. Machines nest, for `use` and for builtins that call a block back, at most 24 deep in one thread. A panic runs no rule: each frame's state is put back, and no `guard` releases.
+The stack is bounded, by 100 000 frames unless the run says otherwise (§21.2), and so are the lengths of `ψ.handlers` and `ψ.grants`, each by its length as the machine began plus that limit (§7.4). A rule that finds no room fails with an error before it has the effect that its frames, arguments or layer answer for. `guard` asks for three frames at once, and the arguments written at a builtin's own call take none. Machines nest, for `use` and for builtins that call a block back, at most 24 deep in one thread.
+
+A panic runs no rule, and no `guard` releases. Each machine that it passes restores the `ψ` and the directory that it began with, unlinks its staged files and stops its gathers' workers. A trail is open or closed as the machine found it, under the same policy, and what an open one observed stays.
 
 ### 20.3 Binding, application, branching
 
 ```text
-⟨return V, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ ⟦V⟧γ                                                             (Return)
+⟨return V, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ ⟦V⟧γ                                                          (Return)
 
-⟨force V, γ | κ ; S⟩ ⟶ ⟨M, γ' | κ ; S⟩                  if ⟦V⟧γ = Thunk(M, γ')                    (Force)
-⟨force V, γ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                   if ⟦V⟧γ = Builtin(c), κ ⊢ v⃗ ⇒ κ', |v⃗| = arity(c),
-                                                             run(c, v⃗, S) = o ; S''                  (Builtin)
+⟨force V, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ', ψ | κ ; S⟩            if ⟦V⟧γ = Thunk(M, γ')                    (Force)
+⟨force V, γ, ψ | (□ · v1) :: ... :: (□ · vn) :: κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o
+                                                         if ⟦V⟧γ = Builtin(c), n = arity(c),
+                                                            run(c, v⃗, ψ, S) = o ; S'                (Builtin)
 
-⟨M V1 ... Vn, γ | κ ; S⟩ ⟶ ⟨M, γ | (□ · ⟦V1⟧γ) :: ... :: (□ · ⟦Vn⟧γ) :: κ ; S⟩                  (App)
-⟨lambda x. M, γ | κ ; S⟩ ⟶ ⟨M, γ, {x ↦ v} | κ' ; S⟩    if κ ⊢ v ⇒ κ'                             (Beta)
+⟨M V1 ... Vn, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ | (□ · ⟦V1⟧γ) :: ... :: (□ · ⟦Vn⟧γ) :: κ ; S⟩           (App)
+⟨lambda x. M, γ, ψ | (□ · v) :: κ ; S⟩ ⟶ ⟨M, γ, {x ↦ v}, ψ | κ ; S⟩                                (Beta)
 
-⟨M to q. N, γ | κ ; S⟩ ⟶ ⟨M, γ | (to q. N, γ) :: κ ; S⟩                                           (To)
-⟨(to q. N, γ) :: κ ; S⟩ ⊳ v ⟶ ⟨N, γ, γ' | κ ; S⟩      if match(q, v) = γ'                          (Bound)
-⟨(to q. N, γ) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S⟩ ⊳ error e       if match(q, v) fails                         (No-match)
+⟨M to q. N, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ | (to q. N, γ)^ψ :: κ ; S⟩                                   (To)
+⟨(to q. N, γ)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨N, γ, γ', ψ | κ ; S⟩    if match(q, v) = γ'                      (Bound)
+⟨(to q. N, γ)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S⟩ ⊳ error e        if match(q, v) fails                     (No-match)
 
-⟨M ; N, γ | κ ; S⟩ ⟶ ⟨M, γ | (seq N, γ) :: κ ; S⟩                                                (Seq)
-⟨(seq N, γ) :: κ ; S⟩ ⊳ v ⟶ ⟨N, γ | κ ; S⟩                                                       (Next)
+⟨M ; N, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ | (seq N, γ)^ψ :: κ ; S⟩                                        (Seq)
+⟨(seq N, γ)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨N, γ, ψ | κ ; S⟩                                                   (Next)
 
-⟨letrec {x⃗ = M⃗} in xj, γ | κ ; S⟩ ⟶ ⟨Mj, γ, γ' | κ ; S⟩                                          (Rec)
+⟨letrec {x⃗ = M⃗} in xj, γ, ψ | κ ; S⟩ ⟶ ⟨Mj, γ, γ', ψ | κ ; S⟩                                    (Rec)
                                                          where γ'(xi) = Thunk(letrec {x⃗ = M⃗} in xi, γ) for each i
 
-⟨if V M N, γ | κ ; S⟩ ⟶ ⟨M, γ | κ ; S⟩                 if ⟦V⟧γ = Bool(true)                       (If)
-⟨if V M N, γ | κ ; S⟩ ⟶ ⟨N, γ | κ ; S⟩                 if ⟦V⟧γ = Bool(false)
+⟨if V M N, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ | κ ; S⟩            if ⟦V⟧γ = Bool(true)                      (If)
+⟨if V M N, γ, ψ | κ ; S⟩ ⟶ ⟨N, γ, ψ | κ ; S⟩            if ⟦V⟧γ = Bool(false)
 
-⟨case V [`li: Mi (, _: N)?], γ | κ ; S⟩ ⟶ ⟨Mj, γ | (□ · v') :: κ ; S⟩    if ⟦V⟧γ = Variant(`lj, v')       (Case)
-⟨case V [`li: Mi, _: N], γ | κ ; S⟩ ⟶ ⟨N, γ | (□ · v) :: κ ; S⟩          if v = ⟦V⟧γ = Variant(`l, _),
-                                                                             `l no `li                        (Case-rest)
+⟨case V [`li: Mi (, _: N)?], γ, ψ | κ ; S⟩ ⟶ ⟨Mj, γ, ψ | (□ · v') :: κ ; S⟩   if ⟦V⟧γ = Variant(`lj, v')   (Case)
+⟨case V [`li: Mi, _: N], γ, ψ | κ ; S⟩ ⟶ ⟨N, γ, ψ | (□ · v) :: κ ; S⟩         if v = ⟦V⟧γ = Variant(`l, _),
+                                                                                   `l no `li        (Case-rest)
 
-⟨prim op a⃗, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ δ(op, ⟦a⃗⟧γ)                                                (Prim)
-⟨abbrev root s, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ String(place(root, S.env)/s)   error e if there is no such place   (Abbrev)
+⟨prim op a⃗, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ δ(op, ⟦a⃗⟧γ)                                              (Prim)
+⟨abbrev root s, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ String(place(root, ψ.env)/s)   error e if there is no such place   (Abbrev)
 ```
 
-`κ ⊢ v⃗ ⇒ κ'` holds if `κ` is `□ · v1`, …, `□ · vn` and then `κ'`. No other frame can lie among them, since the bodies that `try` and the other forms run are returners. A `lambda` with no argument frame, and a value on an `□ · v` frame, are unreachable on checked core and break with an error.
+A `lambda` with no argument on top of the stack, and a value that meets one, are unreachable on checked core and break with an error. No frame lies among a function's arguments, since the bodies that `try` and the other forms run are returners.
 
 ```text
 match(_, v) = {}
@@ -3806,38 +3823,38 @@ match([l1: q1, ..., ln: qn], Map({..., li ↦ vi, ...})) = match(q1, v1), ..., m
 
 ### 20.4 Calls
 
-`resolve(h, S)` is the first of these that holds, for `h` a bare `c`:
+`resolve(h, ψ)` is the first of these that holds, for `h` a bare `c`:
 
 1. `row c`: `c` is a builtin value of `Σ`.
-2. `arm v u⃗ hs`: a frame of `S.handlers` handles `c`: the innermost with an arm named `c`, or, if `c` is no base command, with a catch-all. `v` is the arm, `hs` the frames outside that one, and `u⃗` what the arm takes besides the argument list: nothing, or `String(c)` for a catch-all.
+2. `arm v u⃗ hs`: a frame of `ψ.handlers` handles `c`: the innermost with an arm named `c`, or, if `c` is no base command, with a catch-all. `v` is the arm, `hs` the frames outside that one, and `u⃗` what the arm takes besides the argument list: nothing, or `String(c)` for a catch-all.
 3. `base c`: `c` is a base command of `Σ`.
 4. `program c`.
 
-`resolve(^V, S)` is `program s`, where `s` is the string `⟦V⟧γ`, and an error if `s` is empty; a `~` or `xdg:NAME` path is an `abbrev` already hoisted (§17.2). In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
+`resolve(^V, ψ)` is `program s`, where `s` is the string `⟦V⟧γ`, and an error if `s` is empty; a `~` or `xdg:NAME` path is an `abbrev` already hoisted (§17.2). In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
 
 ```text
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨Builtin(c) | (□ · v1) :: ... :: (□ · vn) :: κ' ; S'⟩                     (Call-row)
-     if resolve = row c, c no boundary, open(⟦R⟧γ, κ, S) = κ' ; S'
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨Builtin(c), ψ' | (□ · v1) :: ... :: (□ · vn) :: κ' ; S'⟩             (Call-row)
+     if resolve = row c, c no boundary, open(⟦R⟧γ, ψ, κ, S) = ψ' ; κ' ; S'
 
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                         (Call-boundary)
-     if resolve = row c, c a boundary, open(⟦R⟧γ, κ, S) = κ' ; S', run(c, v⃗, S') = o ; S'',
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                       (Call-boundary)
+     if resolve = row c, c a boundary, open(⟦R⟧γ, ψ, κ, S) = ψ' ; κ' ; S', run(c, v⃗, ψ', S') = o ; S'',
         where a value is admitted at the type sealed on this call (§18.7), and o is an error if it doesn't fit
 
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨v | (□ · u⃗) :: (□ · List(text(v⃗))) :: (restore [handlers ↦ S.handlers]) :: κ' ; S'[handlers ↦ hs]⟩   (Arm)
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨v, ψ'[handlers ↦ hs] | (□ · u⃗) :: (□ · List(text(v⃗))) :: κ' ; S'⟩      (Arm)
      if resolve = arm v u⃗ hs, c is a base command that admits v⃗, or no base command and every vi is a word,
-        open(⟦R⟧γ, κ, S) = κ' ; S'
+        open(⟦R⟧γ, ψ, κ, S) = ψ' ; κ' ; S'
 
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e                                                        (Arg-refuse)
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e                                                      (Arg-refuse)
      if resolve = arm v u⃗ hs or base c, and the condition on v⃗ of (Arm) or (Base) fails
 
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                         (Base)
-     if resolve = base c, c admits v⃗, open(⟦R⟧γ, κ, S) = κ' ; S', run(c, v⃗, S') = o ; S''
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                       (Base)
+     if resolve = base c, c admits v⃗, open(⟦R⟧γ, ψ, κ, S) = ψ' ; κ' ; S', run(c, v⃗, ψ', S') = o ; S''
 ```
 
 A program call is one step: no frame of it lies on the stack.
 
 ```text
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                    if resolve = program s                    (Program)
+⟨exec h a⃗ R, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                  if resolve = program s                    (Program)
 ```
 
 where `o` is the first of these that applies, and `S'` is what the world and the trail have become:
@@ -3850,38 +3867,38 @@ where `o` is the first of these that applies, and `S'` is what the world and the
 
 With a trail open, a program that the grant didn't refuse is recorded with its ending and the copies of its output, but not with what went to a redirect (§13.2).
 
-`run(c, v⃗, S)` is what a builtin does, with `S` its state (§15). It polls first. `fail [status: z, message: s]`, with `z` from 1 to 255, ends in an error with that status and message, at the innermost visible frame; `raise e` raises the closed error record `e` as it stands; `exit z` ends in `exit z` (§7.3).
+`run(c, v⃗, ψ, S)` is what a builtin does in `ψ`, with `S` its state (§15). It polls first. `fail [status: z, message: s]`, with `z` from 1 to 255, ends in an error with that status and message, at the innermost visible frame; `raise e` raises the closed error record `e` as it stands; `exit z` ends in `exit z` (§7.3).
 
 ### 20.5 Redirects and capture
 
-`open(R, κ, S)` first refuses two targets for stdout and stderr that are one regular file. It then opens stdin, stdout and stderr in that order, and gives `(redir ts io) :: κ` and `S` with the new streams, where `ts` are the opened targets and `io` the old streams; an empty `R` gives `κ` and `S`. If a target can't be opened, those opened before are aborted, and the rule that asked goes to `⟨κ ; S'⟩ ⊳ error e` instead, where `S'` is `S` with these noted. A `>` over a regular file, or over none, writes a temporary file; every other target streams (§9.6).
+`open(R, ψ, κ, S)` first refuses two targets for stdout and stderr that are one regular file. It then opens stdin, stdout and stderr in that order, and gives `ψ'`, which is `ψ` with the new streams, `(redir ts)^ψ :: κ` and `S`, where `ts` are the opened targets; an empty `R` gives `ψ`, `κ` and `S`. If a target can't be opened, those opened before are aborted, and the rule that asked goes to `⟨κ ; S'⟩ ⊳ error e` instead, where `S'` is `S` with these noted. A `>` over a regular file, or over none, writes a temporary file; every other target streams (§9.6).
 
 ```text
-⟨redirect M R, γ | κ ; S⟩ ⟶ ⟨M, γ | κ' ; S'⟩            if open(⟦R⟧γ, κ, S) = κ' ; S'               (Redirect)
+⟨redirect M R, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ' | κ' ; S'⟩        if open(⟦R⟧γ, ψ, κ, S) = ψ' ; κ' ; S'      (Redirect)
 
-⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            κ is a stage's own and only returns         (Hold)
-⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            commit(ts, S[io]) = S', without failure     (Commit)
-⟨(redir ts io) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ error e      commit(ts, S[io]) = S', first failure e     (Commit-fail)
-⟨(redir ts io) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X            abort(ts, S[io]) = S'                       (Abort)
+⟨(redir ts)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            κ a stage's, of seq (return V) and dir s alone   (Hold)
+⟨(redir ts)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v            commit(ts, S) = S', without failure             (Commit)
+⟨(redir ts)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ error e      commit(ts, S) = S', first failure e             (Commit-fail)
+⟨(redir ts)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X            abort(ts, S) = S'                               (Abort)
 
-⟨capture M, γ | κ ; S⟩ ⟶ ⟨M, γ | (cap S.out) :: κ ; S[out ↦ a new buffer]⟩                          (Cap)
-⟨(cap snk) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S[out ↦ snk]⟩ ⊳ Bytes(the buffer)     error e if it lost any bytes  (Cap-return)
-⟨(cap snk) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S[out ↦ snk]⟩ ⊳ X                                                  (Cap-break)
+⟨capture M, γ, ψ | κ ; S⟩ ⟶ ⟨M, γ, ψ[out ↦ snk] | (cap snk)^ψ :: κ ; S⟩     snk a new buffer          (Cap)
+⟨(cap snk)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S⟩ ⊳ Bytes(snk)      error e if it lost any bytes                   (Cap-return)
+⟨(cap snk)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X                                                              (Cap-break)
 ```
 
-(Hold) applies in the stack that a stage starts with, where `κ` holds only frames of calls and `seq (return V)`. `S'` is `S[io]` with the temporary files of `ts` added to `S.held` and the rest of `ts` committed. (Commit) and (Commit-fail) apply where (Hold) does not.
+(Hold) applies in the stack of a stage, where `κ` holds nothing but `seq (return V)` and `dir s` frames. `S'` is `S` with the temporary files of `ts` added to `S.held`, each with the site and principal of its opening, and the rest of `ts` committed. (Commit) and (Commit-fail) apply where (Hold) does not.
 
-`commit` restores the streams, renames each temporary file over its destination in order, up to the first failure, and drops those after it; streamed targets it leaves as they are. `abort` drops the temporaries. Each notes a write per target, except the null device. `Cap-return` ignores `v`. `Cap-break` drops the buffer, so a capture that does not become its value commits nothing; an error halting through it records how many bytes were dropped. A buffer keeps 16 MiB and counts the rest, and the body runs on. Everything that the body writes goes to the buffer: a command's output, every statement of an arm that stands in for a command, a pipeline's final stage.
+`commit` renames each temporary file over its destination in order, up to the first failure, and drops those after it; streamed targets it leaves as they are. `abort` drops the temporaries. Each notes a write per target, except the null device. `Cap-return` ignores `v`. `Cap-break` drops the buffer, so a capture that does not become its value commits nothing; an error halting through it records how many bytes were dropped. A buffer keeps 16 MiB and counts the rest, and the body runs on. Everything that the body writes goes to the buffer: a command's output, every statement of an arm that stands in for a command, a pipeline's final stage.
 
 ### 20.6 Failure and release
 
 ```text
-⟨try V0? V W, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (try v? ⟦W⟧γ) :: κ ; S⟩                                       (Try)
+⟨try V0? V W, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ | (try v? ⟦W⟧γ)^ψ :: κ ; S⟩                                (Try)
      where v = ints(⟦V0⟧γ) if there is a V0, each from 1 to 255
-⟨try V0 V W, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e             ints(⟦V0⟧γ) is no such list              (Try-refuse)
-⟨(try v? u) :: κ ; S⟩ ⊳ error e ⟶ ⟨u | (□ · u') :: κ ; S⟩                                           (Catch)
+⟨try V0 V W, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e           ints(⟦V0⟧γ) is no such list            (Try-refuse)
+⟨(try v? u)^ψ :: κ ; S⟩ ⊳ error e ⟶ ⟨u, ψ | (□ · u') :: κ ; S⟩                                      (Catch)
      where u' = e with no v, and u' = Int(status(e)) if v holds it
-⟨(try v? u) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                (Catch) does not apply                    (Try-pass)
+⟨(try v? u)^ψ :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                (Catch) does not apply                    (Try-pass)
 ```
 
 `ints(v)` is the list of integers that the elements of `v` are or, being text, spell (§7.2); it is undefined if one spells none.
@@ -3891,13 +3908,13 @@ The handler runs over `κ`, so its own failure isn't caught by its `try`. Standa
 `shield(sc)` is the scope `sc`, shielded (§7.6): a stop strikes it only when the cleanup grace has passed since the stop landed, but an abort of the root strikes it at once.
 
 ```text
-⟨guard V1 V2 V3, γ | κ ; S⟩ ⟶ ⟨⟦V1⟧γ | (acquire ⟦V2⟧γ ⟦V3⟧γ sc) :: κ ; S[scope ↦ shield(sc)]⟩   sc = S.scope   (Guard)
-⟨(acquire u2 u3 sc) :: κ ; S⟩ ⊳ v ⟶ ⟨u2 | (□ · v) :: (guard u3 v) :: κ ; S[scope ↦ sc]⟩                       (Acquired)
-⟨(acquire u2 u3 sc) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S[scope ↦ sc]⟩ ⊳ X                                                   (Not-acquired)
-⟨(guard u3 v) :: κ ; S⟩ ⊳ o ⟶ ⟨u3 | (□ · v) :: (□ · end(o)) :: (cleanup o sc) :: κ ; S[scope ↦ shield(sc)]⟩
-                                                                                  sc = S.scope                   (Release)
-⟨(cleanup o sc) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S[scope ↦ sc]⟩ ⊳ o                                                       (Released)
-⟨(cleanup o sc) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S[scope ↦ sc]⟩ ⊳ X                                                       (Not-released)
+⟨guard V1 V2 V3, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V1⟧γ, ψ[scope ↦ shield(ψ.scope)] | (acquire ⟦V2⟧γ ⟦V3⟧γ)^ψ :: κ ; S⟩    (Guard)
+⟨(acquire u2 u3)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨u2, ψ | (□ · v) :: (guard u3 v)^ψ :: κ ; S⟩                     (Acquired)
+⟨(acquire u2 u3)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X                                                    (Not-acquired)
+⟨(guard u3 v)^ψ :: κ ; S⟩ ⊳ o ⟶ ⟨u3, ψ[scope ↦ shield(ψ.scope)] | (□ · v) :: (□ · end(o)) :: (cleanup o)^ψ :: κ ; S⟩
+                                                                                                    (Release)
+⟨(cleanup o)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S⟩ ⊳ o                                                        (Released)
+⟨(cleanup o)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X                                                        (Not-released)
 
 end(v) = Variant(`ok, ())           end(error e) = Variant(`err, e)
 end(exit z) = Variant(`exited, Int(z))   end(stop k) = Variant(`stopped, k)        k as its tag (§7.5)
@@ -3908,61 +3925,63 @@ No poll comes between an acquisition and the installation of its release. A stop
 ### 20.7 Scopes
 
 ```text
-⟨within O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (restore S0) :: κ ; S'⟩                                        (Within)
-     S' is S with env overlaid by ⟦O⟧γ's, dir the directory that its dir names under S, and its handlers as a new innermost
-     frame;  S0 keeps what S had of the components that O writes, and no others
-⟨within O V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e       O's dir is empty, no directory, or refused, which S' notes;
-                                                   or O's env is one that §10.3 refuses
+⟨within O V, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ' | κ ; S⟩                          O names no dir            (Within)
+⟨within O V, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ' | (dir S.dir)^ψ :: κ ; S[dir ↦ s]⟩  O's dir names s          (Within-dir)
+     where ψ' is ψ with env overlaid by ⟦O⟧γ's and its handlers as a new innermost frame, and s is the directory
+     that O's dir names under ψ and S
+⟨within O V, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e       O's dir is empty, no directory, or refused, which S' notes;
+                                                      or O's env is one that §10.3 refuses
+⟨(dir s)^ψ :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S[dir ↦ s]⟩ ⊳ o                                                  (Restore)
 
-⟨grant O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (restore [grants ↦ S.grants]) :: κ ; S[grants ↦ layer(⟦O⟧γ, S) :: S.grants]⟩   (Grant)
-⟨grant O V, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e          O names what §12 refuses
+⟨grant O V, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ[grants ↦ layer(⟦O⟧γ, ψ, S) :: ψ.grants] | κ ; S⟩            (Grant)
+⟨grant O V, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e          O names what §12 refuses
 
-⟨audit V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (audit S.trail) :: κ ; S[trail ↦ []]⟩                               (Audit)
-⟨(audit tr) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S'⟩ ⊳ Map({outcome ↦ u, trail ↦ S.trail})                        (Report)
-⟨(audit tr) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X                          X an exit or a stop
+⟨audit V, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ | (audit S.trail)^ψ :: κ ; S[trail ↦ []]⟩                      (Audit)
+⟨(audit tr)^ψ :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S'⟩ ⊳ Map({outcome ↦ u, trail ↦ S.trail})                     (Report)
+⟨(audit tr)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X                          X an exit or a stop
      where S' = S[trail ↦ tr ++ S.trail], and off ++ tr' = off; in (Report), o = v and u = Variant(`ok, v),
      or o = error e and u = Variant(`err, e)
 ```
 
-`layer(⟦O⟧γ, S)` reads the places of the options under `S`. An exit or a stop through `audit` builds no report; the observations stay in the outer trail.
+`layer(⟦O⟧γ, ψ, S)` reads the places of the options under `ψ` and `S`. An exit or a stop through `audit` builds no report; the observations stay in the outer trail.
 
 ### 20.8 Threads
 
 A gather `G` keeps its children in the order of their birth; each has a scope of its own, below the gather's.
 
 ```text
-⟨gather V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (gather G S.group) :: κ ; S[group ↦ G]⟩     G new and empty       (Gather)
-⟨(gather G ω) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v          every child not yet claimed ends in a value   (Join)
-⟨(gather G ω) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ X          the first that doesn't ends in X; the rest are stopped   (Join-break)
-⟨(gather G ω) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
+⟨gather V, γ, ψ | κ ; S⟩ ⟶ ⟨⟦V⟧γ, ψ[group ↦ G] | (gather G)^ψ :: κ ; S⟩      G new and empty     (Gather)
+⟨(gather G)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v          every child not yet claimed ends in a value   (Join)
+⟨(gather G)^ψ :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ X          the first that doesn't ends in X; the rest are stopped   (Join-break)
+⟨(gather G)^ψ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
 ```
 
-In (Join), (Join-break) and (Halt), `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped children to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well, and so is the replay of a stream from which the child's buffer dropped bytes.
+In (Join), (Join-break) and (Halt), `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped children to end. `S'` is `S` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well, and so is the replay of a stream from which the child's buffer dropped bytes.
 
 ```text
-⟨spawn V0? V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Handle(t)                                                  (Spawn)
-     beside a new thread, worker t, whose configuration is ⟨⟦V⟧γ | (gather G' session) :: • ; St⟩, G' new and empty
-     St is S with in empty, out and err buffers of t's, a new scope below S.group's, group ↦ G',
-     and trail ↦ [] if S.group isn't the session and S has a trail, else off
-     S' has t among the children of S.group; if that is the session, S' notes the birth
-⟨spawn V0? V, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e        a bad title, none where the host wants one, no seat for a worker, or S.group closed
+⟨spawn V0? V, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Handle(t)                                              (Spawn)
+     beside a new thread, worker t, whose configuration is ⟨⟦V⟧γ, ψt[group ↦ G'] | (gather G')^ψt :: • ; St⟩, G' new and empty
+     ψt is ψ with in empty, out and err buffers of t's, a new scope below ψ.group's and group ↦ session;
+     St is S with trail ↦ [] if ψ.group isn't the session and S has a trail, else off
+     S' has t among the children of ψ.group; if that is the session, S' notes the birth
+⟨spawn V0? V, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e      a bad title, none where the host wants one, no seat for a worker, or ψ.group closed
 ```
 
 A worker stopped by a cancel or a deadline from inside the session ends in an *error*, with status 143 or 124 (§7.5); every other stop is its end as it stands. Claiming a worker is done by builtins (§11.3).
 
 ```text
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                                                         (Pipe)
-     where threads run ⟨Mi, γ | • ; Si⟩ to their ends oi,
-     Si is S with in the pipe from i-1 and out the pipe to i+1, a new scope below S.scope, and trail ↦ [] unless off, held ↦ [];
-     S1 has S's in, Sn has S's out;  S' is S with their trails added, in the order of the stages, and then hi = Si.held settled:
-     h1 ... hn in order, by commit while verdict(o1, ..., on) and every commit before are values, else by abort;
-     o is the verdict, or the first failed commit in its place;
+⟨M1 | ... | Mn, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ o                                                   (Pipe)
+     where threads run ⟨Mi, γ, ψi | • ; Si⟩ to their ends oi,
+     ψi is ψ with in the pipe from i-1 and out the pipe to i+1, and a new scope below ψ.scope; ψ1 has ψ's in, ψn has ψ's out;
+     Si is S with trail ↦ [] unless off, held ↦ [];  S' is S with their trails added, in the order of the stages,
+     and then hi = Si.held settled: h1 ... hn in order, by commit while verdict(o1, ..., on) and every commit before
+     are values, else by abort;  o is the verdict, or the first failed commit in its place;
      but if κ is as in (Hold) and the verdict a value, h1 ... hn are added to S.held instead
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
+⟨M1 | ... | Mn, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
      if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes
         (a ^ head that those binds make is none);
      no stage starts, and none of its arguments is computed
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(X, o1, ..., oi)
+⟨M1 | ... | Mn, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(X, o1, ..., oi)
      if stage i+1 can't be started, for X: those that were started are torn down, to their ends o1 … oi,
      and those after it never start
 ```
@@ -3979,19 +3998,19 @@ The second `reader gone` is that of the run's own output (§7.5). A stop that th
 
 ### 20.9 Units and modules
 
-A session's configuration is `⟨P, γ ; S ; v⟩`, `v` the last phrase's value.
+A session's configuration is `⟨P, γ ; S ; v⟩`, `v` the last phrase's value. A run gives each of its phrases one `ψ`.
 
 ```text
-⟨let q = M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ, match(q, v) ; S' ; ()⟩     if ⟨M, γ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
-⟨M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ ; S' ; v⟩                           if ⟨M, γ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
+⟨let q = M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ, match(q, v) ; S' ; ()⟩     if ⟨M, γ, ψ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
+⟨M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ ; S' ; v⟩                           if ⟨M, γ, ψ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
 ⟨P, γ ; S ; u⟩ ends in X, with γ and S as they are then           if its first phrase does, or if X is the error of a pattern that doesn't match
 ⟨·, γ ; S ; u⟩ ends in u
 
-⟨use P, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Map({x ↦ γ'(x) | x public in P})   if ⟨P, {} ; S ; ()⟩ ends with γ' and S'   (Use)
-⟨use P, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ X                                  if it ends in X, with S'
+⟨use P, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Map({x ↦ γ'(x) | x public in P})   if ⟨P, {} ; S ; ()⟩, run in ψ, ends with γ' and S'   (Use)
+⟨use P, γ, ψ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ X                                  if it ends in X, with S'
 ```
 
-A unit starts with `u = ()`. Before its first phrase it admits the undecided session data it uses (§18.7), or refuses with no phrase run; admitting forces no thunk and claims no handle. A batch run is a gather: `S.group` is a new `G`, and the unit's last value or its break then meets the frame `gather G session` (§20.8). The bindings that the phrases before a break made stay in the session; a module's are its own. A module's `cd` moves its importer, since `S` goes on.
+A unit starts with `u = ()`. Before its first phrase it admits the undecided session data it uses (§18.7), or refuses with no phrase run; admitting forces no thunk and claims no handle. A batch run is a gather: `ψ.group` is a new `G`, and the unit's last value or its break then meets the frame `(gather G)^ψ0`, where `ψ0` is `ψ` with the group `session` (§20.8). The bindings that the phrases before a break made stay in the session; a module's are its own. A module's `cd` moves its importer, since `S` goes on.
 
 # Part III. The `ral` program
 

@@ -30,7 +30,6 @@ use crate::shell::concurrency::WorkerRegistryHandle;
 use crate::source::{CallSite, FileId, Source, SourceDb, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Default cap on evaluator frames.
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
@@ -116,7 +115,8 @@ pub struct Shell {
     /// its own back.
     pub(crate) cwd: CwdPath,
     /// The register of what is inherited, written through [`Self::ambient_mut`],
-    /// [`Self::control_mut`] and [`Self::session_ambient`] alone.
+    /// [`Self::control_mut`] and [`Self::session_ambient`]; a machine also puts a saved one back
+    /// whole.
     pub(crate) dynamic: Arc<Dynamic>,
     pub(crate) session: SessionState,
     pub(crate) local: LocalState,
@@ -135,31 +135,16 @@ impl Shell {
     /// # Errors
     /// The stop in force, as an escape naming its owner.
     pub fn poll(&self) -> Settled<()> {
-        self.dynamic.control.scope.poll().map_err(Break::from)
-    }
-
-    /// Enter a cleanup: the current scope becomes a shielded child for
-    /// `grace` from the strike; the previous one comes back for the frame
-    /// to restore.
-    pub(crate) fn shield(&mut self, grace: Duration) -> Scope {
-        let shielded = self.dynamic.control.scope.shielded(grace);
-        std::mem::replace(&mut self.control_mut().scope, shielded)
+        self.scope().poll().map_err(Break::from)
     }
 
     /// A call's span becomes the dispatch site, unless it lies outside the
     /// session's sources — the baked prelude's — so a prelude function's
     /// inner command is stamped where the user called the function.
-    ///
-    /// Returns the site it displaced, for the frame to restore; `None`
-    /// when the site was left alone.
-    pub(crate) fn enter_frame(
-        &mut self,
-        name: impl Into<FrameName>,
-        span: Option<Span>,
-    ) -> Option<Provenance<Span>> {
-        let span = span.filter(|&span| self.shows(span))?;
-        let site = Provenance::live(name, span);
-        Some(std::mem::replace(&mut self.control_mut().site, site))
+    pub(crate) fn enter_site(&mut self, name: impl Into<FrameName>, span: Option<Span>) {
+        if let Some(span) = span.filter(|&span| self.shows(span)) {
+            self.control_mut().site = Provenance::live(name, span);
+        }
     }
 
     /// Run `f` with `span` as the dispatch site, then restore the old one:
@@ -171,10 +156,13 @@ impl Shell {
         span: Option<Span>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        match self.enter_frame(name, span) {
-            Some(saved) => self.bracketed(f, |shell| shell.control_mut().site = saved),
-            None => f(self),
-        }
+        self.with_control(
+            |_| {},
+            |shell| {
+                shell.enter_site(name, span);
+                f(shell)
+            },
+        )
     }
 
     /// Whether `span` lies in one of the session's sources, and not in the prelude.
@@ -206,13 +194,13 @@ impl Shell {
         req: crate::data::FOValue,
     ) -> Settled<crate::data::FOValue> {
         let answer = match (mooring.enquiry, &mooring.session) {
-            (Some(run), _) => run(req, &self.dynamic.control.scope),
-            (None, Some(session)) => session.enquire(req, &self.dynamic.control.scope),
+            (Some(run), _) => run(req, self.scope()),
+            (None, Some(session)) => session.enquire(req, self.scope()),
             (None, None) => Err(no_enquiry_handler()),
         };
         answer.or_else(|error| {
             // A stop outranks the error that it made of the answer.
-            self.dynamic.control.scope.poll()?;
+            self.scope().poll()?;
             // As if it had crossed a socket.
             Err(Fault::from(error).into_error().into())
         })
@@ -244,14 +232,10 @@ impl Shell {
     ///
     /// # Errors
     /// See [`Self::write_sink`].
-    #[allow(
-        clippy::needless_pass_by_ref_mut,
-        reason = "a write changes what the shell has written"
-    )]
-    pub(crate) fn write_stdout(&mut self, bytes: &[u8]) -> Settled<()> {
+    pub(crate) fn write_stdout(&self, bytes: &[u8]) -> Settled<()> {
         Self::write_sink(
-            &self.dynamic.control.io.stdout,
-            &self.dynamic.control.scope,
+            &self.io().stdout,
+            self.scope(),
             bytes,
             StandardStream::Stdout,
         )
@@ -264,8 +248,8 @@ impl Shell {
     /// See [`Self::write_sink`].
     pub fn write_stderr(&mut self, bytes: &[u8]) -> Settled<()> {
         Self::write_sink(
-            &self.dynamic.control.io.stderr,
-            &self.dynamic.control.scope,
+            &self.io().stderr,
+            self.scope(),
             bytes,
             StandardStream::Stderr,
         )

@@ -2,8 +2,9 @@
 //! File targets resolve against scoped cwd and open through grant-checked handles.
 
 use crate::authority::policy::FsOp;
+use crate::error::Provenance;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Observation, PathIoLeaf, Read, Write};
-use crate::io::{IoPatch, Sink, Source, SourceReader};
+use crate::io::{Io, Sink, Source, SourceReader};
 use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
     open_discard,
@@ -19,14 +20,14 @@ use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Seek as _, Write as _};
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
 /// Where a pipeline's stage leaves what its last act staged; `None` anywhere else.
 pub(crate) type Left<'a> = Option<&'a mut Vec<PendingWrite>>;
 
-/// [`end`](RedirectState::end) `redirects` as `body` ends; a panic drops the writes unobserved.
-/// External redirects go inside audit capture, so their bytes are not in the command's record.
+/// Run `body` on the streams of `redirects`, then [`settle`] its writes; a panic drops them
+/// unobserved. External redirects go inside audit capture, so their bytes are not in the
+/// command's record.
 pub(crate) fn with_redirects(
     redirects: &Redirects<String>,
     span: Option<Span>,
@@ -38,61 +39,27 @@ pub(crate) fn with_redirects(
     if redirects.is_empty() {
         return body(shell);
     }
-    let state = RedirectState::install(redirects, span, mooring, shell)?;
-    match catch_unwind(AssertUnwindSafe(|| body(shell))) {
-        Ok(ending) => state.end(ending, left, mooring, shell),
-        Err(payload) => {
-            state.abandon(shell);
-            resume_unwind(payload)
+    let (streams, writes) = open(redirects, span, mooring, shell)?;
+    let ending = shell.with_control(|control| control.io = Arc::new(streams), body);
+    settle(writes, ending, left, Some(mooring), shell)
+}
+
+/// Open every target, for the caller to install the streams and [`settle`] the writes. On
+/// failure, abort the opened writes.
+pub(crate) fn open(
+    redirects: &Redirects<String>,
+    span: Option<Span>,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<(Io, Vec<PendingWrite>)> {
+    shell.at_site("redirect", span, |shell| {
+        let mut writes = Vec::new();
+        match open_targets(redirects, mooring, shell, &mut writes) {
+            Ok(streams) => Ok((streams, writes)),
+            Err(b) => settle(writes, Err(b), None, Some(mooring), shell)
+                .map_err(|b| b.locate("redirect", span, shell)),
         }
-    }
-}
-
-/// An installed redirect must be ended with `end` or `abandon` to restore the
-/// previous streams.
-pub(crate) struct RedirectState {
-    prior: IoPatch,
-    writes: Vec<PendingWrite>,
-}
-
-impl RedirectState {
-    /// Install streams after all opens succeed. On failure, abort opened writes.
-    pub(crate) fn install(
-        redirects: &Redirects<String>,
-        span: Option<Span>,
-        mooring: &Mooring,
-        shell: &mut Shell,
-    ) -> Settled<Self> {
-        shell.at_site("redirect", span, |shell| {
-            let mut writes = Vec::new();
-            match open_targets(redirects, span, mooring, shell, &mut writes) {
-                Ok(patch) => Ok(Self {
-                    prior: shell.control_mut().io_mut().swap(patch),
-                    writes,
-                }),
-                Err(b) => settle(writes, Err(b), None, Some(mooring), shell)
-                    .map_err(|b| b.locate("redirect", span, shell)),
-            }
-        })
-    }
-
-    /// Restore the streams, then [`settle`] the writes.
-    pub(crate) fn end<T>(
-        self,
-        ending: Settled<T>,
-        left: Left<'_>,
-        mooring: &Mooring,
-        shell: &mut Shell,
-    ) -> Settled<T> {
-        shell.control_mut().io_mut().restore(self.prior);
-        settle(self.writes, ending, left, Some(mooring), shell)
-    }
-
-    /// For a panic: restore the streams and drop the writes unobserved.
-    /// Dropping an atomic write unlinks its staging file.
-    pub(crate) fn abandon(self, shell: &mut Shell) {
-        shell.control_mut().io_mut().restore(self.prior);
-    }
+    })
 }
 
 /// Commit each of `writes` while `ending` is a value and no stop is in force,
@@ -111,13 +78,12 @@ pub(crate) fn settle<T>(
         left.extend(writes.extract_if(.., |write| matches!(write.handle, WriteHandle::Atomic(_))));
     }
     writes.into_iter().fold(ending, |ending, write| {
-        let span = write.span;
-        shell.at_site("redirect", span, |shell| {
-            let landed = write.settle(ending.is_ok(), mooring, shell);
-            ending.and_then(|value| {
-                landed
-                    .map(|()| value)
-                    .map_err(|b| b.locate("redirect", span, shell))
+        let site = write.site.clone();
+        let landed = write.settle(ending.is_ok(), mooring, shell);
+        ending.and_then(|value| {
+            landed.map(|()| value).map_err(|b| match site.at() {
+                Some(_) => b.claimed_by(|| site),
+                None => b,
             })
         })
     })
@@ -125,39 +91,32 @@ pub(crate) fn settle<T>(
 
 // ── Opening ─────────────────────────────────────────────────────────────
 
-/// Check paired outputs before opening any stream. Open in stdin, stdout,
-/// stderr order and retain each opened write for settlement on later failure.
+/// The streams in force with those of `redirects` in their places. Check paired outputs before
+/// opening any, open in stdin, stdout, stderr order, and retain each opened write for settlement
+/// on later failure.
 fn open_targets(
     redirects: &Redirects<String>,
-    span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
-) -> Settled<IoPatch> {
+) -> Settled<Io> {
     check_outputs(redirects, mooring, shell)?;
-    let stdin = (redirects.stdin.as_ref())
-        .map(|stdin| open_stdin_source(stdin, mooring, shell))
-        .transpose()?;
-    let stdout = (redirects.stdout.as_ref())
-        .map(|(mode, path)| open_output_sink(path, *mode, span, mooring, shell, writes))
-        .transpose()?;
-    let stderr = match &redirects.stderr {
+    let mut io = Io::clone(shell.io());
+    if let Some(stdin) = &redirects.stdin {
+        io.stdin = open_stdin_source(stdin, mooring, shell)?;
+    }
+    if let Some((mode, path)) = &redirects.stdout {
+        io.stdout = open_output_sink(path, *mode, mooring, shell, writes)?;
+    }
+    match &redirects.stderr {
         Some(StderrTarget::File(mode, path)) => {
-            Some(open_output_sink(path, *mode, span, mooring, shell, writes)?)
+            io.stderr = open_output_sink(path, *mode, mooring, shell, writes)?;
         }
         // `2>&1` uses the effective stdout.
-        Some(StderrTarget::Stdout) => Some(
-            stdout
-                .clone()
-                .unwrap_or_else(|| shell.dynamic.control.io.stdout.clone()),
-        ),
-        None => None,
-    };
-    Ok(IoPatch {
-        stdin,
-        stdout,
-        stderr,
-    })
+        Some(StderrTarget::Stdout) => io.stderr = io.stdout.clone(),
+        None => {}
+    }
+    Ok(io)
 }
 
 /// Record the file read before the body starts.
@@ -173,7 +132,7 @@ fn open_stdin_source(
                 open_discard()
             } else {
                 let located = shell.locate::<Reading>(&rp)?;
-                opened(&shell.dynamic.control.scope, || located.read())?
+                opened(shell.scope(), || located.read())?
             }
             .map_err(io_error(IoOperation::Open, path))?;
             shell.observe(Some(mooring), Observed::Read(Read { path: path.clone() }));
@@ -265,14 +224,13 @@ fn observing_failure<T>(
 fn open_output_sink(
     path: &str,
     mode: WriteMode,
-    span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
 ) -> Settled<Sink> {
     let heard = shell.listening(Some(mooring));
     let (writer, write) = observing_failure(path, mode, Some(mooring), shell, |shell| {
-        open_write_target(path, mode, span, heard, shell)
+        open_write_target(path, mode, heard, shell)
     })?;
     writes.extend(write);
     Ok(Sink::File(Arc::new(writer)))
@@ -286,7 +244,6 @@ fn open_output_sink(
 fn open_write_target(
     path: &str,
     mode: WriteMode,
-    span: Option<Span>,
     heard: bool,
     shell: &mut Shell,
 ) -> Settled<(File, Option<PendingWrite>)> {
@@ -307,10 +264,8 @@ fn open_write_target(
     };
     let mut handle = match streaming {
         Some(access) => WriteHandle::Stream(
-            opened(&shell.dynamic.control.scope, || {
-                located.open_streaming(access)
-            })?
-            .map_err(io_error(IoOperation::Open, path))?,
+            opened(shell.scope(), || located.open_streaming(access))?
+                .map_err(io_error(IoOperation::Open, path))?,
         ),
         None => WriteHandle::Atomic(
             located
@@ -336,7 +291,8 @@ fn open_write_target(
         path: path.to_owned(),
         // The body may `cd` before the write settles.
         dir: crate::path::shown(shell.cwd()),
-        span,
+        site: shell.frame(),
+        principal: shell.principal(),
         mode,
         handle,
         before,
@@ -350,8 +306,9 @@ fn open_write_target(
 pub(crate) struct PendingWrite {
     path: String,
     dir: String,
-    /// The redirect's, where the write is noted and its failure blamed.
-    span: Option<Span>,
+    /// The call site and the principal of the opening, which may be over as the write settles.
+    site: Provenance,
+    principal: Option<String>,
     mode: WriteMode,
     handle: WriteHandle,
     /// The target's content before the write, read only if someone listens.
@@ -364,7 +321,8 @@ impl PendingWrite {
         let Self {
             path,
             dir,
-            span: _,
+            site,
+            principal,
             mode,
             mut handle,
             before,
@@ -396,8 +354,9 @@ impl PendingWrite {
             old_bytes: image(before),
         };
         if shell.listening(mooring) {
-            let seen = shell.observation(Observed::Write(write));
-            shell.observe_stamped(mooring, Observation { dir, ..seen });
+            let what = Observed::Write(write);
+            let stamped = Observation::instant(site.site(), dir, principal, what);
+            shell.observe_stamped(mooring, stamped);
         }
         Ok(replaced?)
     }
@@ -491,7 +450,7 @@ impl Shell {
     pub fn atomic_rewrite(&mut self, path: &str, seen: &[u8], new: &[u8]) -> Settled<()> {
         let heard = self.listening(None);
         let (mut writer, write) = observing_failure(path, WriteMode::Write, None, self, |shell| {
-            open_write_target(path, WriteMode::Write, None, heard, shell)
+            open_write_target(path, WriteMode::Write, heard, shell)
         })?;
         // Synced here, so that the look comes last but for the rename.
         let written = (writer.write_all(new))

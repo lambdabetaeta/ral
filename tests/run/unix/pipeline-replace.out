@@ -1,6 +1,14 @@
 sort new old
 if new old
 pipeline new old
+env new old
+dir new old
+returned new old
+grant new old
+arm new old
+handler new old
+try new new
+under new new
 SIGKILL old
 command
 write `aborted

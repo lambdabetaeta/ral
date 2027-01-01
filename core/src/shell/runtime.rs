@@ -67,7 +67,7 @@ pub use mooring::{
 mod state;
 pub use crate::fact::{HookRegistrationFailure, HookSignature};
 pub use state::hooks::{DefaultPolicy, Hook};
-pub(crate) use state::{Context, Control, Handlers};
+pub(crate) use state::{Context, Control, Dynamic, Handlers};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{SessionImage, Terms};
 

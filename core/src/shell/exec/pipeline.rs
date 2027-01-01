@@ -77,13 +77,7 @@ pub(crate) fn run(
         }
     };
 
-    let mut collect = CollectState::new(
-        rx,
-        &group,
-        guard,
-        shell.dynamic.control.scope.clone(),
-        mooring,
-    );
+    let mut collect = CollectState::new(rx, &group, guard, shell.scope().clone(), mooring);
     let mut pipeline = PipelineLaunch {
         mooring,
         shell,
@@ -119,7 +113,7 @@ fn finish(
     // A failed joined launch may leave descendants holding its streams.
     // The owner must finish rollback before we wait for those drains.
     if let Some(drains) = drains {
-        let _ = drains.join_under(&shell.dynamic.control.scope, || {});
+        let _ = drains.join_under(shell.scope(), || {});
     }
     value
 }
@@ -138,7 +132,7 @@ fn join(
     collect.drive();
     collect.vacate();
     group.end_anchor();
-    if let Some(cause) = shell.dynamic.control.scope.cause() {
+    if let Some(cause) = shell.scope().cause() {
         collect.cancel_all(cause);
     }
     let value = collect.fold(unstarted, left, mooring, shell);
@@ -234,20 +228,14 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (group, _) = PipelineGroup::prepare(tx, None).expect("owner anchor");
             let terminal = TerminalGuard::default();
-            let collect = CollectState::new(
-                rx,
-                &group,
-                terminal,
-                shell.dynamic.control.scope.clone(),
-                &mooring,
-            );
+            let collect = CollectState::new(rx, &group, terminal, shell.scope().clone(), &mooring);
             let command = crate::shell::exec::command::tests::joined_startup_report(
                 &mut shell, SCRIPT, report,
             );
             let io = Connection::new(&Source::Empty, &stdout, &stderr).expect("captured stderr");
             drop((stdout, stderr));
-            let placement = Placement::Join(group.membership(&shell.dynamic.control.scope));
-            let Err(failure) = command.start(io, placement, &shell.dynamic.control.scope) else {
+            let placement = Placement::Join(group.membership(shell.scope()));
+            let Err(failure) = command.start(io, placement, shell.scope()) else {
                 panic!("the startup report must refuse or cancel");
             };
             failed_tx.send(()).expect("the start returned its drains");
@@ -311,13 +299,8 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor");
             let terminal = crate::process::TerminalGuard::default();
-            let mut collect = CollectState::new(
-                rx,
-                &group,
-                terminal,
-                shell.dynamic.control.scope.clone(),
-                &mooring,
-            );
+            let mut collect =
+                CollectState::new(rx, &group, terminal, shell.scope().clone(), &mooring);
             let (stage, _) = StageHandle::fake_thread_for_step_test(StageSender {
                 ix: 0,
                 tx: tx.clone(),

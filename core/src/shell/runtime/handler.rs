@@ -1,7 +1,7 @@
 //! User handler frames. A shell's stack of them is ordered innermost last;
 //! argv builtins stand beneath it.
 
-use super::Value;
+use super::{Handlers, Value};
 use crate::builtin::BuiltinEntry;
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// `name` and `args`. The marshalled frame holds flat values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum HandlerFrame<V = Value> {
-    /// `within [handlers: …, handler: …]`: popped when the scope ends.
+    /// `within [handlers: …, handler: …]`: in force for the body.
     Within {
         arms: Vec<(String, V)>,
         catch_all: Option<V>,
@@ -44,8 +44,8 @@ pub(crate) enum HandlerLookup {
         thunk: Value,
         /// The arm is a `handler:`, and is told the name.
         catch_all: bool,
-        /// How many frames, its own the last, are hidden while it runs.
-        depth: usize,
+        /// The handlers outside its frame: all that are in force while it runs.
+        outer: Handlers,
     },
     ArgvBuiltin(BuiltinEntry),
 }

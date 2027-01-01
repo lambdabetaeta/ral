@@ -210,15 +210,13 @@ impl Shell {
             }
             Err(payload) => panic_text(payload.as_ref()),
         };
-        let ambient;
         (
             self.env,
-            ambient,
+            Arc::make_mut(&mut self.dynamic).ambient,
             self.cwd,
             self.session.args,
             self.session.bindings,
         ) = checkpoint;
-        *self.ambient_mut() = Arc::unwrap_or_clone(ambient);
         RunReport::Ran {
             ending: End::Panic(text),
             compact: None,
@@ -379,8 +377,8 @@ impl Shell {
             terminal_access: run.terminal,
         };
         let Streams { stdout, stderr } = sinks.unwrap_or_else(|| Streams {
-            stdout: self.dynamic.control.io.stdout.clone(),
-            stderr: self.dynamic.control.io.stderr.clone(),
+            stdout: self.io().stdout.clone(),
+            stderr: self.io().stderr.clone(),
         });
         let next = Io {
             stdin,
@@ -459,41 +457,30 @@ fn run_framed(
         control.site = root;
     };
     shell.with_control(install, |shell| {
-        run_installed(mooring, shell, last, boundary, body)
-    })
-}
+        // A trail opened by this run reports the deputy prefixes of the stack it runs under.
+        shell.audit_deputy_prefixes();
+        let ending = shell.base(&mooring.home, |shell| {
+            if last {
+                gathered(
+                    WorkerGroupOwner::Gather,
+                    &mooring.home,
+                    mooring.cleanup_grace,
+                    shell,
+                    |shell| body(mooring, shell),
+                )
+            } else {
+                body(mooring, shell)
+            }
+        });
 
-/// The body of [`run_framed`], its streams, scope and call site installed.
-fn run_installed(
-    mooring: &Mooring,
-    shell: &mut Shell,
-    last: bool,
-    boundary: bool,
-    body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
-) -> End {
-    // A trail opened by this run reports the deputy prefixes of the stack it runs under.
-    shell.audit_deputy_prefixes();
-    let ending = shell.base(&mooring.home, |shell| {
-        if last {
-            gathered(
-                WorkerGroupOwner::Gather,
-                &mooring.home,
-                mooring.cleanup_grace,
-                shell,
-                |shell| body(mooring, shell),
-            )
-        } else {
-            body(mooring, shell)
+        // Emit notices for settled source runs before restoring streams so they
+        // use this run's sinks and precede its report.
+        if boundary && !matches!(ending, End::Panic(_)) {
+            shell.emit_ready_boundary_notices(mooring);
         }
-    });
 
-    // Emit notices for settled source runs before restoring streams so they
-    // use this run's sinks and precede its report.
-    if boundary && !matches!(ending, End::Panic(_)) {
-        shell.emit_ready_boundary_notices(mooring);
-    }
-
-    ending
+        ending
+    })
 }
 
 impl Shell {

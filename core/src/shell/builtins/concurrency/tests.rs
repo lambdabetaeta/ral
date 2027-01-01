@@ -95,8 +95,7 @@ fn list(handles: &[&HandleInner]) -> [Value; 1] {
 /// Make `shell`'s births the children of a gather, whose guard this is.
 fn gathering(shell: &mut Shell) -> WorkerGroupGuard {
     let group = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
-    shell.control_mut().workers =
-        WorkerParent::owning(shell.dynamic.control.scope.clone(), group.group());
+    shell.control_mut().workers = WorkerParent::owning(shell.scope().clone(), group.group());
     group
 }
 
@@ -1204,6 +1203,33 @@ fn watched_tails_are_flushed_whatever_panics() {
             "{expected}: {end:?}"
         );
     }
+}
+
+/// The panic passes the capture that holds the body's stdout; the watched stream comes back.
+#[test]
+fn a_panic_inside_a_capture_still_hands_on_the_watched_partial_line() {
+    let mut shell = crate::Builtins {
+        statics: vec![crate::shell::builtins::WATCH_BUILTIN, &BOOM],
+        ..crate::Builtins::default()
+    }
+    .shell(
+        crate::io::terminal::TerminalState::default(),
+        crate::test_helper::process_cwd(),
+    )
+    .expect("a test host resolves its baseline");
+    let (sink, _) = Deferred::default().mooring();
+    let source = "await !{watch 'job' { to-string tail\n\
+                  let x = within [handlers: [:]] { to-string lost\nboom\nto-string a }\nreturn $x }}";
+    let request = crate::shell::run::RunRequest {
+        session: Some(sink.clone()),
+        ..captured(source).into()
+    };
+    let ending = shell.run(request).expect_ran();
+    assert!(
+        matches!(&ending, End::Panic(text) if text == "boom"),
+        "{ending:?}"
+    );
+    assert_eq!(sink.lines(), ["job: tail"]);
 }
 
 /// A sink that panics on a whole line has taken the write: neither that line

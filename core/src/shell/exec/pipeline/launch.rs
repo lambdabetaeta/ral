@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub(super) fn stage_stdin(route: ByteIn, shell: &Shell, input: TerminalInput) -> Source {
     match route {
         ByteIn::Upstream(r) => Source::Reader(Arc::new(SourceReader::pipe(r))),
-        ByteIn::Parent => shell.dynamic.control.io.stdin.offered(input).clone(),
+        ByteIn::Parent => shell.io().stdin.offered(input).clone(),
     }
 }
 
@@ -89,7 +89,7 @@ fn launch_external_stage(
     sender: &StageSender,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
     let mooring = pipeline.mooring;
-    let membership = pipeline.membership(&pipeline.shell.dynamic.control.scope, &stdout);
+    let membership = pipeline.membership(pipeline.shell.scope(), &stdout);
     let input = pipeline.input;
     let shell = &mut *pipeline.shell;
     shell.at_site(command.shown.clone(), span, |shell| {
@@ -102,26 +102,22 @@ fn launch_external_stage(
                     upstream = Source::Reader(Arc::new(SourceReader::pipe(r)));
                     &upstream
                 }
-                ByteIn::Parent => shell.dynamic.control.io.stdin.offered(input),
+                ByteIn::Parent => shell.io().stdin.offered(input),
             };
             let (io, held) = match stdout {
                 ByteOut::Parent => (
-                    Connection::new(
-                        stdin,
-                        &shell.dynamic.control.io.stdout,
-                        &shell.dynamic.control.io.stderr,
-                    ),
+                    Connection::new(stdin, &shell.io().stdout, &shell.io().stderr),
                     None,
                 ),
                 ByteOut::Downstream { writer, held } => (
-                    Connection::to_pipe(stdin, writer, &shell.dynamic.control.io.stderr),
+                    Connection::to_pipe(stdin, writer, &shell.io().stderr),
                     Some(held),
                 ),
             };
             let placement = Placement::Join(membership);
             let io =
                 io.map_err(|e| crate::shell::runtime::Break::from(command.connection_error(&e)))?;
-            let started = command.start(io, placement, &shell.dynamic.control.scope)?;
+            let started = command.start(io, placement, shell.scope())?;
             Ok((started, held))
         })();
         match launched {
@@ -130,8 +126,8 @@ fn launch_external_stage(
                     provenance: shell.frame(),
                     record,
                 };
-                let run_output = shell.dynamic.control.io.stderr.is_stdout()
-                    || held.is_none() && shell.dynamic.control.io.stdout.is_stdout();
+                let run_output = shell.io().stderr.is_stdout()
+                    || held.is_none() && shell.io().stdout.is_stdout();
                 let stage = started.register(sender, Some(Box::new(frame)), run_output);
                 Ok((stage, held))
             }
@@ -161,7 +157,7 @@ mod tests {
             // Unix can represent membership with a synthetic group ID.
             #[cfg(unix)]
             {
-                let node = shell.dynamic.control.scope.child();
+                let node = shell.scope().child();
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
                 shell.local.stage = Some(crate::process::Membership::new(
                     group,
@@ -170,10 +166,7 @@ mod tests {
                 let placed = Placement::command(shell.target_group(&Mooring::adrift()));
                 assert!(matches!(placed, Placement::Join(_)));
                 assert_eq!(
-                    matches!(
-                        shell.dynamic.control.io.stdin.offered(placed.input()),
-                        Source::Terminal
-                    ),
+                    matches!(shell.io().stdin.offered(placed.input()), Source::Terminal),
                     readable
                 );
             }

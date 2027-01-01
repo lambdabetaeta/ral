@@ -248,7 +248,7 @@ fn the_checker_reads_that_apt_takes_words() {
             FileId::DUMMY,
             None,
             Unit::Script,
-            &shell.dynamic.control.scope,
+            shell.scope(),
             &mut no_modules,
         );
         let Err(CompileError::Types(errors)) = refused else {

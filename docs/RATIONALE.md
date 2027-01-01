@@ -240,10 +240,11 @@ fields its record already has (a field may change its type), and it never adds
 one. Labels are therefore distinct, and no absence predicate or restriction
 operator is needed.
 
-The cost is that a record cannot be extended by spreading. A new field is given
-to the record from the start, the record is nested (`[cfg: $cfg, total: …]`),
-or a map is used (`[:, ...$cfg, total: …]`) when the keys are data. Dynamic
-context uses stack frames where later re-exposure is actually needed.
+The cost is that a record cannot be extended by spreading. A new field is
+given to the record from the start, the record is nested (`[cfg: $cfg, total:
+…]`), or a map is used (`[:, ...$cfg, total: …]`) when the keys are data. Only
+the dynamic context re-exposes what it shadows, since a scope changes it for
+its body alone.
 
 ## Effect handlers reinterpret external names
 
@@ -398,12 +399,13 @@ never 1.
 
 ## The grammar is the residue
 
-Most control flow is library: `for`, `map`, `each`, `retry`,
-`attempt`, and `with-temp-*` are ordinary functions over values and thunks. A
-construct is a control operator when it is a named form whose meaning needs a
-machine frame, or a worker, that intercepts or scopes something across an
-operand's whole dynamic extent. Typing plays no part: `try`, `guard`, and
-`gather` have ordinary Hindley–Milner types.
+Most control flow is library: `for`, `map`, `each`, `retry`, `attempt`, and
+`with-temp-*` are ordinary functions over values and thunks. A construct is a
+control operator when it is a named form whose meaning needs the machine, or a
+worker, across an operand's whole dynamic extent: for a frame that intercepts
+or releases at its end, or for a dynamic context set for its body, which the
+machine alone can do without a nested run. Typing plays no part: `try`,
+`guard`, and `gather` have ordinary Hindley–Milner types.
 
 Exactly nine control operators qualify: `within`, `grant`, `try`, `exits`, `guard`,
 `audit`, `spawn`, `gather`, and `use`. They scope handlers and context

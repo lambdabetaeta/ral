@@ -10,7 +10,7 @@
 
 A filesystem effect is none of these. There is no `copy-file` or `make-dir`: `cp`, `mv`, `rm` and `mkdir` own them, and a second spelling would be a second thing to keep capability-checked ([[design/name-resolution|name-resolution]]).
 
-`use`, `spawn` and `gather` are not builtins either: each needs a machine frame or check-time linking ([[design/control-operators|control-operators]]).
+`use`, `spawn` and `gather` are not builtins either: each needs the machine or check-time linking ([[design/control-operators|control-operators]]).
 
 The prelude defines `each` and `fold` by tail recursion, `map` and `filter` by `fold`, and `sort-list` and `sort-list-by` by `map`, `sort-indices` and `nth`. Only `fold-lines` among core builtins applies a function: it holds one buffered reader across calls ([[design/codecs|codecs]]).
 

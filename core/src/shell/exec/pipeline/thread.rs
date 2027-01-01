@@ -65,7 +65,7 @@ pub(super) fn launch_thread_stage(
     pipeline: &PipelineLaunch<'_>,
     sender: StageSender,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
-    let node = pipeline.shell.dynamic.control.scope.child();
+    let node = pipeline.shell.scope().child();
     let membership = pipeline.membership(&node, &stdout);
     let stdin = super::launch::stage_stdin(stdin, pipeline.shell, pipeline.input);
     let mooring = pipeline
@@ -73,7 +73,7 @@ pub(super) fn launch_thread_stage(
         .for_thread(node.clone(), pipeline.mooring.surface.clone());
 
     let (stdout, held) = match stdout {
-        ByteOut::Parent => (pipeline.shell.dynamic.control.io.stdout.clone(), None),
+        ByteOut::Parent => (pipeline.shell.io().stdout.clone(), None),
         ByteOut::Downstream { writer, held } => (
             Sink::Pipe {
                 writer: Arc::new(writer),
@@ -87,7 +87,7 @@ pub(super) fn launch_thread_stage(
     let io = Io {
         stdin,
         stdout,
-        stderr: pipeline.shell.dynamic.control.io.stderr.clone(),
+        stderr: pipeline.shell.io().stderr.clone(),
     };
 
     let policy = pipeline.shell.local.audit.active_policy();
@@ -264,11 +264,8 @@ mod tests {
                 assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
                 assert!(matches!(shell.target_group(mooring), TargetGroup::Stage(_)));
                 let innermost: super::super::StageEval = |_, _, _, _, shell| {
-                    assert!(!matches!(shell.dynamic.control.io.stdin, Source::Reader(_)));
-                    Ok(Value::bool(matches!(
-                        shell.dynamic.control.io.stdin,
-                        Source::Terminal
-                    )))
+                    assert!(!matches!(shell.io().stdin, Source::Reader(_)));
+                    Ok(Value::bool(matches!(shell.io().stdin, Source::Terminal)))
                 };
                 let stages = [compile_one("echo unused")];
                 super::super::run(&stages, &env, innermost, None, mooring, shell)
@@ -280,7 +277,7 @@ mod tests {
             ] {
                 let mut shell = crate::test_helper::core_shell();
                 shell.control_mut().io_mut().stdin = Source::Terminal;
-                let stage = shell.dynamic.control.scope.child();
+                let stage = shell.scope().child();
                 shell.control_mut().io_mut().stdin =
                     super::super::launch::stage_stdin(ByteIn::Parent, &shell, input);
                 shell.local.stage = Some(owner.membership(&stage));

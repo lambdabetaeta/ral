@@ -4,13 +4,13 @@
 
 ## Why
 
-- Hiding the matched frame lets an arm call the same name to forward it without re-entering itself.
-- Hiding nearer frames keeps handlers installed after the selected frame from intercepting the arm's commands.
+- Without the matched frame, an arm can call the same name to forward it without re-entering itself.
+- Without the nearer frames, handlers installed after the selected one cannot intercept the arm's commands.
 
 ## Where
 
-- `Shell::lookup_handler` (`core/src/shell/runtime/state/scope.rs`), which counts the frames to hide; `Frame::Unmask` and `Frame::abandon` (`core/src/shell/evaluator/machine.rs`).
-- Tests: `within-dispatch` (`tests/run/lang/within-dispatch.ral`) and `panic_restores_the_matched_handler_suffix` (`machine.rs`).
+- By construction: `Shell::lookup_handler` (`core/src/shell/runtime/state/scope.rs`) returns the arm with the handlers outside it, and the arm's `ψ` holds those alone, so nothing is hidden and nothing restored ([[internals/handler-dispatch|handler-dispatch]]).
+- Tests: `within-dispatch` (`tests/run/lang/within-dispatch.ral`) and `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/session.rs`).
 
 ## See also
 

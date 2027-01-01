@@ -32,8 +32,8 @@ pub(crate) fn with_audit_capture<R>(
         return (f(shell), AuditIo::default());
     }
     let (sinks, buffers) = Streams {
-        stdout: shell.dynamic.control.io.stdout.clone(),
-        stderr: shell.dynamic.control.io.stderr.clone(),
+        stdout: shell.io().stdout.clone(),
+        stderr: shell.io().stderr.clone(),
     }
     .map(|destination| tee_with_buffer(destination, AUDIT_BUFFER_CAP))
     .unzip();

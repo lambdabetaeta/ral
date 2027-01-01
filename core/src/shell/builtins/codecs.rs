@@ -295,7 +295,7 @@ fn csv_line(cells: &[impl AsRef<str>]) -> String {
 }
 
 /// Records and maps share the key-ordered runtime carrier.
-pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_csv(args: &[Value], shell: &Shell) -> Settled<Value> {
     let columns = args[0]
         .as_list("to-csv")?
         .iter()
@@ -358,26 +358,26 @@ fn csv_cell(value: &Value, row: usize, key: &str) -> Settled<String> {
     .into())
 }
 
-fn write_encoded(bytes: &[u8], shell: &mut Shell) -> Settled<Value> {
+fn write_encoded(bytes: &[u8], shell: &Shell) -> Settled<Value> {
     shell.write_stdout(bytes)?;
     Ok(Value::UNIT)
 }
 
-pub(super) fn builtin_to_bytes(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_bytes(args: &[Value], shell: &Shell) -> Settled<Value> {
     let bs = args[0].as_bytes("to-bytes")?;
     write_encoded(bs, shell)
 }
 
-pub(super) fn builtin_ints_to_bytes(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_ints_to_bytes(args: &[Value], shell: &Shell) -> Settled<Value> {
     let bs = as_byte_list(&args[0], "ints-to-bytes")?;
     write_encoded(&bs, shell)
 }
 
-pub(super) fn builtin_to_string(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_string(args: &[Value], shell: &Shell) -> Settled<Value> {
     write_encoded(args[0].to_string().as_bytes(), shell)
 }
 
-pub(super) fn builtin_to_line(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_line(args: &[Value], shell: &Shell) -> Settled<Value> {
     let mut s = args[0].to_string();
     s.push('\n');
     write_encoded(s.as_bytes(), shell)
@@ -394,7 +394,7 @@ pub(super) fn builtin_echo(
     write_encoded(s.as_bytes(), shell)
 }
 
-pub(super) fn builtin_to_lines(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_lines(args: &[Value], shell: &Shell) -> Settled<Value> {
     let mut text = String::new();
     for item in args[0].as_list("to-lines")?.iter() {
         text.push_str(&item.to_string());
@@ -413,14 +413,14 @@ fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
         .map_err(CodecFailure::NotJson)
 }
 
-pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_json(args: &[Value], shell: &Shell) -> Settled<Value> {
     let mut json = value_to_json(&args[0]).map_err(|e| Error::invalid("to-json", e))?;
     json.push('\n');
     write_encoded(json.as_bytes(), shell)
 }
 
 /// JSON Lines: each element's compact JSON, so free of LF, then a `\n`.  Every element encodes before any byte is written.
-pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_to_jsonl(args: &[Value], shell: &Shell) -> Settled<Value> {
     let mut text = String::new();
     for (i, item) in args[0].as_list("to-jsonl")?.iter().enumerate() {
         let json = value_to_json(item).map_err(|e| {
@@ -513,7 +513,7 @@ mod tests {
     fn to_jsonl_names_the_element_that_is_no_data() {
         let block = block_over(&Env::EMPTY);
         let rows = [Value::list(vec![Value::int(1), block])];
-        let refused = failure(builtin_to_jsonl(&rows, &mut input(b"")));
+        let refused = failure(builtin_to_jsonl(&rows, &input(b"")));
         let cause = CodecFailure::NotJson(NotData {
             leaf: Opaque::Block,
             nested: false,

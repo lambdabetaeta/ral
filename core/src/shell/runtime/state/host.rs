@@ -199,10 +199,7 @@ impl Shell {
                     .terminal_access
                     .reach(self.session.terminal_lease.as_ref(), &mooring.home)
                     .filter(|permit| {
-                        permit.lends(
-                            matches!(self.dynamic.control.io.stdout, Sink::Stdout)
-                                && !self.confines(),
-                        )
+                        permit.lends(matches!(self.io().stdout, Sink::Stdout) && !self.confines())
                     }),
                 interactive: self.local.interactive,
             },
@@ -277,7 +274,7 @@ impl Shell {
 
     /// The dynamic overlay itself, for an overlay-aware host helper.
     pub fn env_overrides(&self) -> &EnvVars {
-        self.dynamic.ambient.env_overrides()
+        &self.dynamic.ambient.env_overrides
     }
 }
 
@@ -345,8 +342,7 @@ mod tests {
             {
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
                 shell.session.terminal_lease = Some(lease());
-                let membership =
-                    crate::process::Membership::new(group, shell.dynamic.control.scope.clone());
+                let membership = crate::process::Membership::new(group, shell.scope().clone());
                 shell.local.stage = Some(membership);
                 let mooring = Mooring {
                     terminal_access: Leased,

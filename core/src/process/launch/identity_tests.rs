@@ -284,7 +284,7 @@ fn a_cancellation_after_ack_kills_the_payload_group() {
         let scope = SessionScope::default().child();
         shell.control_mut().scope = Scope::clone(&scope);
         let spawned = WrappedLaunch::stand_in(StandIn::Stays, theirs.into_stdio(), dir.path())
-            .spawn(&shell.dynamic.control.scope)
+            .spawn(shell.scope())
             .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
         assert!(spawned.group.wrapped_payload().is_some());
         ours.expect(StandIn::MEMBER).expect("the member must start");

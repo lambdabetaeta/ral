@@ -235,7 +235,7 @@ pub fn evaluate_closed(
         },
         |shell| {
             shell.session.workers = workers;
-            shell.restore_cwd(cwd);
+            shell.cwd = cwd;
         },
     );
     ran.outcome.map_err(LoadError::Run)
@@ -429,7 +429,7 @@ fn check_source(
     let text = Arc::new(Source::from_text(origin.clone(), source));
     let file = shell.session.sources.register(Arc::clone(&text));
     let schemes = shell.schemes_over(env);
-    let scope = shell.dynamic.control.scope.clone();
+    let scope = shell.scope().clone();
     compile_source(
         &text,
         file,
@@ -712,6 +712,22 @@ mod tests {
             before + 1,
             "the importer alone"
         );
+    }
+
+    #[test]
+    fn a_panic_in_a_closed_evaluation_leaves_no_cwd_worker_or_stdin_behind() {
+        let mut shell = crate::test_helper::shell_with(&crate::test_helper::BOOM);
+        let before = shell.cwd().to_path_buf();
+        shell.control_mut().io_mut().stdin = crate::io::Source::Terminal;
+        let origin = SourceOrigin::named("<closed>");
+        let source = "cd ..\nlet _worker = spawn { return () }\nboom";
+        let run = std::panic::AssertUnwindSafe(|| {
+            evaluate_closed(&Mooring::adrift(), &mut shell, source, &origin, None)
+        });
+        assert!(std::panic::catch_unwind(run).is_err());
+        assert_eq!(shell.cwd(), before);
+        assert!(shell.workers().is_empty());
+        assert!(matches!(shell.io().stdin, crate::io::Source::Terminal));
     }
 
     #[test]

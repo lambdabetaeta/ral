@@ -45,7 +45,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/name-resolution|name-resolution]] — A bare head tries bindings, handlers and programs in order; a `^` head, which a path head is short for, goes straight to program lookup.
 - [[design/modules|modules]] — `use` links a module as a closed unit at check time, re-read at every check and run under the prelude alone; cycles and excessive depth are refused.
 - [[design/builtins|builtins]] — A name is a builtin exactly when the value language cannot express it; its manifest row binds its declared type to its body.
-- [[design/scoping|scoping]] — Bindings are lexical and ambient state is dynamic; an arm retains the caller's state but runs under an outer prefix of its handler stack.
+- [[design/scoping|scoping]] — Bindings are lexical and ambient state is dynamic; one question places each piece of it: can a program change it other than for the extent of a body?
 - [[design/failure|failure]] — Failure propagates until `?`, `try` or `guard` handles it; truth is an inert `Bool` that only `if` reads; the two never cross.
 - [[design/effects-handlers|effects-handlers]] — The nearest matching handler interprets an exec operation; its arm masks the caller's inner frames and resumes implicitly by returning.
 
@@ -53,7 +53,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[design/exec|exec]] — Running an external program is ral's one algebraic effect operation, with the operating system as default handler; every other dynamic feature is a context, handler or observer.
 - [[design/pipelines|pipelines]] — `|` is a positional pipe from one stage's stdout to the next stage's stdin; no value crosses an interior edge, and the value is the last stage's.
-- [[design/control-operators|control-operators]] — Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or links at check time; all other control flow is library.
+- [[design/control-operators|control-operators]] — Nine forms are syntax because each needs the machine or a worker across an operand's extent, or links at check time; all other control flow is library.
 - [[design/endings|endings]] — Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.
 - [[design/audit|audit]] — Execution is recorded as a flat trail of self-describing observations, ordered by settlement and nested by interval containment, owned by the lexically nearest delimiter.
 
@@ -94,9 +94,9 @@ Six layers, each with a different relationship to staleness:
 
 - [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures, suspensions and call splits.
 - [[internals/type-inference|type-inference]] — Inference is one syntax-directed pass of Algorithm J over a ranked union-find graph that builds checked IR directly; only closed graphs leave the unit.
-- [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩ delivers every value and failure to K at once, while shell effects act on the caller's live state.
-- [[internals/handler-dispatch|handler-dispatch]] — Dispatch searches handler frames innermost-first, then hides the suffix from the matched frame through the innermost until the arm exits.
-- [[internals/a-run-end-to-end|a-run-end-to-end]] — Every host runs a program the same way: enter the shell, compile under the run's wall, evaluate in a frame of mooring and loaned streams, report one ending.
+- [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a computation steps with its environment and dynamic context against a stack of work that remains.
+- [[internals/handler-dispatch|handler-dispatch]] — Dispatch searches handler frames innermost-first, then runs the arm with only those outside the one that matched.
+- [[internals/a-run-end-to-end|a-run-end-to-end]] — Every host runs a program the same way: enter the shell, compile under the run's wall, evaluate with a mooring and a control of its own, report one ending.
 
 ### Processes and cancellation
 
@@ -150,6 +150,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]] — A value whose result is thrown away, a non-tail part of a sequence or the program itself, must be a computation ready to run, not a function.
 - [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]] — Dropping a persistent collection releases a shared node or chunk by reference count without walking its contents.
 - [[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]] — A unification that fails rolls back every slot write, so the type graph is exactly as before the equation.
+- [[invariants/a-frame-is-work-that-remains|a-frame-is-work-that-remains]] — The machine's stack holds a frame only where a value or a break has work left to do.
 - [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]] — Every name with a first-class `$name` form takes a fixed number of value arguments: no variadic application and no defaulted parameter.
 - [[invariants/a-glob-never-passes-over-a-path-it-spells|a-glob-never-passes-over-a-path-it-spells]] — Where a wildcard does not match its own spelling and the pattern up to it is a path that exists, `glob` fails.
 - [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]] — A per-name handler arm is checked as `[String] → Command` and a catch-all as `String → [String] → Command`, by position, never by the value's shape.
@@ -179,7 +180,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]] — A failed top-level run undoes nothing: every binding and effect that landed before the failure stands; only a panic restores the run's entry checkpoint.
 - [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] — Every failure maps to a nonzero exit byte: an exit code that no byte holds is 255, and `raise` refuses status 0.
 - [[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]] — A guard's release is installed with no poll after acquisition succeeds, so a stop can end the body only once release is secured.
-- [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]] — Whatever a run or one of its frames installs on the shell is restored on unwind, so a caught panic leaves the shell at the run's entry checkpoint.
+- [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]] — Whoever changes the shell for the extent of a body puts it back on unwind too, so a caught panic leaves the shell at the run's entry checkpoint.
 - [[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]] — A guard's release observes the body's ending but cannot replace it by returning; a release that halts pre-empts it.
 - [[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]] — `try`, `?`, `exits`, `attempt`, `retry`, `tolerate` and `passes` catch failures only; a stop, an exit and a panic pass them.
 - [[invariants/raise-states-a-failure|raise-states-a-failure]] — No value holds a failure's fact: `raise` of any record raises a stated failure that says what the record says.
@@ -371,7 +372,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar.
 - [[map/core/ty|core/ty]] — `ty.rs` and `ty/` are the type language as data, below the IR and the checker: finite declaration types and the one checked `Graph`.
 - [[map/core/typecheck|core/typecheck]] — `core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.
-- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a configuration ⟨M, ρ | K⟩ of computation closure and stack of frames, the live `Shell` as store.
+- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a configuration ⟨M, ρ, ψ | K ; S⟩, with `ψ` and `S` held by the live `Shell`.
 - [[map/core/shell-state|core/shell-state]] — `shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and the mooring; `shell/concurrency/` holds workers.
 - [[map/core/builtins|core/builtins]] — A builtin is a manifest row binding a declared scheme to a Rust body; the page points at the row type, manifest, body modules and bundled-tool table.
 - [[map/core/prelude|core/prelude]] — `core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.

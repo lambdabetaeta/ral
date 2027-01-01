@@ -421,8 +421,7 @@ impl Command<Call<'_>> {
             Confinement::of(&shell.dynamic.ambient.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = ProgramImage::from(admitted);
-        let env = (shell.dynamic.ambient.env_overrides())
-            .for_child(&shell.cwd, &shell.dynamic.ambient.grants);
+        let env = (shell.env_overrides()).for_child(&shell.cwd, &shell.dynamic.ambient.grants);
         let mut launch = confinement.launch(&image, &args, ownership, &env)?;
         launch.launch_mut().situate(&env);
         #[cfg(unix)]
@@ -518,19 +517,19 @@ impl Prepared {
             shell.terminal().set_title(&title);
         }
         let placement = Placement::command(shell.target_group(mooring));
-        self.run_placed(placement, &shell.dynamic.control.io.stdin, shell)
+        self.run_placed(placement, &shell.io().stdin, shell)
     }
 
     /// Run the command where `placement` says, with `stdin` for the shell's own.
     fn run_placed(self, placement: Placement, stdin: &Source, shell: &Shell) -> Settled<Value> {
         let io = Connection::new(
             stdin.offered(placement.input()),
-            &shell.dynamic.control.io.stdout,
-            &shell.dynamic.control.io.stderr,
+            &shell.io().stdout,
+            &shell.io().stderr,
         )
         .map_err(|e| self.connection_error(&e))?;
-        self.start(io, placement, &shell.dynamic.control.scope)
-            .map_err(|failure| failure.settle(&shell.dynamic.control.scope))?
+        self.start(io, placement, shell.scope())
+            .map_err(|failure| failure.settle(shell.scope()))?
             .collect(shell)
             .map(|()| Value::UNIT)
     }

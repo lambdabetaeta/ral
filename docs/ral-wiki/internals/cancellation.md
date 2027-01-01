@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 8455028c1
-verified_at_date: 2026-12-30
-anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, blocking, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Exarchate::cut_open, Exarchate::end]
+verified_at_commit: 8bf3ec042
+verified_at_date: 2027-01-01
+anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Scope::shielded, blocking, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Exarchate::cut_open, Exarchate::end]
 ---
 
 # Cancellation
@@ -32,10 +32,10 @@ The causes escalate in one order, `CancelCause`:
 
 ### Where nodes are minted and who writes them
 
-Every node descends from a `SessionScope`. One made `of_process` reads the process's ending; `until_a_signal` is a child of a fresh one. Each other minting point is a frame or a base.
+Every node descends from a `SessionScope`. One made `of_process` reads the process's ending; `until_a_signal` is a child of a fresh one. Each other minting point is a rule of the machine or a base.
 
 - The session anchor is the root's one child, minted at construction; a run's frame nests under it, so cancelling a run never reaches a session worker while cancelling the root reaches both.
-- A dispatch's scope is a child of the `within` that its host names, and a run's node hangs under the frame it displaces, so a nested run observes what encloses it: its outer run's interrupt and its outer run's wall. Ending the session strikes the dispatch in flight as well as the root.
+- A dispatch's scope is a child of the `within` that its host names, and a run's node hangs under the scope in force where it is entered, so a nested run observes what encloses it: its outer run's interrupt and its outer run's wall. Ending the session strikes the dispatch in flight as well as the root.
 - A worker's node hangs under its `WorkerParent` scope: the session root for a run outside any gather, else the gather's entry scope (a batch script is one). A loose worker is therefore off every run's chain, and a foreground cancel never reaches it.
 - A pipeline mints one node per thread stage under the *current* scope, so a pipeline inside a cleanup is masked with it.
 - A guard's acquisition and release each mint a shield, a view nothing writes.
@@ -54,7 +54,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
 - **`SessionScope`** is what a `Shell` stands under, and exarch holds one per fleet. The log writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks socket calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope.
 
-The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A managed pipe sink strikes the stage node it carries, not whatever current scope it polls ([[internals/pipeline-execution|pipeline-execution]]).
+The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant that a shield narrows, `ψ.scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A managed pipe sink strikes the stage node it carries, not whatever current scope it polls ([[internals/pipeline-execution|pipeline-execution]]).
 
 ## Agent life ends
 
@@ -73,7 +73,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 - pipeline launch, before each stage's spawn;
 - a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is a limit on its node, so this poll reads it like any strike. A run's node is read as well once its source is compiled: a stop then in force outranks a check's answer and a refusal, and the program does not start.
 
-Returning a value is not a poll boundary: delivering a returned value to a frame polls nothing, and a successful acquiring guard restores its scope and installs release before its body's first poll.
+Returning a value is not a poll boundary: delivering a returned value to a frame polls nothing, and a successful acquiring guard installs release before its body's first poll.
 
 **One base frame.** `Shell::base` is every base: the body under `catch_unwind`, the closing poll on `home`, and an unlocated failure or stop claimed for the last call site, so a stop that passes a worker keeps its caret as an error does. A thread that never reported is a panic with one wording, which a collector re-raises as it does a panicked stage.
 
@@ -100,11 +100,11 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 
 ## The shield
 
-**A `guard` shields acquisition and release within one budget from the strike.** Both use `Shell::shield(grace)`: the current scope becomes `scope.shielded(grace)` for that phase, restored on return, halt and abandon.
+**A `guard` shields acquisition and release within one budget from the strike.** For each phase `ψ.scope` is `scope.shielded(grace)`; the frame beneath keeps the `ψ` without it.
 
 - A shielded node admits from its ancestors only `Aborted` and, once `since + grace` has passed, everything. `since` is the earliest strike on the chain above it, and the grace is capped by the nearest enclosing shield's. The shield exists only as a `Scope`, so its own flag is never written and a descendant's own cause stays visible. Every cleanup of one unwinding therefore ends by one instant ([[invariants/a-strike-buys-one-grace|a-strike-buys-one-grace]]).
 - **The shield covers owned work, not every birth inside it.** Pipeline stages hang under the current scope, and external children and nested machines read it. A worker hangs under its owner's scope, so a worker spawned during acquisition is not moved under the shield; a `gather` opened inside either phase owns masked children. Delegate acquisition through that owner: `guard { gather { let h = spawn { … }; await $h } } { |r| … } { |r _| … }`.
-- Entry polls before acquisition, so a pending stop holds nothing. `Acquire` restores the scope and installs `Guard` without a poll, so the body's first poll can stop it only after release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]]). A halting acquisition runs no release; one that outlasts the grace can leak what it held, and one finishing just inside it leaves the release only the remaining budget.
+- Entry polls before acquisition, so a pending stop holds nothing. `Acquire` is resumed unshielded and installs `Guard` without a poll, so the body's first poll can stop it only after release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]]). A halting acquisition runs no release; one that outlasts the grace can leak what it held, and one finishing just inside it leaves the release only the remaining budget.
 - **What a cleanup asks of a host is not shielded.** `Scope::unshielded` is a view that hears every strike above it, whatever shields it: exarch answers under it, so a release still hears what it asks, and once a stop has come it begins nothing new ([[internals/agent-lifecycle|agent-lifecycle]]).
 - The shield is cooperative. A signal the tty or a collector sends to the group still reaches acquisition's or release's children, and a child that dies of it is a process failure, since the current scope carries no cause to attribute it to; in acquisition that can halt before any release is installed.
 

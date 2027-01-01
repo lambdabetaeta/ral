@@ -42,7 +42,7 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 ## Where
 
 - `core/src/shell/builtins/ambient.rs`: the reads, with `builtin_env`; `core/src/shell/builtins.rs`: `BOUNDARY_BUILTINS` holds `env`.
-- `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/dynamic_env.rs`: `require_home`.
+- `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/dynamic.rs`: `require_home`.
 - `core/src/ir.rs`: `CompKind::Abbrev`; `core/src/path/abbrev.rs`: `Abbrev`.
 - `core/src/elaborator.rs`: `variable_val` bakes `$SCRIPT`.
 - `docs/SPEC.md` §3.6, §6.2 and §15.2.

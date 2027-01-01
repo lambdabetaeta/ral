@@ -103,7 +103,7 @@ where
                     |child| work(mooring, child),
                 )
             });
-            let end = end.flush_streams(&child.dynamic.control.io, &child.dynamic.control.scope);
+            let end = end.flush_streams(child.io(), child.scope());
             let end = convert_own_stop(end, &child.session.root);
             let done = end.done(child);
             let receipt =
@@ -122,7 +122,7 @@ where
                     elapsed_ms,
                     outcome,
                 };
-                surface.emit(Surfaced::Done(done), &child.dynamic.control.scope);
+                surface.emit(Surfaced::Done(done), child.scope());
             }
         })
         .inspect_err(|_| handle.claim_and_stop())?;

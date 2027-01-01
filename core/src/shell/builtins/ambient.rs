@@ -27,8 +27,6 @@ pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
 pub(super) fn env(shell: &Shell) -> Value {
     Value::map(
         shell
-            .dynamic
-            .ambient
             .env_overrides()
             .visible(&shell.dynamic.ambient.grants)
             .map(|(k, v)| (k, Value::string(v))),

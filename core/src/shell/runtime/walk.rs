@@ -42,7 +42,7 @@ impl Shell {
         }
         let region = self.dynamic.ambient.grants.read_region(self.baseline());
         Ok(Some(AdmittedWalk {
-            entries: walk(&root).entries(region, self.dynamic.control.scope.clone()),
+            entries: walk(&root).entries(region, self.scope().clone()),
             spelled,
             who,
         }))

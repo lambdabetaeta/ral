@@ -12,6 +12,14 @@ A frame's scope follows the algebraic handler equation: the nearest matching fra
 - **Self-masking.** The arm's own frame and the frames nearer the call are hidden. An arm can add frames of its own, but the caller's nearer frames cannot intercept its commands. An arm can forward `git` with `git ...$args` without reaching itself ([[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]). The caller's ambient state remains in force so forwarded text arguments, including relative paths, retain their meaning ([[design/scoping|scoping]]).
 - **Tail-resumptive.** An arm's return supplies the intercepted operation's result and the body continues once. There is no first-class `resume`.
 
+An arm runs where the operation stands, under the grants and streams of that place, and a `try` between it and the `within` catches its failure. The scope itself is a change of `ψ` with no frame, which is why it costs nothing at the tail and passes a λ by ([[internals/evaluator-machine#The meaning|the three laws]]).
+
+## Handlers are not frames of `K`
+
+- The textbook machine has them there, since a handler has a return clause to run and a `k` to capture. A `within` has neither: its equation passes `κ` on as it is.
+- `K` is not the whole continuation: a worker, a stage and a `fold-lines` callback begin with an empty one and still inherit handlers.
+- A block does not capture `ψ.handlers`: `within` could not then intercept a command in a function defined elsewhere, which is what it is for.
+
 ## Why no continuation is reified
 
 - Zero-shot resumption is `fail`: an arm that fails aborts the body and is an ordinary failure ([[design/failure|failure]]).

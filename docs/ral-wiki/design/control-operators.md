@@ -1,11 +1,12 @@
 # Control flow is library; nine operators are syntax
 
-**Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Eight scope a runtime extent: `within`, `grant`, `try`, `exits`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
+**Nine forms are syntax because each needs the machine or a worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Eight scope a runtime extent: `within`, `grant`, `try`, `exits`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
 
 - `try` intercepts errors and passes the error record to its handler.
 - `exits` is `try` narrowed to one cause: a status that it lists, handed over as an `Int` ([[design/failure|failure]]). A function over `try` would answer alike, but each failure that it raised again would lose its cause, place and advice.
 - `guard ACQUIRE BODY RELEASE` shields acquisition, installs release before the body's first poll, then releases with the resource and the body's ending. Release observes that ending but cannot consume it; its own halt pre-empts it. Acquisition belongs to the operator: bound by a `let` before the `guard`, a cancellation between the two leaks the resource.
 - `within`, `grant` and `audit` scope handlers and context, capabilities and observation ownership, persisting across tail calls.
+- `within` and `grant` need no frame, but a `dir:` to put back: they set `ψ` for a body, which only the machine can do without a nested run ([[internals/evaluator-machine#The meaning|the meaning]]).
 - `spawn` runs a block on an owned worker. Its optional title is a syntactic operand, not a function's optional argument ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
 - `gather` owns the births under its body's extent: join on return, cancel and drain on halt ([[decisions/261020_gather|gather]]).
 - `use` links a written path under Σ during checking; the linked body runs when evaluated.
@@ -31,7 +32,7 @@ A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming th
 | `audit` | consumes into an `` `err `` outcome | passes, trail dropped | passes, trail dropped |
 | `guard` | runs release shielded, then passes | same | same |
 | capture `!{…}` | passes, noting the bytes it discarded | passes | passes |
-| `within`, `grant`, redirect | undo, pass | undo, pass | undo, pass |
+| `within`, `grant`, redirect | pass; a `dir:` is put back, a staged write dropped | same | same |
 | `gather` | cancels and drains its children, passes | same | same |
 | pipeline collector | folds into its verdict | tears the siblings down, folds | naming one of its stages: consumes; foreign: tears the siblings down, folds |
 | `await`, `race` | re-raises | re-raises | a cancel or timeout struck in the session: the awaiter's failure; any other stop: re-raises |

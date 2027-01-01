@@ -210,8 +210,8 @@ impl Shell {
     /// # Panics
     /// If a machine is running.
     pub fn push_session_capabilities(&mut self, layer: Layer) {
-        self.session_ambient();
-        self.push_layer(layer);
+        self.session_ambient().grants.push(layer);
+        self.audit_deputy_prefixes();
     }
 
     /// Push `grants` for the remainder of the session, peers side by side:

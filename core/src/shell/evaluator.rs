@@ -156,28 +156,26 @@ fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
 /// `source` compiled against `shell`'s session and run as the session.
 #[cfg(test)]
 pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
+    run_source_under(source, &Mooring::adrift(), shell)
+}
+
+#[cfg(test)]
+fn run_source_under(source: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let top = crate::compile::compile_and_typecheck(
         source,
         shell.session_schemes(),
         crate::source::FileId::DUMMY,
         None,
         crate::typecheck::Unit::Script,
-        &shell.dynamic.control.scope.clone(),
+        &shell.scope().clone(),
         &mut |at, written, script| {
-            let mut check = crate::shell::load::Check::under(&shell.dynamic.control.scope);
+            let mut check = crate::shell::load::Check::under(shell.scope());
             crate::shell::load::load_module(at, written, script, &[], &mut check, shell)
                 .map(|(module, _)| module)
         },
     )
     .expect("compile");
-    run_phrases(
-        &top,
-        shell.env.clone(),
-        Mode::Session,
-        &Mooring::adrift(),
-        shell,
-    )
-    .outcome
+    run_phrases(&top, shell.env.clone(), Mode::Session, mooring, shell).outcome
 }
 
 #[cfg(test)]
@@ -191,7 +189,7 @@ mod tests {
             crate::source::FileId::DUMMY,
             None,
             crate::typecheck::Unit::Script,
-            &shell.dynamic.control.scope,
+            shell.scope(),
             &mut crate::compile::no_modules,
         )
         .expect("compile");

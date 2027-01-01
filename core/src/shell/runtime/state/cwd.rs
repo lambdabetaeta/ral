@@ -17,16 +17,6 @@ impl Shell {
         self.cwd = cwd;
     }
 
-    /// Enter a lexical cwd scope without requiring `chdir` authority.
-    pub(crate) fn enter_cwd(&mut self, dir: CwdPath) -> CwdPath {
-        std::mem::replace(&mut self.cwd, dir)
-    }
-
-    /// Put back a cell [`Self::enter_cwd`] saved, undoing every `cd` since.
-    pub(crate) fn restore_cwd(&mut self, saved: CwdPath) {
-        self.cwd = saved;
-    }
-
     /// Move the cwd to the directory `target` names, resolved as every path
     /// builtin resolves (see [`Self::resolve`]): the cwd is where the walk of
     /// it lands.

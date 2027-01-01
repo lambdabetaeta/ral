@@ -169,7 +169,7 @@ fn a_path_folding_to_the_discard_device_is_the_file_it_walks_to() {
     let mut read = String::new();
     Arc::into_inner(reader)
         .expect("its one holder")
-        .interruptible(shell.dynamic.control.scope.clone())
+        .interruptible(shell.scope().clone())
         .read_to_string(&mut read)
         .unwrap();
     assert_eq!(read, "old\n");
@@ -323,6 +323,26 @@ fn shared_output_is_refused_before_opening_stdin() {
     let (result, writes) = run(&mut shell, &redirects);
     assert_shared(result, &writes, text(&log));
     assert!(!log.exists());
+}
+
+/// Windows lets a staged file take its target's place only while no other handle to it is open.
+#[cfg(windows)]
+#[test]
+fn a_write_lands_with_no_handle_but_the_staged_files_own() {
+    let (_dir, root) = scratch();
+    let file = root.join("f");
+    let target = crate::syntax::quote_word(text(&file));
+    for body in [
+        "echo new",
+        "within [env: [:, A: b]] { echo new }",
+        "grant [] { echo new }",
+        "let _ = spawn { return () }\necho new",
+    ] {
+        std::fs::write(&file, "old\n").unwrap();
+        let src = format!("!{{ {body} }} > {target}");
+        crate::shell::evaluator::run_source(&src, &mut core_shell()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new\n", "{body}");
+    }
 }
 
 /// The length a file declares need not be the length it reads.

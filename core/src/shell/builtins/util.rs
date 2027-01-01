@@ -24,10 +24,10 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
 
 /// Resolve stdin to its installed reader, EOF for `Empty`, or an error for a terminal.
 pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io::BufRead>> {
-    if matches!(shell.dynamic.control.io.stdin, Source::Terminal) {
+    if matches!(shell.io().stdin, Source::Terminal) {
         return Err(Error::new(StateFailure::NoByteInput(name.into())).into());
     }
-    let Some(reader) = shell.dynamic.control.io.stdin.reader().map_err(|e| {
+    let Some(reader) = shell.io().stdin.reader().map_err(|e| {
         Error::io(
             IoOperation::Duplicate,
             IoSubject::Stream(StandardStream::Stdin),
@@ -38,7 +38,7 @@ pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io
         return Ok(Box::new(std::io::empty()));
     };
     // Bound to the scope in focus, so a cleanup's reads are masked with it.
-    let reader = reader.interruptible(shell.dynamic.control.scope.clone());
+    let reader = reader.interruptible(shell.scope().clone());
     Ok(Box::new(std::io::BufReader::new(reader)))
 }
 

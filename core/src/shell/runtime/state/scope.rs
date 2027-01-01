@@ -105,8 +105,8 @@ impl Shell {
     /// catch-all, then the argv builtins. A catch-all skips an argv builtin.
     pub(crate) fn lookup_handler(&self, name: &str) -> Option<HandlerLookup> {
         let builtin = self.session.runtime.builtins.argv_builtin(name);
-        let frames = self.dynamic.ambient.handlers.iter().rev();
-        let arm = frames.enumerate().find_map(|(hidden, frame)| {
+        let handlers = &self.dynamic.ambient.handlers;
+        let arm = handlers.iter().enumerate().rev().find_map(|(at, frame)| {
             let named = frame.arms().iter().find(|(bound, _)| bound == name);
             let thunk = match (named, builtin) {
                 (Some((_, thunk)), _) => thunk,
@@ -116,7 +116,11 @@ impl Shell {
             Some(HandlerLookup::Arm {
                 thunk: thunk.clone(),
                 catch_all: named.is_none(),
-                depth: hidden + 1,
+                outer: {
+                    let mut outer = handlers.clone();
+                    outer.truncate(at);
+                    outer
+                },
             })
         });
         arm.or_else(|| builtin.cloned().map(HandlerLookup::ArgvBuiltin))

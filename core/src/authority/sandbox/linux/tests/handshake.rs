@@ -163,7 +163,7 @@ fn what_a_confined_command_left_in_its_group_ends_with_it() {
     let script = "{ printf M; exec sleep 30; } & read -r _ <&1";
     let shell = crate::test_helper::core_shell();
     let spawned = confined_sh(&env, &policy, script, Ownership::Kept, theirs)
-        .spawn(&shell.dynamic.control.scope)
+        .spawn(shell.scope())
         .expect("spawn the confined sh");
     ours.expect(b'M').expect("the leftover must start");
     ours.release_line().expect("the command is cued");

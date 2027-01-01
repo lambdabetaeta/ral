@@ -19,12 +19,12 @@ const CLEAR_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 /// `ESC c` (RIS): a terminal reset that leaves stty modes untouched.
 const RESET_SEQ: &[u8] = b"\x1bc";
 
-pub(super) fn builtin_clear(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_clear(_args: &[Value], shell: &Shell) -> Settled<Value> {
     shell.write_stdout(CLEAR_SEQ)?;
     Ok(Value::UNIT)
 }
 
-pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
+pub(super) fn builtin_reset(_args: &[Value], shell: &Shell) -> Settled<Value> {
     shell.write_stdout(RESET_SEQ)?;
     Ok(Value::UNIT)
 }
@@ -113,7 +113,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .try_clone()
         .and_then(|tty| {
             let tty = Sink::File(Arc::new(tty));
-            Ok(tty.write_under(&shell.dynamic.control.scope, question.as_bytes())?)
+            Ok(tty.write_under(shell.scope(), question.as_bytes())?)
         })
         .map_err(|e| match e.downcast::<Cancellation>() {
             Ok(stop) => Break::from(stop),
@@ -124,7 +124,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
     let mut line = terminal
         .input
         .try_clone()
-        .and_then(|input| read_answer(input, &shell.dynamic.control.scope))
+        .and_then(|input| read_answer(input, shell.scope()))
         .map_err(|e| read_failure(e, IoSubject::Terminal, "ask"))?;
     if line.is_empty() {
         return Err(Error::new(StateFailure::TerminalEof).into());

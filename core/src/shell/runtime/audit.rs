@@ -51,6 +51,15 @@ impl Audit {
         }
     }
 
+    /// Go back to what [`Self::active_policy`] read: a trail opened since is closed, and one
+    /// open then keeps what it has seen.
+    pub(crate) fn rewind(&mut self, policy: Option<CapturePolicy>) {
+        match policy {
+            Some(policy) => self.capture = policy,
+            None => *self = Self::default(),
+        }
+    }
+
     /// Append an observation if a trail is open.
     pub fn push(&mut self, obs: Observation) {
         if let Some(trail) = self.trail.as_mut() {

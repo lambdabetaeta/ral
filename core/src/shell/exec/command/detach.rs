@@ -28,7 +28,7 @@ pub(in crate::shell) fn detach(
         let pid = command
             .called_with(argv)?
             .prepare(Ownership::Surrendered, shell)?
-            .detach(&shell.dynamic.control.scope)?;
+            .detach(shell.scope())?;
         Ok(Value::from_datum(Receipt {
             pid,
             desc: desc.into(),

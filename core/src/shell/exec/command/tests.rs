@@ -724,12 +724,12 @@ mod foreground {
                     .expect("permit");
                 let placement = Placement::Foreground(permit.loan_source().capture());
                 let io = Connection::new(
-                    shell.dynamic.control.io.stdin.offered(placement.input()),
-                    &shell.dynamic.control.io.stdout,
+                    shell.io().stdin.offered(placement.input()),
+                    &shell.io().stdout,
                     &stderr,
                 )
                 .expect("connection");
-                let scope = shell.dynamic.control.scope.clone();
+                let scope = shell.scope().clone();
                 let (tx, rx) = mpsc::channel();
                 let worker = std::thread::spawn(move || {
                     let started = command.start(io, placement, &scope);
@@ -837,13 +837,13 @@ mod process {
             let started = judge(&mut shell, &[]).start(
                 Connection::new(&Source::Empty, &Sink::Stdout, &Sink::Stderr).unwrap(),
                 Placement::Inherit,
-                &shell.dynamic.control.scope,
+                shell.scope(),
             );
             let Err(failure) = started else {
                 panic!("a stop in force must refuse the start")
             };
             assert_eq!(
-                failure.settle(&shell.dynamic.control.scope).to_string(),
+                failure.settle(shell.scope()).to_string(),
                 CancelCause::Cancelled.message()
             );
         }
@@ -1048,9 +1048,9 @@ mod process {
                         .start(
                             Connection::new(&Source::Empty, &Sink::Stdout, &Sink::Stderr).unwrap(),
                             placement,
-                            &shell.dynamic.control.scope,
+                            shell.scope(),
                         )
-                        .map_err(|failure| failure.settle(&shell.dynamic.control.scope)),
+                        .map_err(|failure| failure.settle(shell.scope())),
                 )
             })
         }
