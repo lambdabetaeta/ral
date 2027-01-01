@@ -53,9 +53,9 @@ pub(super) fn flatten(image: SessionImage, grant: &SpawnGrant) -> Flat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum NodeKey {
     Env(NonZeroUsize),
-    /// `0` keys the empty list (`None`); every non-empty list uses its `Arc` address.
+    /// `0` keys the empty list; every other list uses its allocation's address.
     List(usize),
-    /// `0` keys the empty map (`None`); every non-empty map uses its `Arc` address.
+    /// `0` keys the empty map; every other map uses its allocation's address.
     Map(usize),
 }
 

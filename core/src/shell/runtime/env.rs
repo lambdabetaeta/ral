@@ -1,13 +1,13 @@
 //! [`Env`], the finite map a thunk captures.
 
 use super::Value;
+use super::shared::Shared;
 use crate::ir::Occ;
 use crate::syntax::Name;
 use crate::ty::Scheme;
 use either::Either;
 use rustc_hash::FxBuildHasher;
 use std::sync::Arc;
-use triomphe::ThinArc;
 
 /// A value and its scheme are installed together.
 #[derive(Debug, Clone)]
@@ -20,29 +20,14 @@ type LargeMap =
     imbl::GenericHashMap<Name, Binding, FxBuildHasher, imbl::shared_ptr::DefaultSharedPtr>;
 const SMALL: usize = 8;
 
-#[derive(Debug, Clone)]
-enum Entries {
-    Empty,
-    /// Sorted by name, distinct, one allocation, length in the header.
-    Small(ThinArc<(), (Name, Binding)>),
-    Large(Arc<LargeMap>),
-}
-impl Entries {
-    fn parts(&self) -> Either<&[(Name, Binding)], &LargeMap> {
-        match self {
-            Self::Empty => Either::Left(&[]),
-            Self::Small(entries) => Either::Left(&entries.slice),
-            Self::Large(entries) => Either::Right(entries),
-        }
-    }
-}
+/// Sorted by name and distinct in a block.
+type Entries = Shared<(Name, Binding), LargeMap>;
+
 fn small_or_large(entries: Vec<(Name, Binding)>) -> Entries {
-    if entries.is_empty() {
-        Entries::Empty
-    } else if entries.len() > SMALL {
-        Entries::Large(Arc::new(entries.into_iter().collect()))
+    if entries.len() > SMALL {
+        Shared::Tree(Arc::new(entries.into_iter().collect()))
     } else {
-        Entries::Small(ThinArc::from_header_and_iter((), entries.into_iter()))
+        Shared::block(entries.into_iter())
     }
 }
 
@@ -52,19 +37,13 @@ pub struct Env(Entries);
 const _: () = assert!(std::mem::size_of::<Env>() <= 16, "Env must fit in 16 bytes");
 
 impl Env {
-    pub const EMPTY: Self = Self(Entries::Empty);
+    pub const EMPTY: Self = Self(Shared::Empty);
     pub fn new() -> Self {
         Self::EMPTY
     }
 
-    /// The allocation's identity while it lives; `None` for ∅.
     pub(crate) fn addr(&self) -> Option<std::num::NonZeroUsize> {
-        let addr = match &self.0 {
-            Entries::Empty => return None,
-            Entries::Small(entries) => entries.slice.as_ptr().addr(),
-            Entries::Large(entries) => Arc::as_ptr(entries).addr(),
-        };
-        std::num::NonZeroUsize::new(addr)
+        self.0.addr()
     }
     /// Refused with the index of the first name bound again.
     pub(crate) fn from_bindings(mut bindings: Vec<(Name, Binding)>) -> Result<Self, usize> {
@@ -77,10 +56,7 @@ impl Env {
     }
 
     pub(crate) fn len(&self) -> usize {
-        match self.0.parts() {
-            Either::Left(entries) => entries.len(),
-            Either::Right(entries) => entries.len(),
-        }
+        self.0.parts().either(<[_]>::len, LargeMap::len)
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
@@ -110,15 +86,12 @@ impl Env {
                     .cloned()
                     .chain(std::iter::once((name, binding)))
                     .chain(a[j..].iter().cloned());
-                // ThinArc requires ExactSizeIterator; Chain has only a size hint.
-                self.0 = Entries::Small(ThinArc::from_header_and_iter(
-                    (),
-                    (0..len).map(|_| {
-                        entries
-                            .next()
-                            .expect("the binding splice has its computed length")
-                    }),
-                ));
+                // A block requires ExactSizeIterator; Chain has only a size hint.
+                self.0 = Shared::block((0..len).map(|_| {
+                    entries
+                        .next()
+                        .expect("the binding splice has its computed length")
+                }));
                 return;
             }
         }
@@ -142,7 +115,7 @@ impl Env {
                 self.0 = small_or_large(merged);
             }
             Either::Right(_) => {
-                let Entries::Large(map) = &mut self.0 else {
+                let Shared::Tree(map) = &mut self.0 else {
                     unreachable!("large entries")
                 };
                 let map = Arc::make_mut(map);
@@ -162,13 +135,13 @@ impl Env {
                 Some(binding.value)
             }
             Either::Right(_) => {
-                let Entries::Large(map) = &mut self.0 else {
+                let Shared::Tree(map) = &mut self.0 else {
                     unreachable!("large entries")
                 };
                 let map = Arc::make_mut(map);
                 let value = map.remove(name)?.value;
                 if map.is_empty() {
-                    self.0 = Entries::Empty;
+                    self.0 = Shared::Empty;
                 }
                 Some(value)
             }
@@ -189,24 +162,15 @@ impl Env {
         self.iter().map(|(name, _)| name)
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Name, &Binding)> {
-        match self.0.parts() {
-            Either::Left(entries) => {
-                Either::Left(entries.iter().map(|(name, binding)| (name, binding)))
-            }
-            Either::Right(entries) => Either::Right(entries.iter()),
-        }
+        self.0.parts().map_either(
+            |block| block.iter().map(|(name, binding)| (name, binding)),
+            LargeMap::iter,
+        )
     }
     /// Whether both are one allocation (or both ∅).
     #[cfg(test)]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Entries::Empty, Entries::Empty) => true,
-            (Entries::Small(a), Entries::Small(b)) => {
-                std::ptr::eq(&raw const a.slice, &raw const b.slice)
-            }
-            (Entries::Large(a), Entries::Large(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
+        self.0.addr() == other.0.addr()
     }
 }
 impl Default for Env {

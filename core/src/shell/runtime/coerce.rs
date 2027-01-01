@@ -27,7 +27,7 @@ impl Value {
     /// `self` is not a `String`.
     pub fn as_str(&self, ctx: &str) -> Result<&str, Error> {
         match self.view() {
-            View::String(s) => Ok(s.as_str()),
+            View::String(s) => Ok(s),
             _ => Err(self.expected(ctx, ValueShape::String)),
         }
     }

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8bf3ec042
+generated_at_commit: bcb49aa32
 generated_at_date: 2027-01-01
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
@@ -17,8 +17,8 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
   - `data/json/raw.rs` — a value crosses as the list of its tokens: `[1, \`ok]` is `[{"list":2},{"int":1},{"bare":"ok"}]`, bytes are base64 and a float is its bits. `RawDatum<T>` is such a list as it arrived; `validate` refuses it at the token that does not fit, or reads a `T`. `FOValue`'s serde is this list.
   - `data/json/de.rs` — the structural decoder. It reports what a type's own reader refuses as `DecodeCause::Refused` at its path.
   - `data/json/write.rs` — `write` drives `serde_json`'s formatter from data tokens for a user, in a `JsonDialect`: `Codec` (`to-json`), `Legible` (`--audit`) or `Conventional` (exarch's headless result).
-  - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
-- `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite value as sent is `DecodeCause::FiniteBits`).
+  - `data/json/user.rs` — `read_as`, any JSON document as data, which `from-json`, `from-json-at` and `from-jsonl` build as a `Value` directly; `read` is its `FOValue` form.
+- `data/bytes.rs`, `data/byte_encoding.rs`, `data/finite.rs` — `Bytes` (base64 in JSON) and `Finite`, a float that is neither NaN nor infinite by type (a non-finite value as sent is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed string pastes back as itself ([[map/core/syntax|syntax]]). `max_string` elides the middle of a string or bytes wherever it stands, a tag's payload included; the REPL and exarch write a bare string or bytes themselves, whole.
 - Conversion between `Value` and `FOValue` lives in `shell/runtime/value/first_order.rs` ([[map/core/shell-state|shell-state]]).
 

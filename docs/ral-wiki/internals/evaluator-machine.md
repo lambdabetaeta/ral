@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 8bf3ec042
+verified_at_commit: bcb49aa32
 verified_at_date: 2027-01-01
 anchors: [Machine, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Elim, Frame, Dynamic, Value::close, run_phrases, NESTED_MACHINE_LIMIT]
 ---
@@ -139,8 +139,8 @@ next_arg(K)         = fail unapplied-function   otherwise
   `Value::thunk_node` restrict `ρ` to `occ` at formation, and names under a
   thunk resolve `ρ` then `Σ` when it runs. Lists, maps and variants hold
   evaluated `Value`s directly and carry no environment.
-- `Env::EMPTY` is refcount-free; small environments are `ThinArc`. Compiled
-  bounds: `Env ≤ 16`, `Value ≤ 48` bytes.
+- `Env::EMPTY` allocates nothing; a small environment is one `ThinArc` block.
+  Compiled bounds: `Env ≤ 16`, `Value ≤ 32` bytes.
 - No sink, cwd, handler stack, worker ownership or lease enters a capture:
   forcing restores bindings, not shell state ([[design/scoping|scoping]]).
 - A same-thread block or function runs in the caller's shell, never a copy

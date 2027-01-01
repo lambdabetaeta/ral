@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c574e5272
-generated_at_date: 2026-12-28
+generated_at_commit: bcb49aa32
+generated_at_date: 2027-01-01
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---
 
@@ -18,4 +18,4 @@ Finite declaration types (`Ty`, `Row`, `CompTy`) are handles over `TyNode`, `Row
 - `ty/typed.rs` — `Typed`, a `Datum` with a ral type; includes the leaf implementations, such as `UnsignedInt<u64>` and `UnsignedInt<usize>` ([[map/core/transport|transport]]).
 - `ty/fmt.rs` — the one renderer, over `Nodes`: `show(nodes, roots)` prints several roots with shared variables named once; `Display for Scheme` adds the `∀` prefix.
 
-`Str`, the shared immutable string, is `data::Str` in `core/src/data/string.rs`. Runtime admission walks a `Site` against the value in `shell/runtime/admit.rs` ([[map/core/shell-state|shell-state]]). Inference over these types is [[internals/type-inference|type-inference]].
+`Str`, the shared immutable string, is `data::Str` in `core/src/data.rs`, an `Arc<str>` as `Name` is. Runtime admission walks a `Site` against the value in `shell/runtime/admit.rs` ([[map/core/shell-state|shell-state]]). Inference over these types is [[internals/type-inference|type-inference]].

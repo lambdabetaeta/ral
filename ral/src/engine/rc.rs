@@ -188,7 +188,7 @@ fn decode_theme(pairs: MapRef<'_>) -> Result<OutputTheme, String> {
                 theme.value_color = None;
             }
             ("value-color", View::String(s)) => {
-                let color = named_color(s.as_str()).map(str::to_owned).ok_or_else(|| {
+                let color = named_color(s).map(str::to_owned).ok_or_else(|| {
                     format!(
                         "{} must be one of black, red, green, \
                          yellow, blue, magenta, cyan, white, or none; got '{s}'",

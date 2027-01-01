@@ -7,18 +7,20 @@ pub mod datum;
 mod finite;
 pub mod json;
 pub mod print;
-mod string;
 pub mod token;
 
 pub use bytes::Bytes;
 pub use finite::Finite;
-pub use string::Str;
 pub use token::{Token, Tokens};
 
 use crate::data::datum::Datum;
 use crate::text::plural;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use thiserror::Error;
+
+/// An immutable string, shared on clone.
+pub type Str = Arc<str>;
 
 /// A first-order ral value.
 #[derive(Default)]

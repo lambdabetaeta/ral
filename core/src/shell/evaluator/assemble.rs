@@ -59,33 +59,34 @@ pub(super) fn eval_map(
     };
     let mut seen = HashSet::new();
     let mut duplicate = None;
-    let mut map = imbl::OrdMap::new();
+    let mut map = Value::EMPTY_MAP;
     for entry in entries {
-        match entry {
+        let View::Map(laid) = map.view() else {
+            unreachable!("the accumulator is a map")
+        };
+        map = match entry {
             Keyed::Entry(key, value) => {
                 let formed = close(key)?;
                 let View::String(label) = formed.view() else {
                     return Err(Break::from(formed.expected("map", ValueShape::String))
                         .locate("map", key.span, shell));
                 };
-                let label: Name = label.as_str().into();
+                let label = label.clone();
                 if !seen.insert(label.clone()) && duplicate.is_none() {
                     duplicate = Some((label.clone(), key.span));
                 }
-                map.insert(label, close(value)?);
+                laid.insert_many([(label, close(value)?)])
             }
-            Keyed::Spread(value) => {
-                map = close(value)?
-                    .as_map("spread")
-                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?
-                    .laid_over(map);
-            }
-        }
+            Keyed::Spread(value) => close(value)?
+                .as_map("spread")
+                .map_err(|error| Break::from(error).locate("map", value.span, shell))?
+                .laid_over(laid),
+        };
     }
     if let Some((label, span)) = duplicate {
         let failure = EvalFailure::DuplicateMapKey(label.to_string());
         let error = Error::new(failure);
         return Err(Break::from(error).locate("map", span, shell));
     }
-    Ok(Value::from_map(map))
+    Ok(map)
 }

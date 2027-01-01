@@ -148,7 +148,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-text-lives-as-long-as-a-block-or-an-error-of-it|a-text-lives-as-long-as-a-block-or-an-error-of-it]] — The source registry forgets a text only when no block and no error holds it and no machine is running.
 - [[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]] — A ral record decoded into a fixed host shape has exactly that shape's keys; a missing, duplicate or unknown key is refused.
 - [[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]] — A value whose result is thrown away, a non-tail part of a sequence or the program itself, must be a computation ready to run, not a function.
-- [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]] — Dropping a persistent collection releases a shared node or chunk by reference count without walking its contents.
+- [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]] — Dropping a persistent collection releases a shared block, node or chunk by reference count without walking its contents.
 - [[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]] — A unification that fails rolls back every slot write, so the type graph is exactly as before the equation.
 - [[invariants/a-frame-is-work-that-remains|a-frame-is-work-that-remains]] — The machine's stack holds a frame only where a value or a break has work left to do.
 - [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]] — Every name with a first-class `$name` form takes a fixed number of value arguments: no variadic application and no defaulted parameter.

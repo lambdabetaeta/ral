@@ -19,7 +19,7 @@ impl Printable for Value {
             View::Bool(b) => Shape::Atom(if b { "true" } else { "false" }),
             View::Int(n) => Shape::Number(n.to_string()),
             View::Float(x) => Shape::Number(x.to_string()),
-            View::String(s) => Shape::String(s.as_str()),
+            View::String(s) => Shape::String(s),
             View::Bytes(b) => Shape::Bytes(b),
             View::List(items) => Shape::List {
                 len: items.len(),

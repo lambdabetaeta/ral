@@ -109,7 +109,7 @@ impl Generator {
             CompKind::Force(value) => {
                 let (ty, node) = this.val(value, None);
                 let operator = args.first().is_some_and(
-                    |arg| matches!(&arg.item, Val::String(word) if is_operator_word(word.as_str())),
+                    |arg| matches!(&arg.item, Val::String(word) if is_operator_word(word)),
                 );
                 let why = Reason::Head {
                     name: None,

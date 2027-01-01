@@ -51,7 +51,7 @@ fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<Value, Error> {
         evaluation(EvalFailure::MissingEntry {
             kind,
             key: key.into(),
-            available: map.keys().map(str::to_owned).collect(),
+            available: map.keys().map(ToString::to_string).collect(),
         })
     })
 }
@@ -87,13 +87,19 @@ pub(crate) fn eval_prim(
         Prim::Update { base, fields } => assemble::eval_update(base, fields, &env, sig)?,
         Prim::List(elems) => assemble::eval_list(elems, &env, sig)?,
         Prim::Map(entries) => assemble::eval_map(entries, &env, shell)?,
-        Prim::Render(value) => Value::string(render(&Value::close(value, &env, sig)?)?),
+        Prim::Render(value) => render(Value::close(value, &env, sig)?)?,
         Prim::Concat(parts) => {
-            let mut text = String::new();
-            for value in parts {
-                text.push_str(Value::close(value, &env, sig)?.as_str("concat")?);
+            if let [part] = &parts[..] {
+                let value = Value::close(part, &env, sig)?;
+                value.as_str("concat")?;
+                value
+            } else {
+                let mut text = String::new();
+                for value in parts {
+                    text.push_str(Value::close(value, &env, sig)?.as_str("concat")?);
+                }
+                Value::string(text)
             }
-            Value::string(text)
         }
         Prim::Decode(value) => {
             let value = Value::close(value, &env, sig)?;
@@ -115,8 +121,13 @@ pub(crate) fn eval_prim(
     })
 }
 
-fn render(value: &Value) -> Result<String, Error> {
-    (value.scalar_text()).ok_or_else(|| value.expected("interpolation", Kind::Scalar))
+/// A scalar as text; a string is its own.
+fn render(value: Value) -> Result<Value, Error> {
+    if let View::String(_) = value.view() {
+        return Ok(value);
+    }
+    (value.scalar_text().map(Value::string))
+        .ok_or_else(|| value.expected("interpolation", Kind::Scalar))
 }
 
 /// Boolean negation; rejects any other operand type.
@@ -292,7 +303,6 @@ mod tests {
         let (one, text) = (Value::int(1), Value::string("b"));
         let block = crate::shell::runtime::block_over(&Env::new());
         let modulo = |l, r| arithmetic(l, ArithOp::Mod, r);
-        let shown = |value: &Value| render(value).map(Value::string);
         for (refused, why) in [
             (
                 field(&text, "a"),
@@ -319,7 +329,7 @@ mod tests {
                 "arithmetic was given the string \"b\" where the type checker promised an integer or a float",
             ),
             (
-                shown(&block),
+                render(block),
                 "interpolation was given a block where the type checker promised a boolean, an integer, a float or a string",
             ),
         ] {

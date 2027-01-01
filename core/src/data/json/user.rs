@@ -2,7 +2,7 @@
 
 use super::JsonRef;
 use super::syntax::JsonKind;
-use crate::data::token::assemble;
+use crate::data::token::{Assemble, assemble};
 use crate::data::{FOValue, Finite, Token};
 use crate::fact::{CodecJsonNumberFailure, JsonValueNumberCause};
 
@@ -15,6 +15,11 @@ use crate::fact::{CodecJsonNumberFailure, JsonValueNumberCause};
 /// # Panics
 /// Never: a parsed number node keeps its text.
 pub fn read(root: JsonRef<'_, '_>) -> Result<FOValue, CodecJsonNumberFailure> {
+    read_as(root)
+}
+
+/// [`read`], building a `T` directly; a repeated key is as `T::map` takes it.
+pub(crate) fn read_as<T: Assemble>(root: JsonRef<'_, '_>) -> Result<T, CodecJsonNumberFailure> {
     enum Pending<'d, 'a> {
         Node(JsonRef<'d, 'a>),
         Key(&'d str),

@@ -1,7 +1,10 @@
 //! Persistent lists: one-layer views and operations over `imbl::Vector<Value>`.
 
 use super::{Repr, Value};
-use std::sync::{Arc, LazyLock};
+use crate::shell::runtime::shared::Shared;
+use either::Either;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 type Items = imbl::Vector<Value>;
 
@@ -9,57 +12,58 @@ type Items = imbl::Vector<Value>;
 /// `imbl::Vector::append`'s relaxed-RRB tree degradation on repeated small appends.
 const SMALL_CONCAT: usize = 64;
 
-static EMPTY: LazyLock<Items> = LazyLock::new(Items::new);
-
 /// A borrowed view of a list value.
 #[derive(Debug, Clone, Copy)]
-pub struct ListRef<'a>(Option<&'a Arc<Items>>);
+pub struct ListRef<'a>(&'a Shared<Value, Items>);
 
 impl Value {
     pub fn list(items: Vec<Self>) -> Self {
         Self::from_vec(items.into_iter().collect())
     }
 
+    /// Below 64 a block; from 64, which fills a node, a tree.
     pub(crate) fn from_vec(items: Items) -> Self {
-        if items.is_empty() {
-            Self::EMPTY_LIST
+        Self(Repr::List(if items.len() < 64 {
+            Shared::block(items.into_iter())
         } else {
-            Self(Repr::List(Some(Arc::new(items))))
-        }
+            Shared::Tree(Arc::new(items))
+        }))
     }
 }
 
 impl<'a> ListRef<'a> {
-    pub(super) fn new(items: Option<&'a Arc<Items>>) -> Self {
+    pub(super) fn new(items: &'a Shared<Value, Items>) -> Self {
         Self(items)
     }
 
     pub fn len(self) -> usize {
-        self.0.map_or(0, |items| items.len())
+        self.0.parts().either(<[_]>::len, Items::len)
     }
 
     pub fn is_empty(self) -> bool {
-        self.0.is_none()
+        matches!(self.0, Shared::Empty)
     }
 
     pub fn get(self, index: usize) -> Option<&'a Value> {
-        self.0?.get(index)
+        self.0
+            .parts()
+            .either(|block| block.get(index), |tree| tree.get(index))
     }
 
     pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a Value> + ExactSizeIterator {
-        self.0.map_or(&*EMPTY, Arc::as_ref).iter()
+        self.0.parts().map_either(<[_]>::iter, Items::iter)
     }
 
     /// `[head, ...self]`, amortized O(1).
     pub fn cons(self, head: Value) -> Value {
-        let mut items = self.0.map_or_else(Items::new, |v| (**v).clone());
+        let mut items = self.0.tree();
         items.push_front(head);
         Value::from_vec(items)
     }
 
     /// `[...self, last]`, amortized O(1).
     pub fn snoc(self, last: Value) -> Value {
-        let mut items = self.0.map_or_else(Items::new, |v| (**v).clone());
+        let mut items = self.0.tree();
         items.push_back(last);
         Value::from_vec(items)
     }
@@ -67,27 +71,27 @@ impl<'a> ListRef<'a> {
     /// `[...self, ...other]`: O(1) when either side is empty, pushes the smaller
     /// side element-by-element when `min(M, N) <= 64`, otherwise `imbl::Vector::append`.
     pub fn concat(self, other: ListRef<'_>) -> Value {
-        let Some(left) = self.0 else {
+        if self.is_empty() {
             return other.to_value();
-        };
-        let Some(right) = other.0 else {
+        }
+        if other.is_empty() {
             return self.to_value();
-        };
-        if right.len() <= left.len() && right.len() <= SMALL_CONCAT {
-            let mut items = (**left).clone();
-            for elem in right.iter() {
+        }
+        if other.len() <= self.len() && other.len() <= SMALL_CONCAT {
+            let mut items = self.0.tree();
+            for elem in other.iter() {
                 items.push_back(elem.clone());
             }
             Value::from_vec(items)
-        } else if left.len() <= SMALL_CONCAT {
-            let mut items = (**right).clone();
-            for elem in left.iter().rev() {
+        } else if self.len() <= SMALL_CONCAT {
+            let mut items = other.0.tree();
+            for elem in self.iter().rev() {
                 items.push_front(elem.clone());
             }
             Value::from_vec(items)
         } else {
-            let mut items = (**left).clone();
-            items.append((**right).clone());
+            let mut items = self.0.tree();
+            items.append(other.0.tree());
             Value::from_vec(items)
         }
     }
@@ -97,22 +101,20 @@ impl<'a> ListRef<'a> {
         if from == 0 {
             return self.to_value();
         }
-        let Some(items) = self.0 else {
-            return Value::EMPTY_LIST;
-        };
-        if from >= items.len() {
-            Value::EMPTY_LIST
-        } else {
-            Value::from_vec(items.skip(from))
+        match self.0.parts() {
+            Either::Left(block) => {
+                Value(Repr::List(Shared::block(block.iter().skip(from).cloned())))
+            }
+            Either::Right(tree) => Value::from_vec(tree.skip(from)),
         }
     }
 
     pub fn to_value(self) -> Value {
-        Value(Repr::List(self.0.cloned()))
+        Value(Repr::List(self.0.clone()))
     }
 
     pub(crate) fn alloc_addr(self) -> usize {
-        self.0.map_or(0, |arc| Arc::as_ptr(arc).addr())
+        self.0.addr().map_or(0, NonZeroUsize::get)
     }
 }
 
@@ -150,6 +152,32 @@ mod tests {
             assert_eq!(list(&whole).alloc_addr(), addr);
         }
         assert_eq!(list(&list(&xs).suffix(2)).alloc_addr(), 0);
+    }
+
+    /// `value` is `want`: a block below 64, a tree from there on.
+    fn holds(value: &Value, want: std::ops::Range<i64>) {
+        let (items, n) = (list(value), want.end - want.start);
+        assert_eq!(matches!(items.0, Shared::Tree(_)), n >= 64, "{n}");
+        let want = want.map(Some);
+        assert!(items.iter().map(Value::as_int).eq(want.clone()));
+        assert!((items.iter().rev().map(Value::as_int)).eq(want.clone().rev()));
+        assert!((0..items.len()).map(|i| items.get(i)?.as_int()).eq(want));
+        assert!(items.get(items.len()).is_none());
+    }
+
+    /// Grown by one, cut by one, and cut at once.
+    #[test]
+    fn a_short_list_is_a_block_however_it_is_reached() {
+        const TOP: i64 = 165;
+        let (all, mut grown) = (ints(0..TOP), Value::EMPTY_LIST);
+        let mut cut = all.clone();
+        for (from, i) in (0..=TOP).enumerate() {
+            holds(&grown, 0..i);
+            holds(&cut, i..TOP);
+            holds(&list(&all).suffix(from), i..TOP);
+            grown = list(&grown).snoc(Value::int(i));
+            cut = list(&cut).suffix(1);
+        }
     }
 
     #[test]

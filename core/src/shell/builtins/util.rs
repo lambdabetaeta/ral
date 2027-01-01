@@ -104,10 +104,11 @@ pub(crate) fn stdin_lines(
 /// # Errors
 /// The first line that fails.
 pub(crate) fn line_list(lines: impl Iterator<Item = Settled<String>>) -> Settled<Value> {
+    // `imbl` stops at the first `None`; asked again after an error, `lines` may read on.
     let lines = lines
         .map(|line| line.map(Value::string))
-        .collect::<Settled<Vec<_>>>()?;
-    Ok(Value::list(lines))
+        .collect::<Settled<imbl::Vector<_>>>()?;
+    Ok(Value::from_vec(lines))
 }
 
 /// Classify the regex compiler's refusal before rendering it.
@@ -180,5 +181,18 @@ mod tests {
         );
         assert_eq!(error.context(), Some("from-lines"));
         assert_eq!(error.reason, expected.reason);
+    }
+
+    #[test]
+    fn a_line_that_fails_ends_the_reading() {
+        struct Unread;
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("read after the line that failed")
+            }
+        }
+        let input = (&b"one\n\xff\n"[..]).chain(Unread);
+        let lines = read_lines("from-lines", std::io::BufReader::new(input));
+        assert!(matches!(line_list(lines), Err(Break::Error(_))));
     }
 }

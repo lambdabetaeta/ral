@@ -326,9 +326,7 @@ impl Generator {
         let key = match key {
             Key::Label(label) => {
                 let tail = self.u.fresh_row();
-                let row = self
-                    .u
-                    .extend_row(Label::Field(label.as_str().into()), elem, tail);
+                let row = self.u.extend_row(Label::Field(label.clone()), elem, tail);
                 let record = self.u.record(row);
                 self.equate(current_ty, record, &Reason::RecordFieldRead);
                 Key::Label(label.clone())

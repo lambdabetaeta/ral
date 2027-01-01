@@ -12,6 +12,7 @@ use crate::shell::runtime::{
 use crate::data::FOValue;
 use crate::data::json::write::JsonDialect;
 use crate::data::json::{self, JsonDocument, JsonRef, user};
+use crate::syntax::Name;
 use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
 
@@ -139,8 +140,8 @@ fn json_at(name: &str, tokens: &[&str], site: &Site, shell: &Shell) -> Settled<V
         at.push('/');
         at.push_str(&pointer_token(token));
     }
-    let value = user::read(leaf).map_err(|e| refused(JsonValueFailure::Number(e)))?;
-    site.admitted(name, Value::from(value), shell)
+    let value = user::read_as::<Value>(leaf).map_err(|e| refused(JsonValueFailure::Number(e)))?;
+    site.admitted(name, value, shell)
 }
 
 /// Parse each nonblank input line as a JSON document.
@@ -150,7 +151,7 @@ pub(crate) fn builtin_from_jsonl(
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let mut records = Vec::new();
+    let mut records = imbl::Vector::new();
     for (index, line) in super::util::stdin_lines("from-jsonl", shell)?.enumerate() {
         let line = line?;
         // JSON's whitespace, less the LF no line holds.
@@ -169,11 +170,11 @@ pub(crate) fn builtin_from_jsonl(
         };
         let document = JsonDocument::parse(line.as_bytes())
             .map_err(|error| failure(JsonValueFailure::Syntax(error)))?;
-        let value = user::read(document.root())
+        let value = user::read_as::<Value>(document.root())
             .map_err(|error| failure(JsonValueFailure::Number(error)))?;
-        records.push(Value::from(value));
+        records.push_back(value);
     }
-    site.admitted("from-jsonl", Value::list(records), shell)
+    site.admitted("from-jsonl", Value::from_vec(records), shell)
 }
 
 /// CSV cells stay text; the site checks each row's required shape.
@@ -187,7 +188,9 @@ pub(super) fn builtin_from_csv(
     let mut records = csv_records(&text)
         .map_err(|e| Error::invalid("from-csv", e))?
         .into_iter();
-    let headers = records.next().map_or_else(Vec::new, |(_, cells)| cells);
+    let headers = records.next().map_or_else(Vec::new, |(_, cells)| {
+        cells.into_iter().map(Name::from).collect()
+    });
     distinct_columns("from-csv", &headers)?;
     let rows = records
         .map(|(line, cells)| {
@@ -200,7 +203,9 @@ pub(super) fn builtin_from_csv(
                 return Err(Error::invalid("from-csv", ragged));
             }
             let cells = cells.into_iter().map(Value::string);
-            Ok(Value::map(headers.iter().cloned().zip(cells)))
+            Ok(Value::from_map(
+                headers.iter().cloned().zip(cells).collect(),
+            ))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let columns = Value::list(headers.into_iter().map(Value::string).collect());

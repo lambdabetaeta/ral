@@ -3,6 +3,7 @@
 #[cfg(test)]
 use super::Binding;
 use super::Env;
+use super::shared::Shared;
 use crate::builtin::BuiltinEntry;
 use crate::data::print::tag_run;
 use crate::data::{Bytes, Finite, Str};
@@ -26,8 +27,8 @@ pub use map::MapRef;
 pub struct Value(Repr);
 
 const _: () = assert!(
-    std::mem::size_of::<Value>() <= 48,
-    "Value must fit in 48 bytes"
+    std::mem::size_of::<Value>() <= 32,
+    "Value must fit in 32 bytes"
 );
 
 #[derive(Debug, Clone)]
@@ -38,8 +39,8 @@ enum Repr {
     Float(Finite),
     String(Str),
     Bytes(Bytes),
-    List(Option<Arc<imbl::Vector<Value>>>),
-    Map(Option<Arc<imbl::OrdMap<Name, Value>>>),
+    List(Shared<Value, imbl::Vector<Value>>),
+    Map(Shared<(Name, Value), imbl::OrdMap<Name, Value>>),
     /// `None` is the unit payload, so bare tags allocate no `Arc`.
     Variant {
         label: Name,
@@ -59,8 +60,8 @@ static UNIT: Value = Value::UNIT;
 /// Whether dropping `repr` can recurse into nested values.
 fn nests(repr: &Repr) -> bool {
     match repr {
-        Repr::List(Some(_))
-        | Repr::Map(Some(_))
+        Repr::List(Shared::Block(_) | Shared::Tree(_))
+        | Repr::Map(Shared::Block(_) | Shared::Tree(_))
         | Repr::Variant {
             payload: Some(_), ..
         }
@@ -72,8 +73,8 @@ fn nests(repr: &Repr) -> bool {
         | Repr::Float(_)
         | Repr::String(_)
         | Repr::Bytes(_)
-        | Repr::List(None)
-        | Repr::Map(None)
+        | Repr::List(Shared::Empty)
+        | Repr::Map(Shared::Empty)
         | Repr::Variant { payload: None, .. }
         | Repr::Builtin(_)
         | Repr::Handle(Handle::Withheld(_)) => false,
@@ -147,8 +148,8 @@ pub enum View<'a> {
 
 impl Value {
     pub const UNIT: Self = Self(Repr::Unit);
-    pub const EMPTY_LIST: Self = Self(Repr::List(None));
-    pub const EMPTY_MAP: Self = Self(Repr::Map(None));
+    pub const EMPTY_LIST: Self = Self(Repr::List(Shared::Empty));
+    pub const EMPTY_MAP: Self = Self(Repr::Map(Shared::Empty));
 
     pub fn bool(b: bool) -> Self {
         Self(Repr::Bool(b))
@@ -197,8 +198,8 @@ impl Value {
             Repr::Float(f) => View::Float(*f),
             Repr::String(s) => View::String(s),
             Repr::Bytes(b) => View::Bytes(b),
-            Repr::List(items) => View::List(ListRef::new(items.as_ref())),
-            Repr::Map(entries) => View::Map(MapRef::new(entries.as_ref())),
+            Repr::List(items) => View::List(ListRef::new(items)),
+            Repr::Map(entries) => View::Map(MapRef::new(entries)),
             Repr::Variant { label, payload } => View::Variant {
                 label,
                 payload: payload.as_deref().unwrap_or(&UNIT),
@@ -353,7 +354,7 @@ impl Value {
                 }
                 View::Map(entries) => {
                     work.extend(entries.iter().map(|(_, v)| v));
-                    entries.keys().map(str::len).sum::<usize>()
+                    entries.keys().map(|key| key.len()).sum::<usize>()
                 }
                 View::Variant { .. } => unreachable!("the tag spine was peeled above"),
                 View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => 32,

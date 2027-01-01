@@ -159,7 +159,7 @@ fn builtin_view_text(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
             .map(|i| {
                 Value::map(vec![
                     ("line".into(), line_no(i)),
-                    ("text".into(), Value::string(rows[i].clone())),
+                    ("text".into(), Value::string(rows[i].as_str())),
                 ])
             })
             .collect(),
@@ -177,8 +177,8 @@ fn builtin_view_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
             .map(|i| {
                 Value::map(vec![
                     ("line".into(), line_no(i)),
-                    ("hash".into(), Value::string(hashes[i].clone())),
-                    ("text".into(), Value::string(rows[i].clone())),
+                    ("hash".into(), Value::string(hashes[i].as_str())),
+                    ("text".into(), Value::string(rows[i].as_str())),
                 ])
             })
             .collect(),

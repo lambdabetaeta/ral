@@ -236,7 +236,8 @@ mod tests {
     fn decode_knows_the_keys_grant_declares() {
         use crate::authority::grant::value::{AnyWord, Item, Side, Target};
         fn keys(value: &Value) -> Vec<&str> {
-            value.as_map("test").unwrap().keys().collect()
+            let keys = value.as_map("test").unwrap().keys();
+            keys.map(AsRef::as_ref).collect()
         }
         fn offered(table: &Table) -> Vec<&'static str> {
             let mut labels = table.offered();
