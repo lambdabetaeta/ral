@@ -425,8 +425,12 @@ fn an_exarchate_whose_first_post_was_torn_has_nothing_to_resume() {
 fn a_resume_works_in_the_newest_folder_that_a_whole_line_names() {
     let dir = OwnDir::for_test("works-in").unwrap();
     let here = ral_core::test_helper::process_cwd();
-    let [older, newer] = ["older", "newer"]
-        .map(|name| CwdPath::new(dir.create_dir(name).unwrap().path().to_path_buf()).unwrap());
+    // Named without links, as a process's folder is: macOS's TMPDIR holds one.
+    let [older, newer] = ["older", "newer"].map(|name| {
+        let made = dir.create_dir(name).unwrap();
+        let real = ral_core::test_helper::real(made.path());
+        CwdPath::new(real.as_path().into()).unwrap()
+    });
     let sandboxed = |cwd: &CwdPath| {
         LocalControl::Sandboxed(Sandbox {
             cwd: cwd.clone(),
