@@ -2,8 +2,8 @@
 
 use std::process::Command;
 
-/// Stamps `RAL_VERSION`: the workspace's version, with `+<hash>` in a git
-/// checkout; a release tarball's version is already exact.
+/// Stamps `RAL_VERSION`: the workspace's version, with `+<hash>` where git
+/// knows the hash.
 pub fn stamp() {
     // Git's own paths: in a linked worktree `../.git` is no directory, and a path that
     // is not there has cargo run this at every build.

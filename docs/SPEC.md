@@ -3504,7 +3504,7 @@ let t = try { echo ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[
 Γ ⊢c letrec {xi = Mi} in xj : Cj
 ```
 
-A member's text shows arrows and producers through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns. Every member is told them all before any member is checked. A call among members therefore splits between `App` and `App-U` where the callee's text does. Members are generalised together after all are checked.
+A member's text shows arrows and producers through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns. Every member is told them all before any member is checked, and the members of a group are checked in the order written. A call among members therefore splits between `App` and `App-U` where the callee's text does. Members are generalised together after all are checked.
 
 ### 19.7 Branching
 
