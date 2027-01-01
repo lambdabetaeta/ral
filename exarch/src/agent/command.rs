@@ -4,10 +4,11 @@ use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
+use crate::boot::unless_stopped;
 use crate::exarchate::{AgentLog, FollowUp, OfferedItem, OfferedItems};
-use crate::failure::{AgentFailure, ContextFailure, EngineStep};
-use crate::provider::PickByName;
+use crate::failure::{AgentFailure, ContextFailure, EngineStep, RecordingFailure};
 use crate::provider::state::{self, State};
+use crate::provider::{Admission, PickByName};
 use crate::record::{
     AgentCommand, Authored, BirthKind, Cause, FolderChange, Forensic, LocalTranscript,
     ModelSelection, PostId, Unavailable, ViewEvent,
@@ -156,17 +157,26 @@ fn switch_model(
     within: &Scope,
 ) -> Result<(), Unavailable> {
     let policy = &fleet.launch.policy;
-    let writer = body.log.emitter().clone();
-    let admit: crate::provider::Admission =
-        Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
-    let source = &policy.provider_source;
-    let built = source
-        .choice(named)
-        .and_then(|choice| source.build(&choice, &named.tuning, policy.max_tokens, &admit))
-        .and_then(|client| match within.cause() {
-            Some(why) => Err(AgentFailure::OverFirst(why).to_string()),
-            None => Ok(client),
-        });
+    let (writer, scope) = (body.log.emitter().clone(), within.clone());
+    // Read under the writer's lock, where a stop strikes.
+    let admit: Admission = Arc::new(move |_| {
+        let live = writer.with_admission(|| !scope.is_cancelled());
+        (live.map_err(|why| why.failure())?.then_some(())).ok_or(RecordingFailure::Ended)
+    });
+    let (source, pick) = (Arc::clone(&policy.provider_source), named.clone());
+    let cap = policy.max_tokens;
+    // A service has 30 s for each request, which a stop does not wait out.
+    let built = unless_stopped(within, move || {
+        let choice = source.choice(&pick)?;
+        source.build(&choice, &pick.tuning, cap, &admit)
+    });
+    // Asked again: the wait looks only now and then, and a stop may have ended the build.
+    let built = match within.cause() {
+        Some(why) => Err(AgentFailure::OverFirst(why).to_string()),
+        None => built
+            .map_err(|why| format!("no thread to ask its service on: {why}"))
+            .and_then(|built| built.expect("only a stop or a panic leaves the build")),
+    };
     match built {
         Ok(client) => {
             let follow_up = FollowUp::Model(client.selected().clone());

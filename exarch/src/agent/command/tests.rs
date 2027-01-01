@@ -3,10 +3,13 @@ use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
 use crate::exarchate::UserAction;
 use crate::exarchate::{Next, all_commits, commits_after};
+use crate::provider::credential::CredentialStore;
+use crate::provider::fixture::Peer;
 use crate::provider::scripted::Script;
 use crate::provider::state;
 use crate::provider::{
-    Account, Choice, Login, PickByName, ProviderSource, Tuning, UpstreamList, unrecorded,
+    Account, Choice, EXECUTOR, Login, PickByName, ProviderSource, ProviderStores, Tuning,
+    UpstreamList, unrecorded,
 };
 use crate::record::{
     AgentCommand, Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
@@ -16,6 +19,7 @@ use ral_core::own::OwnDir;
 use ral_core::process::{RootCause, SessionScope};
 use ral_core::sync::LockExt as _;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
@@ -234,9 +238,13 @@ mod rewrite;
 
 /// A conversing root whose model commands mint from `scripts`.
 fn minting(scripts: Vec<Script>, max_tokens: Option<u32>) -> Agent {
+    conversing(ProviderSource::scripted(scripts), max_tokens)
+}
+
+fn conversing(source: ProviderSource, max_tokens: Option<u32>) -> Agent {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.policy.provider_source = Arc::new(ProviderSource::scripted(scripts));
+    launch.policy.provider_source = Arc::new(source);
     launch.policy.max_tokens = max_tokens;
     Agent::for_test_with(launch).unwrap()
 }
@@ -299,6 +307,47 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             assert!(is_pick(&recorded, &pick));
         }
     }
+}
+
+#[test]
+fn a_stop_ends_a_switch_that_waits_for_a_silent_service() {
+    let mut peer = EXECUTOR.block_on(Peer::start());
+    let mut account = Account::built_in("openai");
+    account.service.endpoint = format!("{}/v1/", peer.url);
+    account.save("sk-test".into());
+    let mut store = CredentialStore::default();
+    store.declare(account);
+    let source = ProviderSource::Live(ProviderStores::offline_for_test(store));
+    let mut session = conversing(source, None);
+    let old = session.body.client.selected().clone();
+    let pick = PickByName {
+        account: "openai".into(),
+        via: None,
+        ..routed_pick()
+    };
+    let action = UserAction::Command(AgentCommand::Model(pick));
+    let within = SessionScope::default();
+    let began = Instant::now();
+    let (_, _, commits) = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            EXECUTOR.block_on(peer.request());
+            within.cancel(RootCause::Cancelled);
+        });
+        take_within(&mut session, action, &within)
+    });
+    let [commit] = commits.as_slice() else {
+        panic!("one take line: {commits:?}");
+    };
+    assert!(
+        matches!(commit.values().as_slice(), [
+            Record::Control(Control::Taken { .. }),
+            Record::Forensic(Forensic::Error { text }),
+        ] if text == "could not switch to switched-model: stopped before this was done (cancelled)"),
+        "{commit:?}"
+    );
+    assert_eq!(session.body.client.selected(), &old);
+    // Well short of the 30 s that a request has.
+    assert!(began.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
