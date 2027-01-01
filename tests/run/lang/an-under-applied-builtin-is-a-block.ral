@@ -3,7 +3,6 @@ let n = nth $[0]
 echo $n
 echo !{n $[[7, 8]]}
 
-# A native that meets the rest of its arguments across an inner try
-# answers to the outer handler.
-let at = { |i| try { nth $i } { |_| nth $[0] } }
+# A native given all its arguments inside a try answers to that try.
+let at = { |i xs| try { nth $i $xs } { |_| nth $[0] $xs } }
 echo !{try { at $[1] $[[42]] } { |_| return $[77] }}

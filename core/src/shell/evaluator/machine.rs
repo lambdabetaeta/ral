@@ -415,19 +415,16 @@ impl<'m> Stack<'m> {
         Ok(())
     }
 
-    /// A function's next argument, from K: only provenance and `try` frames
-    /// lie between a function and its arguments. Any other frame is left in
+    /// A function's next argument, from K: only provenance frames lie between
+    /// a function and its arguments. Any other frame is left in
     /// place for [`Self::resume`] to unwind.
     fn next_arg(&mut self, shell: &mut Shell) -> Settled<(Value, Option<Span>)> {
         loop {
-            let Some(Frame::CallSite(_) | Frame::Try { .. } | Frame::Arg { .. }) =
-                self.frames.last()
-            else {
+            let Some(Frame::CallSite(_) | Frame::Arg { .. }) = self.frames.last() else {
                 return Err(unapplied_function().into());
             };
             match self.pop_frame() {
                 Some(Frame::CallSite(prev)) => shell.local.audit.restore_site(*prev),
-                Some(Frame::Try { .. }) => {}
                 Some(Frame::Arg { value, span }) => return Ok((value, span)),
                 _ => unreachable!("the top frame was just inspected"),
             }
@@ -1435,17 +1432,11 @@ mod tests {
         assert_eq!(failure.reason, not_a_function(&Value::int(5)).reason);
     }
 
-    /// Wherever a native met its last argument, across a `let` or a `try`, its
-    /// refusal is located at the command that supplied it, outside that `try`,
-    /// and the caller's site is restored.
+    /// Wherever a native met its last argument, its refusal is located at the
+    /// command that supplied it, and the caller's site is restored.
     #[test]
     fn a_natives_refusal_is_located_at_the_command_that_saturates_it() {
-        for source in [
-            "nth $[5] $[[1]]",
-            "let held = nth $[5]\nheld $[[1]]",
-            "let at = { |i| try { nth $i } { |_| nth $[0] } }\nat $[5] $[[1]]",
-            "let at = { try $nth { |_| nth } }\nat $[5] $[[1]]",
-        ] {
+        for source in ["nth $[5] $[[1]]", "let held = nth $[5]\nheld $[[1]]"] {
             let mut shell = core_shell();
             let before = shell.local.audit.call_site().clone();
             let (out, span) = run_spanned(source, &Mooring::adrift(), &mut shell);

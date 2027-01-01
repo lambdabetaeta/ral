@@ -913,12 +913,43 @@ pub(super) fn hint(error: &TypeError) -> Option<String> {
     let kind = &error.kind;
     let lines: Vec<String> = (error.committed.as_ref())
         .and_then(|commitment| commitment_note(commitment, kind))
+        .or_else(|| part_hint(error))
         .or_else(|| guidance(kind, error.reason.as_ref()))
         .into_iter()
         .chain(error.weak.as_ref().map(weak_note))
         .chain((error.unit.as_ref().filter(|_| concerns_unit(kind))).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Whether a part that must be a producer is a function instead.
+fn part_takes_argument(error: &TypeError) -> bool {
+    matches!(error.kind, TypeErrorKind::BlockWaits { .. })
+        || error.whole.as_ref().unwrap_or(&error.kind).is_arity_clash()
+}
+
+fn part_hint(error: &TypeError) -> Option<String> {
+    let Some(Reason::Join { form, .. }) = error.reason else {
+        return None;
+    };
+    let [_, outside] = form.producer_texts()?;
+    part_takes_argument(error).then(|| outside.into())
+}
+
+/// `shape`, what the handler of `form` is, and, where `kind` finds that it
+/// wants more, how to give it that.
+fn handler_hint(form: Join, kind: &TypeErrorKind, shape: &str) -> Option<String> {
+    let [_, outside] = form.producer_texts()?;
+    let wants_more = matches!(kind, TypeErrorKind::CompTyMismatch { types }
+    if matches!(
+        types.root().map(|comp| types[comp].shape),
+        [CompShape::Return(..), CompShape::Fun(..)]
+    ));
+    Some(if wants_more {
+        format!("{shape}; this one wants more: {outside}")
+    } else {
+        shape.into()
+    })
 }
 
 /// Why a shape clash follows from a binding's default, and the ways out.
@@ -1273,7 +1304,13 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
     if !matches!(
         reason,
-        Some(Reason::HandlerParams(_) | Reason::Argument(_) | Reason::Block { .. })
+        Some(
+            Reason::HandlerParams(_)
+                | Reason::Argument(_)
+                | Reason::Block { .. }
+                | Reason::TryHandler
+                | Reason::ExitsHandler
+        )
     ) && let Some(hint) = uncurried_hint(kind)
     {
         return Some(hint);
@@ -1397,20 +1434,22 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::SpawnTitle => {
             Some("a spawn's title is a String naming the work to people".to_string())
         }
-        Reason::TryHandler => Some(
+        Reason::TryHandler => handler_hint(
+            Join::Try,
+            kind,
             "a `try` handler is given the error the body raised, so it has to be a \
-             block of one argument: `try { … } { |e| … }`"
-                .to_string(),
+             block of one argument: `try { … } { |e| … }`",
         ),
         Reason::ExitCodes => Some(
             "`exits` first takes the list of statuses that it catches: \
              `exits [1, 2] { … } { |n| … }`"
                 .to_string(),
         ),
-        Reason::ExitsHandler => Some(
+        Reason::ExitsHandler => handler_hint(
+            Join::Exits,
+            kind,
             "an `exits` handler is given the status that the body ended with, an Int, so \
-             it has to be a block of one argument: `exits [1, 2] { … } { |n| … }`"
-                .to_string(),
+             it has to be a block of one argument: `exits [1, 2] { … } { |n| … }`",
         ),
         Reason::GuardBody => Some(
             "a `guard` body is given the acquired resource, so it is a block of one \
@@ -2081,6 +2120,12 @@ impl TypeError {
             (TypeErrorKind::ReadAsUnit { .. }, Reason::Join { .. }) => {
                 told.label = "the arms disagree here".into();
             }
+            (TypeErrorKind::CompTyMismatch { .. }, Reason::Join { .. })
+                if part_takes_argument(self)
+                    && let Some(must) = reason.runs() =>
+            {
+                told.headline = format!("{must}, but this one takes an argument");
+            }
             (TypeErrorKind::ArgumentCount { .. }, Reason::Join { form, many }) => {
                 if let (Some(part), Some(TypeErrorKind::CompTyMismatch { types })) =
                     (self.other, &self.whole)
@@ -2481,6 +2526,7 @@ impl Reason {
             Self::ReturnShape => "this block must run".into(),
             Self::PipelineStageShape => "a pipeline stage must run".into(),
             Self::RedirectShape(op) => format!("a block redirected with `{op}` must run"),
+            Self::Join { form, .. } => form.producer_texts()?[0].into(),
             _ => return None,
         })
     }

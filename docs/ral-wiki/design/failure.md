@@ -16,6 +16,7 @@
 
 **`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, site]` and returns `H`'s value. Both outcomes have one type.
 
+- **It handles a producer**, as do `exits` and `?`: body and handler are each `F A`, as in Plotkin and Pretnar. A handler takes over the continuation of a returner. The continuation of a function is an argument, which a failure has no place in, so to handle there is to handle under the λ, and the program writes that: `{ |x| try { f $x } { |e| g $x } }`. A `try` at a function type was judged, three ways, and left. Dropping the `try` as its body takes an argument breaks η. Letting arguments past the frame takes one from beneath it, which is no transition of a CEK machine. Elaborating `try M h` to `λx. try (M x) (λe. h e x)` needs the type, which `retry` does not have, and would leave inference to choose between types of which none is most general.
 - It catches failures and nothing else: `exit` and a stop bypass it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 - No `||` joins commands: it would force a precedence against `?` and `|` for a case `try` covers. The `||` inside `$[…]` is a `Bool` connective that never inspects command success.
 - `attempt` and `retry` are prelude code over `try`; `attempt` discards both result and failure, and `retry` tail-calls its body on the final attempt without `try` so the last failure's typed cause and live span survive untouched.

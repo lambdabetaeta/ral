@@ -323,6 +323,65 @@ fn a_hint_is_specific_to_the_clash() {
 }
 
 #[test]
+fn the_parts_of_a_try_an_exits_and_a_chain_are_producers() {
+    for src in [
+        "try { |x| echo $x } { |_| () }",
+        "let at = { |i| try { nth $i } { |_| nth $[0] } }",
+        "try { echo a } { |_| nth $[0] }",
+        "let f = { |x| echo $x }; try $f { |_| () }",
+        "let h = { |_| nth $[0] }; try { echo a } $h",
+        "{ |f| try { !$f a } { |_| nth $[0] } }",
+        "let at = { |i| exits [1] { nth $i } { |_| nth $[0] } }",
+        "let at = { |i| nth $i ? nth $[0] }",
+        // An argument left out.
+        "try { nth $[0] } { |_| echo b }",
+    ] {
+        let errs = raw_errors(src);
+        assert!(!errs.is_empty(), "{src}");
+        for err in &errs {
+            assert!(
+                (err.hint()).is_some_and(|h| h.contains("take the argument outside")),
+                "{src}: {err:?}"
+            );
+        }
+    }
+    // The context wants a function: it is no demand on the parts.
+    let errs = raw_errors("{ |i| if true { nth $[1] } else { try { nth $i } { |_| nth $[0] } } }");
+    let told = errs
+        .iter()
+        .filter(|err| (err.hint()).is_some_and(|h| h.contains("take the argument outside")));
+    assert_eq!((told.count(), errs.len()), (2, 3), "{errs:?}");
+    // A form's text shows a producer, so a call of it splits in either order.
+    let f = "let f = { |x| g $x }";
+    for g in [
+        "let g = { try { return $upper } { |_| return $f } }",
+        "let g = { within [] { return $f } }",
+    ] {
+        checked(&format!("{f}\n{g}\nf hi"));
+        checked(&format!("{g}\n{f}\nf hi"));
+    }
+    checked("let at = { |i xs| try { nth $i $xs } { |_| nth $[0] $xs } }");
+    checked("let at = { |i xs| exits [1] { nth $i $xs } { |_| nth $[0] $xs } }");
+    checked("let at = { |i xs| nth $i $xs ? nth $[0] $xs }");
+    for (src, name, want) in [
+        (
+            "let t = { |b h| try $b $h }",
+            "t",
+            "∀α ν. {Returns[ν] α} → {[frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] → Returns[ν] α} → Returns[ν] α",
+        ),
+        // A further argument is applied to what `retry` returns (App-U).
+        (
+            "let r = { |b| retry $[2] $b x }",
+            "r",
+            "∀ϕ. {Returns {String → ϕ}} → ϕ",
+        ),
+    ] {
+        let top = checked(src);
+        assert_eq!(scheme(&top, name), want, "{src}");
+    }
+}
+
+#[test]
 fn a_redirects_operand_is_any_scalar() {
     for redirect in ["<", "<<", ">", ">>", ">~", "2>", "2>>"] {
         checked(&format!("let target = 42; echo hi {redirect} $target"));

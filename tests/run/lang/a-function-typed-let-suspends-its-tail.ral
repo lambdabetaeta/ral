@@ -12,7 +12,7 @@ let b = if true { echo chose; add $[1] } else { add $[2] }
 echo bound
 echo !{b $[3]}
 
-# So is a try: its body runs, and fails, under its handler at the call.
-let t = try { echo body-ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[2] }
+# A try takes its argument outside: its body runs, and fails, at the call.
+let t = { |n| try { echo body-ran; fail [status: 1, message: boom]; add $[1] $n } { |e| add $[2] $n } }
 echo bound
 echo !{t $[3]}

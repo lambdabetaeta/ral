@@ -1,6 +1,6 @@
 ---
-verified_at_commit: f3451e433
-verified_at_date: 2026-12-25
+verified_at_commit: 8bf3ec042
+verified_at_date: 2027-01-01
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
@@ -62,16 +62,15 @@ deliver(Err b, φ :: K; σ) = unwound(φ, b, K; σ)
   or release call that finishes at once feeds back into the same loop, never
   into the host stack.
 - **A function takes its arguments from K.** `λ` and a forced builtin call
-  `next_arg`, which crosses only provenance, `try` and `exits` frames:
+  `next_arg`, which crosses only provenance frames:
 
 ```text
 next_arg(CallSite(p) :: K; σ) = next_arg(K; σ ◁ p)       σ ◁ p restores provenance
-next_arg(Try(h) :: K; σ)      = next_arg(K; σ)       and so for Exits(ns, h)
 next_arg(Arg(w) :: K; σ)      = (w, K; σ)
 next_arg(K; σ)                = fail unapplied-function   otherwise (To, any other frame, ε)
 ```
 
-- `unapplied-function` is unreachable on checked IR: `M to x. N` requires
+- `unapplied-function` is unreachable on checked IR: `M to x. N` and `try M h` require
   `M : F A`, so a function meets only an argument frame. A refusal is delivered
   to K as it stands, so the frame in the way unwinds.
 
@@ -213,12 +212,11 @@ unwound(Exits(ns, h), s, K; σ)        = deliver(Err(s), K; σ)        otherwise
   never made a record and raised again.
 
 - The handler `W` is closed to `h` and the body `V` resolved before `Try(h)` is
-  pushed: a literal thunk enters `(M, ρ)` directly, and a builtin short of
-  arguments takes them from K across `Try(h)`. Because `Try(h)` is popped before
-  the handler is entered, it cannot catch its handler's failure; a native
-  crossing an inner `Try` meets the outer handler. `record` is the plain error
-  record, which
-  replaces the error; a returned block runs later, outside the catch.
+  pushed, and a literal thunk enters `(M, ρ)` directly. Body and handler are
+  producers, so no λ and no builtin takes an argument from beneath `Try(h)`.
+  Because `Try(h)` is popped before the handler is entered, it cannot catch its
+  handler's failure. `record` is the plain error record, which replaces the
+  error; a returned block runs later, outside the catch.
 
 **`guard` shields acquisition and installs release before the body's first
 poll.** With `shield(σ, μ.grace) = (σs, s₀)` saving the displaced scope `s₀`:

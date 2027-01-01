@@ -552,7 +552,16 @@ impl Generator {
                     codes,
                     body,
                     handler,
-                } => this.try_(codes.as_ref(), body, handler, expected),
+                } => {
+                    // A function is no demand on the parts, which are
+                    // producers: it meets the form whole.
+                    let parts = expected.filter(|demand| {
+                        !matches!(this.u.inspect_comp(demand.target), CompHead::Fun(..))
+                    });
+                    let (found, item) = this.try_(codes.as_ref(), body, handler, parts);
+                    let whole = expected.filter(|_| parts.is_none());
+                    (this.meet(comp, found, whole), item)
+                }
                 CompKind::Guard {
                     acquire,
                     body,
@@ -1015,7 +1024,21 @@ impl Generator {
                 let ty = self.u.thunk(returned);
                 self.produces(ty)
             }
-            CompKind::Return(_) | CompKind::Prim(_) => {
+            // Always producers, by their typing rules.
+            CompKind::Return(_)
+            | CompKind::Prim(_)
+            | CompKind::Try { .. }
+            | CompKind::Guard { .. }
+            | CompKind::Within { .. }
+            | CompKind::Grant { .. }
+            | CompKind::Gather { .. }
+            | CompKind::Audit { .. }
+            | CompKind::Spawn { .. }
+            | CompKind::Pipeline { .. }
+            | CompKind::Redirect { .. }
+            | CompKind::Capture(_)
+            | CompKind::Use(_)
+            | CompKind::Abbrev(_) => {
                 let ty = self.u.fresh_ty();
                 self.produces(ty)
             }

@@ -8,14 +8,15 @@ use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::ty::{Head, Kind, Label, Ty, Typed as _};
 use crate::typecheck::builtins::exit_case_ty;
 use crate::typecheck::error::{Join, Reason, TypeErrorKind};
-use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
+use crate::typecheck::unify::{CompHead, CompId, GradeHead, GradeId, TyId};
 use std::sync::Arc;
 
 impl Generator {
     /// Checks `parts`, each with where it ends if it is written in place, against
     /// one target.  They answer to the context if that settled the result; else
     /// those after the first answer to their peers, in a `form` of `many` parts
-    /// or two, or in the one of that form which this one continues.
+    /// or two, or in the one of that form which this one continues.  Where the
+    /// parts are producers, so is the target.
     fn join<P, T>(
         &mut self,
         (form, many): (Join, bool),
@@ -24,15 +25,29 @@ impl Generator {
         mut check: impl FnMut(&mut Self, P, Demand<'_>) -> T,
     ) -> (CompId, Vec<T>) {
         let own = Reason::Join { form, many };
-        let peers = (expected.map(|demand| demand.why))
-            .filter(|why| matches!(why, Reason::Join { form: outer, .. } if *outer == form))
-            .unwrap_or(&own);
+        let outer = expected
+            .filter(|demand| matches!(demand.why, Reason::Join { form: of, .. } if *of == form));
+        let peers = outer.map_or(&own, |demand| demand.why);
         let mut demand = expected.unwrap_or_else(|| Demand::new(self.u.fresh_comp(), peers));
         let settled = match self.u.inspect_comp(demand.target) {
             CompHead::Fun(..) => true,
             CompHead::Return(_, ty) => self.u.inspect_ty_head(ty).is_some(),
             CompHead::Free => false,
         };
+        if form.parts_are_producers() && !settled {
+            let payload = self.u.fresh_ty();
+            let producer = self.produces(payload);
+            self.equate_comp(demand.target, producer, peers);
+            // A context silent on the grade has nothing against a part.
+            if outer.is_none()
+                && matches!(
+                    self.u.inspect_comp(demand.target),
+                    CompHead::Return(GradeHead::Free(_), _)
+                )
+            {
+                demand = Demand::new(demand.target, peers);
+            }
+        }
         let mut nodes = Vec::new();
         for (end, part) in parts {
             let errors = self.errors.len();
@@ -287,7 +302,7 @@ impl Generator {
         })
     }
 
-    /// `try`, or `exits` where there are `codes`.
+    /// `try`, or `exits` where there are `codes`. Both parts are producers.
     pub(in crate::typecheck) fn try_(
         &mut self,
         codes: Option<&Spanned<Val>>,

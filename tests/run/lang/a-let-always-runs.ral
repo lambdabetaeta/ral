@@ -24,5 +24,5 @@ let blk = { |a| add $a }
 echo !{blk $[1] $[2]}
 echo !{fold { |acc| add $acc } $[0] $[[1, 2]]}
 
-# A function in a try body takes its caller's arguments across the try.
-echo !{{ |a| try { add $a } { |e| add $[0] } } $[1] $[2]}
+# A try takes its caller's arguments outside itself.
+echo !{{ |a b| try { add $a $b } { |e| add $[0] $b } } $[1] $[2]}

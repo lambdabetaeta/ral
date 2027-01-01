@@ -31,7 +31,7 @@ fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
 fn prelude_schemes_carry_their_grades() {
     let schemes = bake(include_str!("../../../../src/shell/prelude.ral"));
     for (name, want) in [
-        ("retry", "∀ϕ. Int → {ϕ} → ϕ"),
+        ("retry", "∀α ν. Int → {Returns[ν] α} → Returns[ν] α"),
         ("attempt", "∀α ν ξ. {Returns[ν] α} → Returns[ξ] Unit"),
         (
             "tolerate",

@@ -90,6 +90,33 @@ pub enum Join {
     Or,
 }
 
+impl Join {
+    /// Whether each part must be a producer.
+    pub(super) const fn parts_are_producers(self) -> bool {
+        matches!(self, Self::Try | Self::Exits | Self::Chain)
+    }
+
+    /// Of a form whose parts are producers: that they are, and how to give
+    /// them a further argument.
+    pub(super) const fn producer_texts(self) -> Option<[&'static str; 2]> {
+        match self {
+            Self::Try => Some([
+                "the body and the handler of a `try` must each be ready to run",
+                "give it its argument there, or take the argument outside the `try`: `{ |x| try { f $x } { |e| g $x } }`",
+            ]),
+            Self::Exits => Some([
+                "the body and the handler of an `exits` must each be ready to run",
+                "give it its argument there, or take the argument outside the `exits`: `{ |x| exits [1] { f $x } { |n| g $x } }`",
+            ]),
+            Self::Chain => Some([
+                "each side of a `?` must be ready to run",
+                "give it its argument there, or take the argument outside the `?`: `{ |x| f $x ? g $x }`",
+            ]),
+            Self::If | Self::Case | Self::And | Self::Or => None,
+        }
+    }
+}
+
 /// Why the inferencer demanded that two types agree.
 ///
 /// Present exactly on constraint failures; a direct diagnosis stands alone

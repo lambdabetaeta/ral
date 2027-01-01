@@ -1159,7 +1159,7 @@ cached-value ? fetch-value ? fail [status: 1, message: 'no value available']
 
 The first alternative that returns supplies the value. An error moves on to the next alternative, and if every one fails, the chain fails with the last error. A false Boolean is a value, so it does not move on. An `exit` or a stop passes through the chain and selects nothing; a stop is looked for between alternatives.
 
-The alternatives have one type, as the bodies of `if` do: commands join commands, and returned values agree. A command alternative is never captured; return an explicit capture to join it with text.
+The alternatives are returners of one type: commands join commands, and returned values agree. A command alternative is never captured; return an explicit capture to join it with text. An alternative that still waits for an argument is refused (T0011): take the argument outside the `?`, as in `{ |i xs| nth $i $xs ? nth $[0] $xs }`.
 
 An alternative is a statement's computation. So a block written there is a value and does not run, and neither does a `$name` that holds one. `cmd ? { echo b }` is refused (T0011); write `cmd ? !{ … }`.
 
@@ -1185,14 +1185,13 @@ The handler takes one argument, the record of §7.1.
 - An error in the handler is the `try`'s.
 - An `exit`, a stop and a panic pass through unchanged. The one stop that a handler can meet is a worker's, which `await` raises as an error (§7.5).
 
-The body and the handler have one type, without capture or coercion. In the example, the body returns the captured text explicitly, so the handler returns text.
-
-`try` covers what runs inside it. A block can leave the `try` without having run, either returned or left by a call that ran out of arguments; it then runs outside. So in `let g = try { add $[1] } { |e| add $[2] }`, a failure inside `g $[3]` is not this `try`'s. Likewise, where the body is a function, the `try` ends as the function takes its argument, so it catches nothing that happens afterwards.
+The body and the handler are returners of one type, without capture or coercion. In the example, the body returns the captured text explicitly, so the handler returns text. Neither may want a further argument (T0011): what is to be given to both is taken outside the `try`.
 
 ```ral
-let t = try { |x| fail [status: 9, message: 'late'] } { |e x| echo caught }
-try { t 5 } { |e| echo outer $e[status] }      # outer 9
+let at = { |i xs| try { nth $i $xs } { |_| nth $[0] $xs } }
 ```
+
+`try` covers what runs inside it. A block that the body returns has not run, so it runs outside.
 
 `try` does not capture. What the body writes goes on to the current output, and `$error[message]` is the failure's description, not the command's standard error. Use `audit` (§13) for the bytes and the whole trail. To take the "no" of a program such as `grep` as an answer, and nothing else, use `passes`, `tolerate` or `exits` (§8.6).
 
@@ -1208,7 +1207,7 @@ The first operand is a list of statuses, each from 1 to 255, written as a number
 
 If the body fails with a listed status, the handler receives it, an `Int`, and the handler's result is the form's. Every other ending passes on untouched: an unlisted status, with its cause, place and advice; an `exit`; a stop; and a success, whose value is the form's. The body and the handler join as those of `try` do.
 
-Provided that the list is valid and the result is not a function, `exits` means the same to a program as the following, where `N` holds the list's integers:
+Provided that the list is valid, `exits` means the same to a program as the following, where `N` holds the list's integers:
 
 ```text
 try B { |e| if !{contains N $e[status]} { H $e[status] } else { raise $e } }
@@ -1491,7 +1490,7 @@ A stage after a `|` may not take its standard input from elsewhere on the stage 
 
 **Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, named `.ral-write-…`, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. An `exit` or a stop discards it too, even if the program ends with status 0 on the stop's signal. A commit that fails is an error. For a device or other non-regular destination `>` streams instead.
 
-A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `false | sort > f` keeps the old `f`, as `!{ false | sort } > f` does. A pipeline that is itself the last act of a stage leaves its files to the outer one. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
+A `>` that is the last thing a pipeline's stage does is decided by the pipeline: the file is replaced when all stages have ended and none failed. So `^false | sort > f` keeps the old `f`, as `!{ ^false | sort } > f` does. A pipeline that is itself the last act of a stage leaves its files to the outer one. One that is not the stage's last act, or stands in a `try`, a `within` or a `grant`, is decided when its own command ends. Several files of one pipeline are replaced in the order of the stages, up to the first that cannot be. To read the file in the same pipeline, use `>~`, or two statements.
 
 Atomic `>` protects against failure; it is not a lock, and concurrent writers may still race. The rename comes when the command ends, or its pipeline. What a process that the command left behind writes later is added to the new file, or is lost if the command failed or another `>` has replaced that file since.
 
@@ -2872,7 +2871,7 @@ quit          : ∀α:numeric β ν. α → Returns[ν] β
 race          : ∀α ν. [Handle (Returns[ν] α)] → Returns[ν] α
 raise         : ∀α:numeric β ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: α] → Returns[ν] β
 reset         : Command
-retry         : ∀ϕ. Int → {ϕ} → ϕ
+retry         : ∀α ν. Int → {Returns[ν] α} → Returns[ν] α
 succeeded     : ∀α β ρ. [outcome: [`err: α | `ok: β], ...ρ] → Returns Bool
 surface       : ∀ν ρ. [`...ρ] → Returns[ν] Unit
 tolerate      : ∀α:numeric ν. [α] → {Returns[ν] Unit} → Returns[ν] Unit
@@ -3488,14 +3487,12 @@ susp(N)                = return (thunk N)                     (any other N)
 Γ ⊢c capture M : F_ν Bytes
 ```
 
-The *spine* of a computation is the path that `susp` follows: the rest of each `to` and `;`, and the inside of a block forced in place. The computation at its end is the *tail*. A function tail is thus suspended where the binding is, while the prefix of the spine, the hoisted forces among it, runs once, at the binding. A tail that is an `if`, `case`, `try`, application, forced variable or command is suspended whole, so its head is resolved and its effects run at each application.
+The *spine* of a computation is the path that `susp` follows: the rest of each `to` and `;`, and the inside of a block forced in place. The computation at its end is the *tail*. A function tail is thus suspended where the binding is, while the prefix of the spine, the hoisted forces among it, runs once, at the binding. A tail that is an `if`, `case`, application, forced variable or command is suspended whole, so its head is resolved and its effects run at each application.
 
 ```ral
 let add = { |a b| return $[$a + $b] }
 let f = !{ echo hi; add $[1] }               # prints hi here; f is { add $[1] }
 let g = !{ fail [status: 1, message: boom]; add $[1] }   # fails here
-let t = try { echo ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[2] }
-                                             # prints nothing; `t $[3]` prints ran and returns 5
 ```
 
 ```text
@@ -3504,7 +3501,7 @@ let t = try { echo ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[
 Γ ⊢c letrec {xi = Mi} in xj : Cj
 ```
 
-A member's text shows arrows and producers through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns. Every member is told them all before any member is checked, and the members of a group are checked in the order written. A call among members therefore splits between `App` and `App-U` where the callee's text does. Members are generalised together after all are checked.
+A member's text shows arrows and producers through its parameters, `let`s, sequences, `if` and `case` arms and the blocks it returns; a form that is a returner by its rule, such as a `try` or a `within`, shows a producer whatever its parts. Every member is told them all before any member is checked, and the members of a group are checked in the order written. A call among members therefore splits between `App` and `App-U` where the callee's text does. Members are generalised together after all are checked.
 
 ### 19.7 Branching
 
@@ -3519,19 +3516,9 @@ A written arm is its body; a named arm is `force f`. `J` is the *join*: the expe
 (Γ ⊢c N : Variant(`l1 : A1, ..., `ln : An, ρ) -> J)?
 ---------------------------------------------------------------- Case     ρ = · without N
 Γ ⊢c case V [`li: Mi (, _: N)?] : J
-
-(Γ ⊢v V0 : List B)?    Γ ⊢v V : U J    Γ ⊢v W : U (A -> J)
------------------------------------------------------------ Try      B : numeric; A = Int with V0, else Error
-Γ ⊢c try V0? V W : J
 ```
 
 `case` first equates the scrutinee with `Variant r`, then `r` with the row of the arms' tags at fresh payload types, closed unless there is a `_:`. So a tag the arms miss, and an arm for a tag that a closed scrutinee can't carry, are both refused. With `_:` the arms extend a fresh tail, and `N` takes the whole variant: a miss hands on the scrutinee itself. An open scrutinee row may gain a label it wasn't seen to construct.
-
-```text
-Error = Record(frame : String, message : String, site : Record(script : String, line : Int, col : Int, ·), status : Int, ·)
-```
-
-It is the closed record of §7.1.
 
 A command and a value producer don't join, even where the value is text. A free producer of `()` joins either; one that a `let` has fixed to `p` can't join a command:
 
@@ -3548,7 +3535,7 @@ A join's refusal blames the later arm against the earlier ones, or, where the ex
 
 ### 19.8 Scopes, guard and workers
 
-The body of each form below is a returner, and only `guard`'s takes an argument, what was acquired.
+Every body and handler below is a returner. Three take arguments: a `try`'s handler what was caught, `guard`'s body what was acquired, and its release that and how the body ended.
 
 ```text
 Γ ⊢o O : within    Γ ⊢v V : U (F_ε A)            Γ ⊢o O : grant    Γ ⊢v V : U (F_ε A)
@@ -3558,6 +3545,10 @@ The body of each form below is a returner, and only `guard`'s takes an argument,
 Γ ⊢v V1 : U (F_p A1)    Γ ⊢v V2 : U (A1 -> F_ε A)    Γ ⊢v V3 : U (A1 -> ExitCase Unit -> F_ε' B)
 ------------------------------------------------------------------------------------------------ Guard
 Γ ⊢c guard V1 V2 V3 : F_ε A
+
+(Γ ⊢v V0 : List B)?    Γ ⊢v V : U (F_ε A)    Γ ⊢v W : U (A' -> F_ε A)
+--------------------------------------------------------------------- Try      B : numeric; A' = Int with V0, else Error
+Γ ⊢c try V0? V W : F_ε A
 
 Γ ⊢v V : U (F_ε A)
 --------------------------- Audit      ν fresh
@@ -3570,6 +3561,14 @@ The body of each form below is a returner, and only `guard`'s takes an argument,
 ExitCase A = Variant(`ok : A, `err : Error, `exited : Int, `stopped : Cause, ·)
 Report A   = Record(outcome : Variant(`ok : A, `err : Error, ·), trail : List Observation, ·)
 ```
+
+`Error` is the closed record of §7.1:
+
+```text
+Error = Record(frame : String, message : String, site : Record(script : String, line : Int, col : Int, ·), status : Int, ·)
+```
+
+The two parts of a `try` join as the arms of §19.7 do, at a returner.
 
 `Cause` is the variant of the causes of a stop (§7.5), and `Observation` the record of §13.2.
 
@@ -3775,7 +3774,7 @@ The stack is bounded, by 100 000 frames unless the run says otherwise (§21.2): 
 ⟨abbrev root s, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ String(place(root, S.env)/s)   error e if there is no such place   (Abbrev)
 ```
 
-`κ ⊢ v⃗ ⇒ κ'` holds if `κ` is `□ · v1`, …, `□ · vn`, each under any number of `try` frames, which are dropped, and then `κ'`. So a `try` around a function catches nothing that happens after the function has taken its arguments. No other frame can lie there. A `lambda` with no argument frame, and a value on an `□ · v` frame, are unreachable on checked core and break with an error.
+`κ ⊢ v⃗ ⇒ κ'` holds if `κ` is `□ · v1`, …, `□ · vn` and then `κ'`. No other frame can lie among them, since the bodies that `try` and the other forms run are returners. A `lambda` with no argument frame, and a value on an `□ · v` frame, are unreachable on checked core and break with an error.
 
 ```text
 match(_, v) = {}
