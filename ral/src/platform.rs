@@ -1,18 +1,23 @@
-//! Shared session bring-up helpers: terminal probing, the in-process attach,
-//! and exit-code hints.
+//! Shared session bring-up helpers: terminal probing and the in-process
+//! engine.
 //!
 //! Centralised here so the batch runner and the `repl/` submodules can reach
 //! them through `crate::platform::*` without one path reaching into the
 //! other's module.  Both Unix and Windows env-var fallbacks are encoded
 //! explicitly.
 
-use ral_core::errln;
+use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
-use ral_core::own::UserFile;
-use ral_core::path::{EnginePath, XdgKind};
+use ral_core::path::EnginePath;
+use ral_core::process::SessionScope;
 use ral_core::protocol::{Attach, EngineSpec, FreshSession};
-use ral_core::shell::runtime::ExitHints;
+use ral_core::shell::runtime::SessionHost;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use crate::engine::ENGINE_DEFINITIONS;
+use crate::own_failure;
 
 /// Probe the terminal under the active `RAL_INTERACTIVE_MODE`, plumb
 /// it into the diagnostic subsystem, and return both halves.  When
@@ -27,38 +32,29 @@ pub(crate) fn probe_terminal(warn: bool) -> (InteractiveMode, TerminalState) {
     (mode, terminal)
 }
 
-/// An in-process engine's attach: its cwd is this process's own.
+/// Boot `definition`'s engine in this process, at this process's own cwd, its
+/// workers delivering to `host`.
 ///
 /// # Errors
-/// When the process has no working directory, which a session cannot start
-/// without: every relative path it reads is read against one.
-pub(crate) fn local_attach(definition: &str, terminal: TerminalState) -> Result<Attach, String> {
-    let cwd = ral_core::host::cwd()
-        .ok_or("the working directory is unavailable, so no relative path could be read")?;
-    Ok(Attach::fresh(
+/// The status ral ends with, its reason already said. One is a process that has
+/// no working directory: every relative path a session reads is read against it.
+pub(crate) fn boot_engine(
+    definition: &str,
+    terminal: TerminalState,
+    root: SessionScope,
+    host: Arc<dyn SessionHost>,
+) -> Result<IdentityTransport, ExitCode> {
+    let cwd = ral_core::host::cwd().ok_or_else(|| {
+        own_failure("the working directory is unavailable, so no relative path could be read")
+    })?;
+    let attach = Attach::fresh(
         EngineSpec {
             terminal,
             ..EngineSpec::new(definition)
         },
         FreshSession::new(EnginePath::Host(cwd.into_inner())),
-    ))
-}
-
-/// Load exit-code hints: user override in data dir, else the bundled one.
-/// No data base is no override; one that cannot be read is told, and is none.
-pub(crate) fn load_exit_hints() -> ExitHints {
-    let text = UserFile::xdg("ral", XdgKind::Data, "exit-hints.txt")
-        .ok()
-        .and_then(|file| {
-            file.read().unwrap_or_else(|e| {
-                errln!("ral: the bundled exit hints are used: {e}");
-                None
-            })
-        })
-        .unwrap_or_default();
-    if text.is_empty() {
-        ExitHints::bundled()
-    } else {
-        ExitHints::from_text(&text)
-    }
+    );
+    let engine = IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root).map_err(own_failure)?;
+    engine.set_session_host(host);
+    Ok(engine)
 }

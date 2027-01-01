@@ -1,33 +1,22 @@
 //! Command-line parsing and mode selection for the `ral` binary.
 
 use clap::CommandFactory as _;
+use std::ffi::OsString;
 use std::process::ExitCode;
 
-/// Execution mode derived from argv. Each variant carries exactly the flags
-/// valid for it, so misassignment between modes is unrepresentable.
-///
-/// A login shell with `-c` or a script positional resolves to `Command` or
-/// `Script`: the login bit ([`InteractiveOpts::login`]) only means anything in
-/// the interactive case.
+/// What argv asks for. Each variant carries exactly the flags valid for it, so
+/// misassignment between modes is unrepresentable.
 pub(crate) enum Mode {
     Interactive(InteractiveOpts),
-    Script {
-        path: std::path::PathBuf,
-        script_args: Vec<String>,
-        batch: BatchOpts,
-    },
-    Command {
-        code: String,
-        script_args: Vec<String>,
-        batch: BatchOpts,
-    },
+    Batch(BatchOpts),
 }
 
 impl Mode {
     /// Parse argv (without the leading program name) and distil it to a mode.
     /// What asks for no session, `--help` or a usage error, is printed here.
-    pub(crate) fn from_argv(args: &[String]) -> Result<Self, ExitCode> {
-        Cli::mode(args).map_err(|said| {
+    pub(crate) fn from_argv(argv: Vec<OsString>) -> Result<Self, ExitCode> {
+        let args = text_args(argv).map_err(crate::own_failure)?;
+        Cli::mode(&args, ral_core::io::terminal::stdin_is_terminal()).map_err(|said| {
             // Nobody is left to tell of a closed stream.
             let _ = said.print();
             if said.use_stderr() {
@@ -37,10 +26,33 @@ impl Mode {
             }
         })
     }
+
+    pub(crate) fn adopts_login_env(&self) -> bool {
+        matches!(self, Self::Interactive(opts) if opts.login && !opts.no_rc)
+    }
+}
+
+/// argv as text. ral's arguments become strings, so one that is not UTF-8 is
+/// refused rather than mangled.
+fn text_args(argv: Vec<OsString>) -> Result<Vec<String>, String> {
+    argv.into_iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            arg.into_string().map_err(|arg| {
+                // `{arg:?}`, not `.display()`: `Display` would paper over the
+                // fault with the very U+FFFD substitution being refused.
+                #[allow(
+                    clippy::unnecessary_debug_formatting,
+                    reason = "the escaped, lossless spelling is what names a non-UTF-8 argument"
+                )]
+                let quoted = format!("{arg:?}");
+                format!("argument {} is not UTF-8 text: {quoted}", i + 1)
+            })
+        })
+        .collect()
 }
 
 /// Universal flags carried with every mode.
-#[derive(Default, Clone)]
 pub(crate) struct RunOpts {
     /// `--recursion-limit N` overrides the rc default and the built-in.
     pub recursion_limit: Option<usize>,
@@ -49,13 +61,31 @@ pub(crate) struct RunOpts {
     pub capabilities: Vec<std::path::PathBuf>,
 }
 
-/// Flags valid only in batch (script / `-c`) modes.
-#[derive(Default, Clone)]
+/// A script, and the flags valid only for one.
 pub(crate) struct BatchOpts {
-    pub audit: bool,
-    pub pretty: bool,
+    pub script: Script,
+    /// What the `args` builtin gives.
+    pub args: Vec<String>,
+    pub audit: Option<Audit>,
     pub check: Option<CheckAgainst>,
     pub run: RunOpts,
+}
+
+/// Where a script's text is.
+pub(crate) enum Script {
+    File(std::path::PathBuf),
+    /// `-c`
+    Code(String),
+    /// `-s`, or a stdin that is no terminal without `-i`.
+    Stdin,
+}
+
+/// How `--audit` lays out its JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Audit {
+    Compact,
+    /// `--pretty`
+    Pretty,
 }
 
 /// Whose builtins `--check` types the program against.
@@ -67,34 +97,14 @@ pub(crate) enum CheckAgainst {
 }
 
 /// Flags valid only in the interactive REPL.
-#[derive(Default, Clone)]
-// Distinct interactive-mode flags, not a bundle-able group.
-#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct InteractiveOpts {
     /// `-l`, or a `-`-prefixed argv\[0\]: adopt the POSIX login environment.
     pub login: bool,
     pub no_rc: bool,
-    /// `-i` forces interactive mode even when stdin is not a tty.
-    pub force_interactive: bool,
-    /// `-s` reads stdin as a batch script even when stdin is a tty. Consulted
-    /// only in the interactive case: a script positional, if present, is run
-    /// instead. Takes precedence over `-i` (`force_interactive`).
-    pub force_stdin: bool,
     /// `--editor` selects the interactive frontend. `None` leaves the choice
     /// to the rc `editor:` key, falling back to the default editor.
     pub editor: Option<crate::protocol::rc::Editor>,
     pub run: RunOpts,
-}
-
-impl InteractiveOpts {
-    pub(crate) fn adopts_login_env(&self) -> bool {
-        self.login && !self.no_rc && !self.reads_stdin_as_script()
-    }
-
-    pub(crate) fn reads_stdin_as_script(&self) -> bool {
-        self.force_stdin
-            || (!self.force_interactive && !ral_core::io::terminal::stdin_is_terminal())
-    }
 }
 
 /// Parsed argv: `-c` consumes source and arguments; a script positional
@@ -260,7 +270,7 @@ struct Cli {
 impl Cli {
     /// Parse `args`, `-cSRC` as `-c SRC`: only then does clap give the source
     /// every later word. It is an option where those before it are options alone.
-    fn mode(args: &[impl AsRef<str>]) -> Result<Mode, clap::Error> {
+    fn mode(args: &[impl AsRef<str>], stdin_is_terminal: bool) -> Result<Mode, clap::Error> {
         use clap::Parser as _;
         let mut argv = vec!["ral"];
         argv.extend(args.iter().map(AsRef::as_ref));
@@ -276,31 +286,23 @@ impl Cli {
         {
             argv.splice(at..=at, split);
         }
-        Self::try_parse_from(argv).and_then(Self::into_mode)
+        Self::try_parse_from(argv)?.into_mode(stdin_is_terminal)
     }
 
     /// Distil the parsed flags into the right [`Mode`] variant.
     ///
     /// The login bit (`-l` or a `-`-prefixed `argv[0]`) does not short-circuit: a
-    /// login shell invoked with `-c` or a script positional must still run that
-    /// command rather than dropping it for an interactive REPL. Login therefore
-    /// only selects between the two interactive variants, decided after
-    /// `-c`/script are ruled out.
-    fn into_mode(self) -> Result<Mode, clap::Error> {
+    /// login shell given a script must still run it rather than dropping it for
+    /// a REPL.
+    fn into_mode(self, stdin_is_terminal: bool) -> Result<Mode, clap::Error> {
+        let missing = |why: &str| {
+            let kind = clap::error::ErrorKind::MissingRequiredArgument;
+            Err(Self::command().error(kind, why))
+        };
         // Not clap's `requires`: `mode` parses the words before `-cSRC` alone.
         if self.pretty && !self.audit {
-            return Err(Self::command().error(
-                clap::error::ErrorKind::MissingRequiredArgument,
-                "--pretty requires --audit",
-            ));
+            return missing("--pretty requires --audit");
         }
-        let login = self.login || is_login_shell_argv0();
-
-        let capabilities = self
-            .capabilities
-            .into_iter()
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
         let run = RunOpts {
             recursion_limit: self.recursion_limit.map(|n| {
                 #[allow(
@@ -310,53 +312,44 @@ impl Cli {
                 let n = n as usize;
                 n
             }),
-            capabilities,
+            capabilities: self
+                .capabilities
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect(),
         };
-        let batch = BatchOpts {
-            audit: self.audit,
-            pretty: self.pretty,
+        let inline = !self.code.is_empty();
+        let mut words = self.code.into_iter().chain(self.rest);
+        let script = match words.next() {
+            Some(code) if inline => Script::Code(code),
+            Some(path) => Script::File(path.into()),
+            None if self.audit => return missing("--audit requires a script or -c"),
+            None if self.check => return missing("--check requires a script or -c"),
+            None if self.force_stdin || !(self.force_interactive || stdin_is_terminal) => {
+                Script::Stdin
+            }
+            None => {
+                return Ok(Mode::Interactive(InteractiveOpts {
+                    login: self.login || is_login_shell_argv0(),
+                    no_rc: self.norc,
+                    editor: self.editor,
+                    run,
+                }));
+            }
+        };
+        Ok(Mode::Batch(BatchOpts {
+            script,
+            args: words.collect(),
+            audit: self.audit.then_some(if self.pretty {
+                Audit::Pretty
+            } else {
+                Audit::Compact
+            }),
             check: self.check.then_some(if self.force_interactive {
                 CheckAgainst::Interactive
             } else {
                 CheckAgainst::Batch
             }),
-            run: run.clone(),
-        };
-
-        if !self.code.is_empty() {
-            let mut it = self.code.into_iter().chain(self.rest);
-            let code = it.next().expect("clap requires source after -c");
-            return Ok(Mode::Command {
-                code,
-                script_args: it.collect(),
-                batch,
-            });
-        }
-
-        if !self.rest.is_empty() {
-            let mut it = self.rest.into_iter();
-            let path = it.next().expect("rest is non-empty");
-            return Ok(Mode::Script {
-                path: path.into(),
-                script_args: it.collect(),
-                batch,
-            });
-        }
-
-        let batch_only = [("--audit", self.audit), ("--check", self.check)];
-        if let Some((flag, _)) = batch_only.into_iter().find(|&(_, given)| given) {
-            return Err(Self::command().error(
-                clap::error::ErrorKind::MissingRequiredArgument,
-                format!("{flag} requires a script or -c"),
-            ));
-        }
-
-        Ok(Mode::Interactive(InteractiveOpts {
-            login,
-            no_rc: self.norc,
-            force_interactive: self.force_interactive,
-            force_stdin: self.force_stdin,
-            editor: self.editor,
             run,
         }))
     }
@@ -375,21 +368,20 @@ fn is_login_shell_argv0() -> bool {
 mod tests {
     use super::*;
 
-    /// The mode, with the options and arguments that are its own.
+    /// The mode at a terminal, with the options and arguments that are its own.
     fn shown(args: &[&str]) -> String {
-        match Cli::mode(args).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
+        match Cli::mode(args, true).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
             Mode::Interactive(o) => {
                 let mut on = vec!["interactive"];
                 on.extend(o.login.then_some("login"));
                 on.extend(o.no_rc.then_some("norc"));
                 on.join(" ")
             }
-            Mode::Script {
-                path, script_args, ..
-            } => format!("script {} {script_args:?}", ral_core::path::shown(path)),
-            Mode::Command {
-                code, script_args, ..
-            } => format!("command {code} {script_args:?}"),
+            Mode::Batch(BatchOpts { script, args, .. }) => match script {
+                Script::File(path) => format!("script {} {args:?}", ral_core::path::shown(path)),
+                Script::Code(code) => format!("command {code} {args:?}"),
+                Script::Stdin => "stdin".into(),
+            },
         }
     }
 
@@ -402,6 +394,7 @@ mod tests {
             (&["-l"], "interactive login"),
             (&["-il", "-l"], "interactive login"),
             (&["-l", "--norc"], "interactive login norc"),
+            (&["-i", "-s"], "stdin"),
             (&["-l", "script.ral"], "script script.ral []"),
             (&["script.ral", "-n"], r#"script script.ral ["-n"]"#),
             (
@@ -433,22 +426,21 @@ mod tests {
             // `--audit` after the source is an argument, attached or not.
             &["--pretty", "-cx", "--audit"],
         ] {
-            assert!(Cli::mode(args).is_err(), "{args:?}");
+            assert!(Cli::mode(args, true).is_err(), "{args:?}");
         }
     }
 
     #[test]
     fn options_with_values_reach_their_mode() {
         let args = "--check --audit --recursion-limit 2048 --capabilities p.ral -c x";
-        let Ok(Mode::Command { batch, .. }) = Cli::mode(&args.split(' ').collect::<Vec<_>>())
-        else {
+        let Ok(Mode::Batch(batch)) = Cli::mode(&args.split(' ').collect::<Vec<_>>(), true) else {
             panic!("expected a command")
         };
         assert_eq!(batch.check, Some(CheckAgainst::Batch));
-        assert!(batch.audit);
+        assert_eq!(batch.audit, Some(Audit::Compact));
         assert_eq!(batch.run.recursion_limit, Some(2048));
         assert_eq!(batch.run.capabilities, [std::path::PathBuf::from("p.ral")]);
-        let Ok(Mode::Interactive(o)) = Cli::mode(&["--editor", "readline"]) else {
+        let Ok(Mode::Interactive(o)) = Cli::mode(&["--editor", "readline"], true) else {
             panic!("expected a session")
         };
         assert_eq!(o.editor, Some(crate::protocol::rc::Editor::Readline));

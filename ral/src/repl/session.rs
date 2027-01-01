@@ -28,8 +28,8 @@ use super::exec::step;
 use super::frontend::{Frontend, ReadOutcome};
 use super::host::{ReplHost, hook_run, teardown_notice};
 use super::prompt::{render as render_prompt, write_terminal_title};
-use crate::engine::ENGINE_DEFINITIONS;
 use crate::own_failure;
+use crate::platform::{boot_engine, probe_terminal};
 use crate::protocol::STARTUP_HOOK;
 use crate::protocol::boot::{Boot, REPL, settle};
 use crate::protocol::rc::OutputTheme;
@@ -61,16 +61,12 @@ impl Session {
     pub(super) fn boot(opts: &crate::cli::InteractiveOpts) -> Result<Self, ExitCode> {
         let claim = boot::setup_signals()
             .map_err(|e| own_failure(format!("could not prepare interruptible input: {e}")))?;
-        let (interactive_mode, terminal) = crate::platform::probe_terminal(true);
+        let (interactive_mode, terminal) = probe_terminal(true);
         boot::setup_panic_hook();
 
-        let attach = crate::platform::local_attach(REPL, terminal).map_err(own_failure)?;
         let root = SessionScope::of_process();
-        let transport = IdentityTransport::boot(&ENGINE_DEFINITIONS, attach, root.clone())
-            .map(Arc::new)
-            .map_err(own_failure)?;
         let host = ReplHost::new();
-        transport.set_session_host(host.clone());
+        let transport = boot_engine(REPL, terminal, root.clone(), host.clone()).map(Arc::new)?;
 
         let boot = Boot {
             args: Vec::new(),
@@ -84,9 +80,7 @@ impl Session {
         let line = until_a_signal();
         let mut settings = settle(report, &line)?;
         host.install(std::mem::take(&mut settings.plugins));
-        if let Some(editor) = opts.editor {
-            settings.editor = editor;
-        }
+        settings.editor = opts.editor.unwrap_or(settings.editor);
         if settings.startup {
             let startup = ral_core::HookName::session(STARTUP_HOOK);
             if let Err(fault) = host.run_hook(&*transport, &startup, vec![], &line) {

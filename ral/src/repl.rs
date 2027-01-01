@@ -1,6 +1,6 @@
 //! Interactive read-eval-print loop for the `ral` shell.
 //!
-//! The public API is one function: [`run_interactive`].  The real work
+//! The public API is one function: [`run`].  The real work
 //! lives in [`session::Session`], which boots an engine and drives the loop,
 //! holding no `Shell`: it speaks only the protocol.
 //!
@@ -40,6 +40,6 @@ pub(crate) use {exec::line_run, host::ReplHost};
 
 /// Enter the interactive REPL: the exit code to hand the OS, or that of a boot
 /// that ended the session.
-pub(crate) fn run_interactive(opts: &crate::cli::InteractiveOpts) -> Result<ExitCode, ExitCode> {
+pub(crate) fn run(opts: &crate::cli::InteractiveOpts) -> Result<ExitCode, ExitCode> {
     Session::boot(opts).map(Session::run)
 }

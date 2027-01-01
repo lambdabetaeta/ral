@@ -19,9 +19,13 @@ use ral_core::Runtime;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::engine::EngineDefinition;
+use ral_core::errln;
 use ral_core::error::Error;
+use ral_core::own::UserFile;
+use ral_core::path::XdgKind;
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
+use ral_core::shell::runtime::ExitHints;
 
 pub(crate) static ENGINE_DEFINITIONS: [EngineDefinition; 2] = [
     EngineDefinition {
@@ -65,7 +69,7 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 
 /// Everything an interactive session is before rc.
 fn boot_repl(_: &FreshSession, shell: &mut ral_core::Shell) -> Result<GrantStack, Error> {
-    shell.set_exit_hints(crate::platform::load_exit_hints());
+    shell.set_exit_hints(load_exit_hints());
     shell.set_interactive(true);
     let terminal = ral_core::Value::from(shell.terminal().record());
     shell.set_var(
@@ -85,9 +89,28 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 
 /// Everything a script's session is before its boot dispatch.
 fn boot_batch(_: &FreshSession, shell: &mut ral_core::Shell) -> Result<GrantStack, Error> {
-    shell.set_exit_hints(crate::platform::load_exit_hints());
+    shell.set_exit_hints(load_exit_hints());
     boot::register(shell)?;
     Ok(GrantStack::default())
+}
+
+/// Load exit-code hints: user override in data dir, else the bundled one.
+/// No data base is no override; one that cannot be read is told, and is none.
+fn load_exit_hints() -> ExitHints {
+    let text = UserFile::xdg("ral", XdgKind::Data, "exit-hints.txt")
+        .ok()
+        .and_then(|file| {
+            file.read().unwrap_or_else(|e| {
+                errln!("ral: the bundled exit hints are used: {e}");
+                None
+            })
+        })
+        .unwrap_or_default();
+    if text.is_empty() {
+        ExitHints::bundled()
+    } else {
+        ExitHints::from_text(&text)
+    }
 }
 
 /// The REPL makes no child engines — only exarch spawns agents, and only

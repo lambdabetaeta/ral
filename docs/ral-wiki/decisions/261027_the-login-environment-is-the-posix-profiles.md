@@ -30,6 +30,6 @@ anchors: [adopt_posix_profile, adopts_login_env, Role::EnvReport, changes, Child
 
 ## Where
 
-- `adopt_posix_profile` (`ral/src/login.rs`) applies `changes`; `InteractiveOpts::adopts_login_env` (`ral/src/cli.rs`) decides when it runs.
+- `adopt_posix_profile` (`ral/src/login.rs`) applies `changes`; `Mode::adopts_login_env` (`ral/src/cli.rs`) decides when it runs.
 - `changes`, the diff, and the helper's report, a list of names and values as a `Datum`: `core/src/host/login_env.rs`; the helper's role is `Role::EnvReport` (`core/src/role.rs`).
 - `ChildLimits` (`core/src/process/limits.rs`) is what the rc's `limits:` sets.

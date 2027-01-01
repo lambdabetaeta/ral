@@ -1,81 +1,47 @@
-//! What kind of process this one is, and what it owes the OS before it asks.
+//! What a process owes the OS, and whether it is a shell at all, before its
+//! arguments are read.
 //!
 //! `ral` re-execs itself to be several things that are not a shell: a socket
 //! engine, a pipeline anchor, a bundled uutils tool, an OS-sandbox stage, a
-//! test helper. Core's `invocation::serve` serves each and exits, never reaching
-//! clap — which would reject the argv that summoned it. Exarch opens through
-//! the same dispatch.
+//! test helper. Core's `invocation::serve` serves each, never reaching clap,
+//! which would reject the argv that summoned it. Exarch opens through the same
+//! dispatch.
 
-use crate::cli::Mode;
 use crate::engine::ENGINE_DEFINITIONS;
-#[cfg(unix)]
-use crate::site::{Silent, site};
 use ral_core::errln;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-/// What a `ral` process turned out to be.
-pub(crate) enum Invocation {
-    /// A shell session, in the mode its arguments name.
-    Session(Mode),
-    /// Not the shell: a re-exec child that has already done its work, or an
-    /// invocation refused before it could become one. Exit with this code.
-    Exit(ExitCode),
-}
-
 /// The shell inherits the caller's environment and must not run with
 /// privileges the user did not request — and neither must any of the re-exec
 /// children below, so this is asked first of all.
-pub(crate) fn refuse_setuid() {
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix has setuid")
+)]
+pub(crate) fn refuse_setuid() -> Result<(), ExitCode> {
     #[cfg(unix)]
     if rustix::process::geteuid() != rustix::process::getuid() {
+        // Not `own_failure`, which would open the terminal under those privileges.
         errln!("ral: refusing to run setuid");
-        site!(
-            Silent::SetuidExit,
-            std::process::exit(ral_core::fact::OWN_FAILURE.get().into())
-        );
+        return Err(ExitCode::from(ral_core::fact::OWN_FAILURE.get()));
     }
+    Ok(())
 }
 
-/// The process-wide dispositions every `ral` adopts: SIGPIPE stays ignored in
-/// the shell, and a re-exec'd tool resets it for itself.
-pub(crate) fn adopt_process_dispositions() {
+/// Have a Windows console read ANSI escapes; other terminals do already.
+pub(crate) fn enable_escapes() {
     #[cfg(windows)]
     ral_core::io::terminal::enable_virtual_terminal_processing();
 }
 
-/// Serve whichever re-exec child this process is, or read argv as a shell
-/// invocation.
-pub(crate) fn identify() -> Invocation {
-    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(code) = ral_core::invocation::serve(&ral_core::classify(&argv), &ENGINE_DEFINITIONS)
-    {
-        return Invocation::Exit(ExitCode::from(code));
-    }
-    match text_args(argv) {
-        Ok(args) => Mode::from_argv(&args).map_or_else(Invocation::Exit, Invocation::Session),
-        Err(refusal) => Invocation::Exit(crate::own_failure(refusal)),
-    }
-}
-
-/// argv as text. ral's arguments become strings, so one that is not UTF-8 is
-/// refused rather than mangled.
-fn text_args(argv: Vec<OsString>) -> Result<Vec<String>, String> {
-    argv.into_iter()
-        .enumerate()
-        .map(|(i, arg)| {
-            arg.into_string().map_err(|arg| {
-                // `{arg:?}`, not `.display()`: `Display` would paper over the
-                // fault with the very U+FFFD substitution being refused.
-                #[allow(
-                    clippy::unnecessary_debug_formatting,
-                    reason = "the escaped, lossless spelling is what names a non-UTF-8 argument"
-                )]
-                let quoted = format!("{arg:?}");
-                format!("argument {} is not UTF-8 text: {quoted}", i + 1)
-            })
-        })
-        .collect()
+/// Serve a process that is no shell, by its name or by its first argument:
+/// `Err` is the status it ends with.
+pub(crate) fn serve_if_no_shell(argv: &[OsString]) -> Result<(), ExitCode> {
+    #[cfg(unix)]
+    crate::bridge::serve(argv)?;
+    ral_core::invocation::serve(&ral_core::classify(argv), &ENGINE_DEFINITIONS)
+        .map_or(Ok(()), |code| Err(ExitCode::from(code)))
 }
 
 /// Diagnose the host values ral cannot read as text.

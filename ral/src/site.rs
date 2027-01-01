@@ -9,12 +9,6 @@ pub(crate) enum Silent {
     /// plumbing, not a model's exec image, so it raises no exec card.
     #[cfg(unix)]
     RespawnPosixSh,
-    /// The exit of the setuid refusal, `main`'s first statement, asked before
-    /// any re-exec child is served.  Nothing is booted yet, so there is no
-    /// terminal lease, watched child or staged write for the missing
-    /// destructors to leave behind.  It raises no card.
-    #[cfg(unix)]
-    SetuidExit,
     /// The script the user named as a command-line argument, read to run it.
     /// It raises no card: no model named it, and the user's own argument is
     /// nothing a grant judges.

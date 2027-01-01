@@ -21,25 +21,23 @@ enum Target {
     PosixSh,
 }
 
-/// `Some(code)` only when this process was the bridge and its exec of
-/// `/bin/sh` failed; `None` means carry on as `ral`, whether because the
-/// process was never the bridge or because the bridge chose ral.
-pub(crate) fn serve() -> Option<ExitCode> {
-    let mut argv = std::env::args_os();
-    let argv0 = argv.next()?;
-    let name = ral_core::path::basename(ral_core::path::utf8(argv0.as_ref()).ok()?);
+/// `Err` only when this process was the bridge and its exec of `/bin/sh`
+/// failed; `Ok` means carry on as `ral`, whether because the process was never
+/// the bridge or because the bridge chose ral.
+pub(crate) fn serve(args: &[OsString]) -> Result<(), ExitCode> {
+    let argv0 = std::env::args_os().next().unwrap_or_default();
+    let name = ral_core::path::utf8(argv0.as_ref()).map_or("", ral_core::path::basename);
     let (login, name) = match name.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, name),
     };
     if name != NAME {
-        return None;
+        return Ok(());
     }
-    let args: Vec<OsString> = argv.collect();
     let on_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    match decide(&args, on_terminal) {
-        Target::Ral => None,
-        Target::PosixSh => Some(exec_posix_sh(login, &args)),
+    match decide(args, on_terminal) {
+        Target::Ral => Ok(()),
+        Target::PosixSh => Err(exec_posix_sh(login, args)),
     }
 }
 
