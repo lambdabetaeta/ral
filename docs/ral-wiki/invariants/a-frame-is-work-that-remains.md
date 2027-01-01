@@ -10,7 +10,7 @@
 ## Where
 
 - `Elim` and `Frame` (`core/src/shell/evaluator/machine.rs`): each frame is resumed under the `ψ` it was pushed under; `within` without `dir:`, `grant` and an arm push none.
-- Test: `a_loop_through_a_scope_keeps_a_bounded_stack` (same file) pins it for `within [env:]`; for the other scopes it is a review rule.
+- Test: `visible_tail_calls_keep_a_bounded_stack_and_restore_the_register` (`core/src/shell/run/tests.rs`) pins it for `within [env:]`; for the other scopes it is a review rule.
 
 ## See also
 

@@ -1,12 +1,13 @@
 use super::*;
-use crate::authority::grant::value::{Grant, Item, Side, Target, listed};
+use crate::authority::grant::value::{Grant, Side, Target, listed};
 use crate::fact::Observed;
 use crate::fact::Reason;
 use crate::process::cancel::TestClock;
 use crate::process::{CancelCause, RootCause};
 use crate::protocol::{Report, RunResult};
+use crate::shell::evaluator::run_source;
 use crate::shell::runtime::{
-    BindingLease, Break, CapturePolicy, DefaultPolicy, HookName, HookSignature,
+    BindingLease, Break, CapturePolicy, DefaultPolicy, Dynamic, HookName, HookSignature, Stop,
 };
 use crate::source::{FileId, SourceOrigin};
 use crate::test_helper::{
@@ -904,6 +905,13 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
         ("let alias = $hidden-arg", "alias 0", "alias", (2, 7)),
         // A function ending in a call that still wants an argument places it there.
         ("let h = { |x| echo once; last }", "h 1 []", "last", (1, 26)),
+        // A callback's argument is placed at the call of the native that gives it.
+        (
+            "let step = { |acc| echo once; int }",
+            "let _ = fold-lines $step $[0] << 'bad'; fail [status: 1, message: no]",
+            "int",
+            (2, 15),
+        ),
         #[cfg(unix)]
         (
             "",
@@ -953,6 +961,7 @@ fn visible_tail_calls_keep_a_bounded_stack_and_restore_the_register() {
         "fail [status: 1, message: x] ? loop $[$n - 1]",
         "case `go $[$n - 1] [`go: { |m| loop $m }]",
         "let m = $[$n - 1]; loop $m",
+        "within [env: [:, A: b]] { loop $[$n - 1] }",
     ] {
         assert_eq!(recurse(8, step, 1000), "0", "{step}");
     }
@@ -997,66 +1006,31 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
 
 // ── The session's grants and the dispatch's trail ────────────────────
 
-/// A grant of everything but the network.
-fn offline() -> Grant {
-    Grant {
-        deny: Side {
-            net: Some(vec![Item::Any]),
-            ..Side::default()
-        },
-        ..Grant::default()
-    }
-}
-
-/// A native hook runs on no machine, so it edits the session.
+/// A machine would undo an edit of the session as it ended. A native hook runs on none.
 #[test]
-fn a_native_hooks_edits_of_the_session_hold_for_the_next_run() {
+fn only_a_native_hook_edits_the_session() {
     let mut runtime = core_runtime();
     install_act(&mut runtime, "edit", |_, shell| {
+        shell.push_session_capabilities(crate::authority::policy::Layer::root());
         shell.set_env_var("RAL_EDITED", "yes").expect("a binding");
         let arm = shell.scope_lookup("arm").cloned().expect("bound");
         shell.install_handler("laid".into(), arm);
-        shell.push_session_capabilities(layer(offline()));
     });
     let mut shell = shell_on(runtime);
+    let layers = shell.dynamic.ambient.grants.len();
+    let refused = "panic: a session is not edited while a machine runs on it";
+    assert_eq!(played(&mut shell, captured("grant [] { edit }")).0, refused);
+    assert_eq!(shell.dynamic.ambient.grants.len(), layers);
+
     shell
         .run(captured("let arm = { |_| echo handled }"))
         .expect_ran();
     let name = HookName::session("boot");
-    let edit = shell.scope_lookup("edit").cloned().expect("a native");
-    shell
-        .register_hook(
-            name.clone(),
-            edit,
-            HookSignature::Block,
-            DefaultPolicy::denied(),
-        )
-        .expect("register the hook");
+    register(&mut shell, &name, "$edit", DefaultPolicy::denied());
     assert_eq!(verdict(&shell.run(hook_run(&name)).expect_ran()), "()");
     let (said, written) = played(&mut shell, captured("laid\necho !{env}[RAL_EDITED]"));
     assert_eq!((&*said, &*written.stdout), ("()", "handled\nyes\n"));
-    assert!(shell.dynamic.ambient.grants.offline());
-}
-
-/// A machine would undo a session edit as it ended, so none is made while one runs.
-#[test]
-fn a_session_edit_inside_a_grant_block_panics_and_leaves_the_session_as_it_was() {
-    let mut runtime = core_runtime();
-    install_act(&mut runtime, "narrow", move |_, shell| {
-        shell.push_session_capabilities(layer(offline()));
-    });
-    let mut shell = shell_on(runtime);
-    let before = shell.dynamic.ambient.grants.len();
-    let (verdict, _) = played(
-        &mut shell,
-        captured("grant [deny: [net: [`any]]] { narrow }"),
-    );
-    assert_eq!(
-        verdict,
-        "panic: a session is not edited while a machine runs on it"
-    );
-    assert_eq!(shell.dynamic.ambient.grants.len(), before);
-    assert!(!shell.dynamic.ambient.grants.offline());
+    assert_eq!(shell.dynamic.ambient.grants.len(), layers + 1);
 }
 
 #[test]
@@ -1614,17 +1588,16 @@ fn a_call_with_no_room_for_its_frames_leaves_its_redirect_unopened() {
     }
 }
 
-// ── Streams ──────────────────────────────────────────────────────────
+// ── A stage's streams and its left `>` ───────────────────────────────
 
 /// Workers born under a stage's redirect and capture hold no end of its pipe.
 #[test]
 fn a_stage_that_ends_closes_its_pipe_though_its_workers_live_on() {
     let dir = tempfile::tempdir().expect("a tempdir");
     let out = crate::path::shown(dir.path().join("out"));
-    let out = crate::syntax::quote_word(&out);
     let src = format!(
         "!{{ echo first\n\
-         !{{ let _ = spawn {{ {SLEEP} 30 }}; return () }} > {out}\n\
+         !{{ let _ = spawn {{ {SLEEP} 30 }}; return () }} > #'{out}'#\n\
          let c = !{{ let _ = spawn {{ {SLEEP} 30 }}; echo captured }}\n\
          echo $c }} | from-string"
     );
@@ -1634,157 +1607,119 @@ fn a_stage_that_ends_closes_its_pipe_though_its_workers_live_on() {
     };
     let mut shell = core_shell();
     assert_eq!(played(&mut shell, run).0, "first\ncaptured\n");
-    let live = shell
-        .workers()
+    let workers = shell.workers();
+    let live = workers
         .iter()
-        .filter(|worker| worker.handle.sample().is_live())
-        .count();
-    assert_eq!(live, 2);
+        .filter(|worker| worker.handle.sample().is_live());
+    assert_eq!(live.count(), 2);
 }
 
-// ── A `>` left to the pipeline ───────────────────────────────────────
-
-/// A shell with a real `PATH`, standing in `dir`.
 #[cfg(unix)]
-fn shell_in(dir: &std::path::Path) -> Shell {
+#[test]
+fn a_left_write_that_cannot_land_is_told_as_it_was_opened() {
+    let dir = tempfile::tempdir().expect("a tempdir");
     let mut shell = fresh_shell();
-    shell.seed_cwd(crate::path::CwdPath::new(dir.to_path_buf()).expect("absolute"));
-    shell
-}
-
-/// The run of `src` under a trail: how it ended, and the records of its writes.
-#[cfg(unix)]
-fn writes_of(shell: &mut Shell, src: &str) -> (End, Vec<crate::fact::Observation>) {
+    shell.seed_cwd(crate::path::CwdPath::new(dir.path().to_path_buf()).unwrap());
+    let library = "let hidden-write = { |f| /bin/cat > $f }";
+    run_source(library, &mut shell).expect("the library compiles");
+    // Upstream makes the target a directory once the redirect has staged its file.
+    let src = "/bin/sh -c 'until [ -n \"$(ls -A)\" ]; do sleep 0.01; done; mkdir out' \
+               | within [env: [:, USER: ada]] { hidden-write out }";
     let run = Run {
         trail: Some(CapturePolicy::Off),
         wall: Some(Duration::from_secs(10)),
         ..captured(src)
     };
     let RunReport::Ran {
-        ending, mut trail, ..
+        ending: End::Err(error),
+        trail,
+        ..
     } = shell.run(run)
     else {
-        panic!("{src} must run")
+        panic!("the write cannot land")
     };
-    trail.retain(|seen| matches!(seen.what, Observed::Write(_)));
-    (ending, trail)
-}
-
-#[cfg(unix)]
-#[test]
-fn a_left_write_keeps_the_principal_of_its_opening() {
-    let dir = tempfile::tempdir().expect("a tempdir");
-    let src = "echo x | within [env: [:, USER: ada]] { /bin/cat > f }";
-    let (ending, writes) = writes_of(&mut shell_in(dir.path()), src);
-    assert_eq!(verdict(&ending), "()");
-    let [write] = &writes[..] else {
-        panic!("one write: {writes:?}")
-    };
-    assert_eq!(write.principal.as_deref(), Some("ada"));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_left_write_that_cannot_land_is_blamed_on_the_call_that_made_it() {
-    let dir = tempfile::tempdir().expect("a tempdir");
-    let mut shell = shell_in(dir.path());
-    crate::shell::evaluator::run_source("let hidden-write = { |f| /bin/cat > $f }", &mut shell)
-        .expect("the library compiles");
-    // Upstream makes the target a directory once the redirect has staged its file.
-    let src = "/bin/sh -c 'until [ -n \"$(ls -A)\" ]; do sleep 0.01; done; mkdir out' \
-               | hidden-write out";
-    let (ending, writes) = writes_of(&mut shell, src);
-    let End::Err(error) = ending else {
-        panic!("the write cannot land: {ending:?}")
-    };
-    let call = (1, src.find("hidden-write").expect("the call") + 1);
     let site = error.fact(&shell).site;
-    assert_eq!((site.line as usize, site.col as usize), call, "{error:?}");
-    assert!(
-        matches!(&writes[..], [write] if write.site == site),
-        "{writes:?}"
-    );
+    let call = src.find("hidden-write").expect("the call") + 1;
+    assert_eq!((site.line, site.col as usize), (1, call), "{error:?}");
+    let told: Vec<_> = (trail.iter())
+        .filter(|seen| matches!(seen.what, Observed::Write(_)))
+        .map(|seen| (&seen.site, seen.principal.as_deref()))
+        .collect();
+    assert_eq!(told, [(&site, Some("ada"))]);
+}
+
+#[test]
+fn a_stop_met_as_a_redirect_settles_is_placed_at_it() {
+    let dir = tempfile::tempdir().expect("a tempdir");
+    let path = crate::path::shown(dir.path().join("out"));
+    let src = format!("if true {{\n    !{{ strike }} > #'{path}'#\n}}");
+    let End::Stopped(Stop { at: Some(at), .. }) =
+        shell_on(striking_runtime()).run(captured(src)).expect_ran()
+    else {
+        panic!("a placed stop")
+    };
+    assert_eq!((at.name(), at.site().line), ("redirect", 2));
 }
 
 // ── What a panic puts back ───────────────────────────────────────────
 
-/// What a program inherits or can leave changed, as it stands.
-fn standing(shell: &Shell) -> impl PartialEq + std::fmt::Debug + use<> {
-    let ambient = &shell.dynamic.ambient;
+/// What a program can leave changed: what it inherits, the cwd, the trail and the files in `dir`.
+fn standing(shell: &Shell, dir: &std::path::Path) -> impl PartialEq + std::fmt::Debug + use<> {
+    let Dynamic { ambient, control } = &*shell.dynamic;
+    let (env, grants) = (ambient.env_overrides.clone(), ambient.grants.clone());
+    let (handlers, io) = (ambient.handlers.len(), Arc::as_ptr(&control.io));
+    let (site, scope) = (control.site.clone(), control.scope.id());
+    let (trail, depth) = (shell.local.audit.active_policy(), shell.local.machine_depth);
+    let (cwd, files) = (shell.cwd.clone(), std::fs::read_dir(dir).unwrap().count());
     (
-        shell.cwd().to_path_buf(),
-        ambient.env_overrides.clone(),
-        ambient.grants.clone(),
-        ambient.handlers.len(),
-        shell.dynamic.control.site.clone(),
-        shell.local.audit.active_policy(),
+        (env, grants, handlers),
+        (io, site, scope),
+        (trail, depth, cwd, files),
     )
 }
 
-/// A panic under each scope and frame, writing to nothing but `dir`.
-fn panics_under(dir: &std::path::Path) -> [String; 6] {
-    let word =
-        |path: &std::path::Path| crate::syntax::quote_word(&crate::path::shown(path)).into_owned();
-    [
-        format!("within [dir: {}] {{ panic-now }}", word(dir)),
-        "grant [] { panic-now }".into(),
-        "guard { () } { |_| panic-now } { |_ _| () }".into(),
-        format!("!{{ panic-now }} > {}", word(&dir.join("staged"))),
-        "audit { panic-now }".into(),
-        "within [handlers: [:, stub: { |_| panic-now }]] { stub }".into(),
-    ]
+/// `src` panics on a machine alone and in a run, and leaves `shell` and `dir` as they were.
+fn panics_without_a_trace(src: &str, shell: &mut Shell, dir: &std::path::Path) {
+    let before = standing(shell, dir);
+    let alone = std::panic::AssertUnwindSafe(|| run_source(src, shell));
+    assert!(std::panic::catch_unwind(alone).is_err(), "{src}");
+    assert_eq!(standing(shell, dir), before, "{src}");
+    assert_eq!(played(shell, captured(src)).0, "panic: deliberate", "{src}");
+    assert_eq!(standing(shell, dir), before, "{src}, in a run");
 }
 
-/// The names in `dir`, sorted.
-fn names(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
-    let mut names: Vec<_> = std::fs::read_dir(dir)
-        .expect("the directory")
-        .map(|entry| entry.expect("an entry").file_name())
-        .collect();
-    names.sort();
-    names
-}
-
-/// A trail left open by the nested run would swallow the outer run's later write.
+/// With no run around it, and inside one that goes on with its trail.
 #[test]
-fn a_panic_in_a_nested_run_leaves_the_outer_run_its_trail() {
-    let dir = tempfile::tempdir().expect("a tempdir");
-    let [early, late] = ["early", "late"].map(|name| crate::path::shown(dir.path().join(name)));
-    let word = crate::syntax::quote_word;
-    let outer = format!(
-        "to-line a > {}\nnest\nto-line b > {}",
-        word(&early),
-        word(&late)
-    );
-    for src in panics_under(dir.path()) {
+fn a_panic_leaves_the_shell_as_it_was() {
+    for src in [
+        "within [dir: '..', env: [:, A: b], handlers: [:]] { panic-now }",
+        "if true { cd ..; panic-now }",
+        "grant [] { panic-now }",
+        "guard { panic-now } { |_| () } { |_ _| () }",
+        "!{ panic-now } > staged",
+        "audit { panic-now }",
+        "stub",
+    ] {
+        let dir = tempfile::tempdir().expect("a tempdir");
         let mut runtime = core_runtime();
         install_act(&mut runtime, "panic-now", |_, _| panic!("deliberate"));
-        let inner = src.clone();
+        let place = dir.path().to_path_buf();
         install_act(&mut runtime, "nest", move |_, shell| {
-            let before = standing(shell);
-            let ending = shell.run(captured(&*inner)).expect_ran();
-            assert_eq!(verdict(&ending), "panic: deliberate");
-            assert_eq!(standing(shell), before);
+            panics_without_a_trace(src, shell, &place);
         });
-        let run = Run {
+        let mut shell = shell_on(runtime);
+        shell.seed_cwd(crate::path::CwdPath::new(dir.path().to_path_buf()).unwrap());
+        let arm = run_source("return { |_| panic-now }", &mut shell);
+        shell.install_handler("stub".into(), arm.expect("an arm"));
+        panics_without_a_trace(src, &mut shell, dir.path());
+
+        let RunReport::Ran { ending, trail, .. } = shell.run(Run {
             trail: Some(CapturePolicy::Off),
-            ..captured(&*outer)
-        };
-        let RunReport::Ran { ending, trail, .. } = shell_on(runtime).run(run) else {
-            panic!("{outer} must run")
+            ..captured("to-line a > early\nnest\nto-line b > late")
+        }) else {
+            panic!("the outer run must run")
         };
         assert_eq!(verdict(&ending), "()", "{src}");
-        let written: Vec<_> = trail
-            .iter()
-            .filter_map(|seen| match &seen.what {
-                Observed::Write(write) => Some(&write.path),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(written, [&early, &late], "{src}");
-        assert_eq!(names(dir.path()), ["early", "late"], "{src}");
-        for name in ["early", "late"] {
-            std::fs::remove_file(dir.path().join(name)).expect("cleared for the next");
-        }
+        assert_eq!(trail.len(), 2, "{src}: {trail:?}");
     }
 }

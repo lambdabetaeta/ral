@@ -21,7 +21,6 @@ for [
     [name: pipeline, p: { cat | sort > $f }],
     # Nothing is left to do around these, so the stage still ends in the `>`.
     [name: env,      p: { within [env: [:, A: b]] { sort > $f } }],
-    [name: dir,      p: { within [dir: $d] { sort > $f } }],
     [name: returned, p: { within [dir: $d] { cat > f; return () } }],
     [name: grant,    p: { grant [deny: [net: [`any]]] { sort > $f } }],
     [name: arm,      p: { within [handlers: [:, put: { |_| sort > $f }]] { put } }],

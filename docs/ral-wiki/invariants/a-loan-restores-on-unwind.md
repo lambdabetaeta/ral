@@ -11,7 +11,7 @@ A panic has no continuation, so nothing is unwound frame by frame, and some go o
 - `Machine::run` keeps, as it starts, the register, the cwd, and whether a trail is open and its capture policy. It puts the register back however it ends; on a panic also the rest, and it drops its stack, so `Drop` unlinks staged files and stops a gather's workers. What an open trail has observed stays, and one opened since is closed (`core/src/shell/evaluator/machine.rs`).
 - `Shell::with_control`, `Shell::with_layer` and `evaluate_closed` put back on a return and a panic alike, through one helper that holds the `catch_unwind` (`core/src/shell/runtime/state/`, `core/src/shell/load.rs`).
 - `Shell::run_here` restores `env`, the cwd, the ambient, `args` and the binding ledger from its checkpoint after a panic (`core/src/shell/run.rs`). The `Mooring` is a local of the run's stack frame and needs no restore.
-- Pinned by `a_panic_leaves_the_shell_as_the_machine_found_it` (`core/src/shell/evaluator/machine.rs`), `panicking_run_reports_panic_and_rolls_back` (`core/src/shell/run/tests.rs`), `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/session.rs`), `with_layer_pops_its_layer_on_unwind` (`core/src/shell/runtime/state/tests.rs`) and `worker_panic_preserves_completed_bindings_and_clean_context` (`exarch/src/agent/shell/tests.rs`).
+- Pinned by `a_panic_leaves_the_shell_as_it_was` and `panicking_run_reports_panic_and_rolls_back` (`core/src/shell/run/tests.rs`), `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/session.rs`), `with_layer_pops_its_layer_on_unwind` (`core/src/shell/runtime/state/tests.rs`) and `worker_panic_preserves_completed_bindings_and_clean_context` (`exarch/src/agent/shell/tests.rs`).
 
 ## See also
 

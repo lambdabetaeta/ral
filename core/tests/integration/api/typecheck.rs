@@ -188,6 +188,18 @@ fn a_binding_closes_at_its_principal_type() {
                 ("ask", "∀ϕ. {Int → Int → ϕ} → ϕ"),
             ],
         ),
+        (
+            "let t = { |b h| try $b $h }",
+            &[(
+                "t",
+                "∀α ν. {Returns[ν] α} → {[frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] → Returns[ν] α} → Returns[ν] α",
+            )],
+        ),
+        // A further argument is applied to what `retry` returns (App-U).
+        (
+            "let r = { |b| retry $[2] $b x }",
+            &[("r", "∀ϕ. {Returns {String → ϕ}} → ϕ")],
+        ),
         // Each of a group's members is told what the others' texts return.
         (
             "let even = { |n| let k = $[$n - 1]; return { |s| odd $k $s } }\n\
@@ -229,6 +241,11 @@ fn well_typed_programs_check() {
             if $[$n == 0] { return $b } else { go $[0] $a $b } } } }; let x = go $[1] $[2] $[3]",
         "let step = { |v| case $v [`go: { |_| let _ = step `done () $[1]; step `done },\n\
              _: { |_| return { |x| return $x } }] }",
+        // A form's text shows a producer, so a call of it splits in either order.
+        "let f = { |x| g $x }\nlet g = { try { return $upper } { |_| return $f } }\nf hi",
+        "let g = { try { return $upper } { |_| return $f } }\nlet f = { |x| g $x }\nf hi",
+        "let f = { |x| g $x }\nlet g = { within [] { return $f } }\nf hi",
+        "let g = { within [] { return $f } }\nlet f = { |x| g $x }\nf hi",
         // A type of 2^32 leaves is a graph of 32 nodes.
         "let d0 = { |x| return [a: $x, b: $x] }; let d1 = { |x| d0 !{d0 $x} }\n\
          let d2 = { |x| d1 !{d1 $x} }; let d3 = { |x| d2 !{d2 $x} }\n\
@@ -322,62 +339,31 @@ fn a_hint_is_specific_to_the_clash() {
     assert_eq!(codes_of(&errs), ["T0011", "T0074", "T0011"], "{errs:?}");
 }
 
+/// Each part that takes an argument is blamed, and told to take it outside the form.
 #[test]
 fn the_parts_of_a_try_an_exits_and_a_chain_are_producers() {
-    for src in [
-        "try { |x| echo $x } { |_| () }",
-        "let at = { |i| try { nth $i } { |_| nth $[0] } }",
-        "try { echo a } { |_| nth $[0] }",
-        "let f = { |x| echo $x }; try $f { |_| () }",
-        "let h = { |_| nth $[0] }; try { echo a } $h",
-        "{ |f| try { !$f a } { |_| nth $[0] } }",
-        "let at = { |i| exits [1] { nth $i } { |_| nth $[0] } }",
-        "let at = { |i| nth $i ? nth $[0] }",
-        // An argument left out.
-        "try { nth $[0] } { |_| echo b }",
+    for (src, parts) in [
+        ("try { |x| echo $x } { |_| () }", &["{ |x| echo $x }"][..]),
+        ("try { nth $[0] } { |_| echo b }", &["nth $[0]"]),
+        ("try { echo a } { |_| nth $[0] }", &["nth $[0]"]),
+        ("let f = { |x| echo $x }; try $f { |_| () }", &["$f"]),
+        ("let h = { |_| nth $[0] }; try { echo a } $h", &["$h"]),
+        ("{ |f| try { !$f a } { |_| nth $[0] } }", &["nth $[0]"]),
+        ("exits [1] { nth $[0] } { |_| echo b }", &["nth $[0]"]),
+        ("exits [1] { echo a } { |_| nth $[0] }", &["nth $[0]"]),
+        ("{ |i| nth $i ? nth $[0] }", &["nth $i", "nth $[0]"]),
+        // The context wants a function: it is no demand on the parts.
+        (
+            "{ |i| if true { nth $[1] } else { try { nth $i } { |_| nth $[0] } } }",
+            &["untold", "nth $i", "nth $[0]"],
+        ),
     ] {
         let errs = raw_errors(src);
-        assert!(!errs.is_empty(), "{src}");
-        for err in &errs {
-            assert!(
-                (err.hint()).is_some_and(|h| h.contains("take the argument outside")),
-                "{src}: {err:?}"
-            );
-        }
-    }
-    // The context wants a function: it is no demand on the parts.
-    let errs = raw_errors("{ |i| if true { nth $[1] } else { try { nth $i } { |_| nth $[0] } } }");
-    let told = errs
-        .iter()
-        .filter(|err| (err.hint()).is_some_and(|h| h.contains("take the argument outside")));
-    assert_eq!((told.count(), errs.len()), (2, 3), "{errs:?}");
-    // A form's text shows a producer, so a call of it splits in either order.
-    let f = "let f = { |x| g $x }";
-    for g in [
-        "let g = { try { return $upper } { |_| return $f } }",
-        "let g = { within [] { return $f } }",
-    ] {
-        checked(&format!("{f}\n{g}\nf hi"));
-        checked(&format!("{g}\n{f}\nf hi"));
-    }
-    checked("let at = { |i xs| try { nth $i $xs } { |_| nth $[0] $xs } }");
-    checked("let at = { |i xs| exits [1] { nth $i $xs } { |_| nth $[0] $xs } }");
-    checked("let at = { |i xs| nth $i $xs ? nth $[0] $xs }");
-    for (src, name, want) in [
-        (
-            "let t = { |b h| try $b $h }",
-            "t",
-            "∀α ν. {Returns[ν] α} → {[frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] → Returns[ν] α} → Returns[ν] α",
-        ),
-        // A further argument is applied to what `retry` returns (App-U).
-        (
-            "let r = { |b| retry $[2] $b x }",
-            "r",
-            "∀ϕ. {Returns {String → ϕ}} → ϕ",
-        ),
-    ] {
-        let top = checked(src);
-        assert_eq!(scheme(&top, name), want, "{src}");
+        let told = errs.iter().map(|err| match err.hint() {
+            Some(hint) if hint.contains("take the argument outside") => blamed(src, err),
+            _ => "untold",
+        });
+        assert_eq!(told.collect::<Vec<_>>(), parts, "{src}: {errs:?}");
     }
 }
 

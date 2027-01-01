@@ -1146,7 +1146,7 @@ fn watched(
     panics: Option<fn(&WatchEvent) -> Option<&'static str>>,
     work: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value> + Send + 'static,
 ) -> (Vec<String>, End) {
-    let mut shell = core_shell();
+    let mut shell = shell_with(&BOOM);
     let (sink, m) = Deferred {
         panics,
         ..Deferred::default()
@@ -1183,6 +1183,7 @@ fn watched_tails_are_flushed_whatever_panics() {
     for (body, panics, expected) in [
         (Some("body"), None, "body"),
         (Some("child"), None, "child"),
+        (Some("boom"), None, "boom"),
         (Some("body"), Some(both), "body"),
         (None, Some(both), "out"),
         (None, Some(err_only), "err"),
@@ -1192,6 +1193,11 @@ fn watched_tails_are_flushed_whatever_panics() {
             child.write_stderr(b"oops").unwrap();
             match body {
                 Some("child") => drop(spawn_with(m, child, |_, _| panic!("child"))),
+                // Inside a capture, which holds the body's stdout.
+                Some("boom") => {
+                    let lost = "let x = !{ to-string lost; boom; to-string a }; return $x";
+                    drop(crate::shell::evaluator::run_source(lost, child));
+                }
                 Some(message) => panic!("{message}"),
                 None => {}
             }
@@ -1203,33 +1209,6 @@ fn watched_tails_are_flushed_whatever_panics() {
             "{expected}: {end:?}"
         );
     }
-}
-
-/// The panic passes the capture that holds the body's stdout; the watched stream comes back.
-#[test]
-fn a_panic_inside_a_capture_still_hands_on_the_watched_partial_line() {
-    let mut shell = crate::Builtins {
-        statics: vec![crate::shell::builtins::WATCH_BUILTIN, &BOOM],
-        ..crate::Builtins::default()
-    }
-    .shell(
-        crate::io::terminal::TerminalState::default(),
-        crate::test_helper::process_cwd(),
-    )
-    .expect("a test host resolves its baseline");
-    let (sink, _) = Deferred::default().mooring();
-    let source = "await !{watch 'job' { to-string tail\n\
-                  let x = within [handlers: [:]] { to-string lost\nboom\nto-string a }\nreturn $x }}";
-    let request = crate::shell::run::RunRequest {
-        session: Some(sink.clone()),
-        ..captured(source).into()
-    };
-    let ending = shell.run(request).expect_ran();
-    assert!(
-        matches!(&ending, End::Panic(text) if text == "boom"),
-        "{ending:?}"
-    );
-    assert_eq!(sink.lines(), ["job: tail"]);
 }
 
 /// A sink that panics on a whole line has taken the write: neither that line

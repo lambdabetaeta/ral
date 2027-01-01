@@ -68,16 +68,14 @@ fn full() -> Shell {
     shell.arm_worker_retention(5);
     let block = shell.env.get("blk").unwrap().clone();
     let arm = |name: &str| (name.to_owned(), block.clone());
-    shell.ambient_mut().handlers = [
+    let handlers = [
         HandlerFrame::Within {
             arms: vec![arm("one"), arm("two")],
             catch_all: Some(block.clone()),
         },
         HandlerFrame::Persistent(arm("persistent")),
-    ]
-    .map(Arc::new)
-    .into_iter()
-    .collect();
+    ];
+    shell.ambient_mut().handlers = handlers.map(Arc::new).into_iter().collect();
     shell
         .register_hook(
             HookName::session("prompt"),
@@ -174,15 +172,9 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert!(session.written_before.is_some());
     assert_eq!(session.written_before, sent.written_before);
     assert_eq!(child.session.args, ["first", ""]);
-    let handlers: Vec<_> = child
-        .dynamic
-        .ambient
-        .handlers
-        .iter()
-        .map(Arc::as_ref)
-        .collect();
+    let handlers = &child.dynamic.ambient.handlers;
     assert!(matches!(
-        handlers.as_slice(),
+        handlers.iter().map(Arc::as_ref).collect::<Vec<_>>()[..],
         [HandlerFrame::Within { arms, catch_all: Some(_) }, HandlerFrame::Persistent(_)]
             if arms.len() == 2
     ));

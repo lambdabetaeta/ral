@@ -1195,7 +1195,7 @@ mod tests {
     use crate::shell::runtime::{Escape, Stop, captured};
     use crate::source::SourceOrigin;
     use crate::test_helper::deep::on_a_small_stack;
-    use crate::test_helper::{BOOM, core_shell, fresh_shell, shell_with};
+    use crate::test_helper::{core_shell, fresh_shell, shell_with};
     use crate::ty::Ty;
     use crate::typecheck::builtins::{fun, pure, scheme, thunk};
 
@@ -1406,37 +1406,6 @@ mod tests {
         }
     }
 
-    /// A callback's arguments are placed at the native's call, and so is a native that takes
-    /// the last of them, whatever the callback called first.
-    #[test]
-    fn a_callbacks_argument_is_placed_at_the_call_that_applies_it() {
-        let step = "let step = { |acc| echo once; int }";
-        let call = "fold-lines $step $[0] << 'bad'";
-        let mut shell = fresh_shell();
-        let mut ran = |source: String| {
-            let run = crate::protocol::Run::captured(source, SourceOrigin::named("<test>"));
-            shell.run(run).expect_ran()
-        };
-
-        let crate::shell::runtime::End::Err(failed) = ran(format!("{step}\n{call}")) else {
-            panic!("`bad` is no integer")
-        };
-        let site = failed.provenance.expect("a place").site();
-        assert_eq!((site.line, site.col), (2, 1));
-
-        let source = format!("{step}\nlet r = audit {{\n{call}\n}}\nreturn $r[outcome]");
-        let crate::shell::runtime::End::Ok(outcome) = ran(source) else {
-            panic!("`audit` reports the failure")
-        };
-        let View::Variant { payload, .. } = outcome.view() else {
-            panic!("an outcome: {outcome}")
-        };
-        let data = crate::data::FOValue::try_from(payload).expect("plain data");
-        let record = <crate::fact::ErrorRecord as crate::data::datum::Datum>::decode(&data)
-            .expect("an error record");
-        assert_eq!((record.site.line, record.site.col), (3, 1), "{record:?}");
-    }
-
     /// A host supplies every argument: fewer is unapplied, more than a
     /// builtin's arity is its arity refusal, exactly its arity runs it with
     /// no machine (a full nesting budget does not refuse it).
@@ -1622,161 +1591,62 @@ mod tests {
         }
     }
 
-    // ── unwinding ──────────────────────────────────────────────────────
-
-    /// What a caller of the machine may read of ψ, the cwd and the trail.
-    fn outside(shell: &Shell) -> (*const Dynamic, CwdPath, Option<CapturePolicy>) {
-        let register = Arc::as_ptr(&shell.dynamic);
-        (
-            register,
-            shell.cwd.clone(),
-            shell.local.audit.active_policy(),
-        )
-    }
-
-    /// A panic under each form that changes ψ, the cwd or the trail, and under what stages a
-    /// file, with a run around it and with none.
-    #[test]
-    fn a_panic_leaves_the_shell_as_the_machine_found_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = crate::path::shown(dir.path());
-        for body in [
-            format!("within [dir: #'{path}'#] {{ boom }}"),
-            format!("if true {{ cd #'{path}'#; boom }}"),
-            "grant [] { boom }".into(),
-            "guard { () } { |_| boom } { |_ _| () }".into(),
-            format!("boom > #'{path}/out'#"),
-            "audit { boom }".into(),
-            "within [handlers: [:, kk: { |_| boom }]] { kk }".into(),
-        ] {
-            let mut shell = shell_with(&BOOM);
-            let staged = || std::fs::read_dir(dir.path()).unwrap().count();
-
-            let before = outside(&shell);
-            let run = std::panic::AssertUnwindSafe(|| run_source(&body, &mut shell));
-            assert!(std::panic::catch_unwind(run).is_err(), "{body}");
-            assert_eq!(outside(&shell), before, "{body}");
-            assert_eq!(shell.local.machine_depth, 0, "{body}");
-            assert_eq!(staged(), 0, "{body}");
-
-            let origin = SourceOrigin::named("<test>");
-            let run = crate::protocol::Run::captured(body.clone(), origin);
-            let ending = shell.run(run).expect_ran();
-            assert!(
-                matches!(ending, crate::shell::runtime::End::Panic(_)),
-                "{body}"
-            );
-            assert_eq!(outside(&shell), before, "{body}");
-            assert_eq!(staged(), 0, "{body}");
-        }
-    }
-
-    // ── the laws ───────────────────────────────────────────────────────
-
-    /// A change of ψ has no frame, so a loop through one is a loop.
-    #[test]
-    fn a_loop_through_a_scope_keeps_a_bounded_stack() {
-        let mut shell = core_shell();
-        shell.set_stack_limit(8);
-        let source = "let loop = { |n| if $[$n == 0] { return $[0] } else { \
-                      within [env: [:, A: b]] { loop $[$n - 1] } } }\nloop $[100000]";
-        assert_eq!(run_source(source, &mut shell).unwrap(), Value::int(0));
-    }
-
-    fn grant_depth(len: usize) -> Value {
-        Value::int(i64::try_from(len).expect("a few layers"))
-    }
-
-    /// `grant { λ }` applied, which no source says: β keeps the grant, and only a resumed frame
-    /// or the machine's end gives the grants back.
+    /// `grant { λ }` applied, which no source says: taking an argument gives no grant back.
     #[test]
     fn a_function_under_a_grant_takes_its_argument_under_it() {
-        let probe = native(
-            |_| thunk(pure(Ty::int())),
-            crate::builtin::BuiltinBody::Static(|_, _, shell| {
-                Ok(grant_depth(shell.dynamic.ambient.grants.len()))
-            }),
-        );
         let mut shell = core_shell();
-        let depth = shell.dynamic.ambient.grants.len();
-        let lam = CompKind::Lam {
-            param: "x".into(),
-            body: Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
-                "probe".into(),
-            )))),
-        };
-        let scheme = crate::ty::Binders::close(|_| thunk(pure(Ty::int())));
-        shell.set_var("probe".into(), probe, Arc::clone(&scheme));
-        let body = Value::thunk(Arc::new(Spanned::synthetic(lam)), &shell.env);
+        let layers = shell.dynamic.ambient.grants.len();
+        let body = native(
+            scheme::length,
+            crate::builtin::BuiltinBody::Captured(Arc::new(move |_, _, shell| {
+                let now = shell.dynamic.ambient.grants.len();
+                Ok(Value::bool(now == layers + 1))
+            })),
+        );
+        let scheme = crate::ty::Binders::close(scheme::length);
         shell.set_var("body".into(), body, scheme);
-        let grant = CompKind::Grant {
+        let grant = Arc::new(Spanned::synthetic(CompKind::Grant {
             caps: crate::ir::FieldsNode::from_entries(Vec::new()),
             body: Spanned::synthetic(Val::Variable("body".into())),
-        };
-        let applied = CompKind::App {
-            head: Arc::new(Spanned::synthetic(grant)),
-            args: Box::new([Spanned::synthetic(Val::Int(1))]),
-        };
-        assert_eq!(eval(applied, &mut shell).unwrap(), grant_depth(depth + 1));
-        assert_eq!(shell.dynamic.ambient.grants.len(), depth);
+        }));
+        let f = Value::thunk(grant, &shell.env);
+        let under_it = apply(f, vec![Value::UNIT], &Mooring::adrift(), &mut shell);
+        assert_eq!(under_it.unwrap(), Value::bool(true));
+        assert_eq!(shell.dynamic.ambient.grants.len(), layers);
     }
 
     // ── depth ──────────────────────────────────────────────────────────
 
+    /// Each bound counts from what the machine found. An arm of the outermost handler sees none,
+    /// so it may lay as many again.
     #[test]
-    fn handlers_and_layers_pile_up_to_the_limit_and_no_further() {
-        for scope in ["within [handlers: [:]]", "grant []"] {
-            let mut shell = core_shell();
-            shell.set_stack_limit(200);
-            let source = format!("let loop = {{ |n| {scope} {{ loop $n }} }}\nloop $[0]");
-            let refused = error(run_source(&source, &mut shell));
-            assert_eq!(refused.reason, depth(DepthKind::EvalStack, 200), "{scope}");
-        }
-    }
-
-    /// What was laid before the machine began counts for nothing.
-    #[test]
-    fn a_limit_bounds_what_a_machine_lays_and_not_what_it_found() {
-        let mut shell = core_shell();
-        for _ in 0..3 {
-            shell.push_session_capabilities(crate::authority::policy::Layer::root());
-        }
-        let arm = run_source("return { |_| () }", &mut shell).unwrap();
-        shell.install_handler("plugged".into(), arm);
-        shell.set_stack_limit(1);
-        for source in ["grant [] { () }", "within [handlers: [:]] { () }"] {
-            assert_eq!(
-                run_source(source, &mut shell).unwrap(),
-                Value::UNIT,
-                "{source}"
-            );
-        }
-    }
-
-    /// An arm of the outermost handler sees none, and may lay as many as the machine found and
-    /// the limit allow.
-    #[test]
-    fn an_arm_lays_handlers_up_to_the_bound_of_the_list() {
+    fn handlers_and_layers_are_bounded_apart_from_what_the_machine_found() {
         const LIMIT: usize = 8;
-        for (laid, admitted) in [(3 + LIMIT, true), (4 + LIMIT, false)] {
+        for (scope, call, most) in [
+            ("grant []", "lay", LIMIT),
+            ("within [handlers: [:]]", "lay", LIMIT),
+            ("within [handlers: [:]]", "outermost", LIMIT + 3),
+        ] {
             let mut shell = core_shell();
-            let arm = format!(
-                "return {{ |_| let loop = {{ |n| if $[$n == 0] {{ () }} else {{ \
-                 within [handlers: [:]] {{ loop $[$n - 1] }} }} }}; loop $[{laid}] }}"
-            );
-            let arm = run_source(&arm, &mut shell).unwrap();
-            shell.install_handler("deep".into(), arm);
-            for name in ["other", "third"] {
-                let arm = run_source("return { |_| () }", &mut shell).unwrap();
+            for name in ["outermost", "other", "third"] {
+                let arm = format!(
+                    "let lay = {{ |n| if $[$n == 0] {{ () }} else {{ \
+                     {scope} {{ lay $[$n - 1] }} }} }}\n\
+                     return {{ |args| lay !{{int $args[0]}} }}"
+                );
+                let arm = run_source(&arm, &mut shell).unwrap();
                 shell.install_handler(name.into(), arm);
+                shell.push_session_capabilities(crate::authority::policy::Layer::root());
             }
             shell.set_stack_limit(LIMIT);
-            let ran = run_source("deep", &mut shell);
-            if admitted {
-                assert_eq!(ran.unwrap(), Value::UNIT);
-            } else {
-                assert_eq!(error(ran).reason, depth(DepthKind::EvalStack, LIMIT));
-            }
+            let mut laid = |n: usize| run_source(&format!("{call} $[{n}]"), &mut shell);
+            assert_eq!(laid(most).unwrap(), Value::UNIT, "{scope}, {call}");
+            let refused = error(laid(most + 1));
+            assert_eq!(
+                refused.reason,
+                depth(DepthKind::EvalStack, LIMIT),
+                "{scope}, {call}"
+            );
         }
     }
 
@@ -1867,30 +1737,6 @@ mod tests {
     }
 
     // ── cancellation ───────────────────────────────────────────────────
-
-    #[test]
-    fn a_stop_met_as_a_redirect_settles_is_placed_at_it() {
-        let unit: fn(&mut crate::ty::Binders) -> Ty = |_| thunk(pure(Ty::unit()));
-        let strike = native(
-            unit,
-            crate::builtin::BuiltinBody::Static(|_, mooring, _| {
-                mooring.home.cancel(CancelCause::Cancelled);
-                Ok(Value::UNIT)
-            }),
-        );
-        let mut shell = core_shell();
-        let scheme = crate::ty::Binders::close(unit);
-        shell.set_var("strike".into(), strike, scheme);
-        let dir = tempfile::tempdir().unwrap();
-        let path = crate::path::shown(dir.path().join("out"));
-        let source = format!("if true {{\n    !{{ strike }} > #'{path}'#\n}}");
-        let run = crate::protocol::Run::captured(source, SourceOrigin::named("<test>"));
-        let ending = shell.run(run).expect_ran();
-        let crate::shell::runtime::End::Stopped(Stop { at: Some(at), .. }) = ending else {
-            panic!("a placed stop: {ending:?}")
-        };
-        assert_eq!((at.name(), at.site().line), ("redirect", 2));
-    }
 
     /// A loop of forces stops, as a block does, located where it met the stop.
     #[test]
