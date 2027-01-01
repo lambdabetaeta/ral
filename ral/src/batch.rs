@@ -20,8 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::cli::{Audit, BatchOpts, CheckAgainst, Script};
-use crate::own_failure;
-use crate::platform::{boot_engine, probe_terminal};
+use crate::platform::{boot_engine, own_failure, probe_terminal};
 use crate::protocol::boot::{BATCH, Boot, REPL, settle};
 use crate::site::{Silent, site};
 
@@ -163,13 +162,7 @@ fn told(report: Report, audit: Option<Audit>) -> String {
             let outcome = ending.map(|v| v, |fact| fact.record(), |cause| cause);
             audit_report(outcome.encode(), trail, layout)
         }
-        (Report::Checked { .. }, None) => String::new(),
-        (
-            Report::Static { rendered, .. }
-            | Report::Faulted { rendered }
-            | Report::Ran(RunResult { rendered, .. }),
-            _,
-        ) => rendered,
+        (report @ Report::Faulted { .. }, Some(_)) | (report, None) => report.into_rendered(),
     }
 }
 

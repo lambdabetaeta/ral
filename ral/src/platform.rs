@@ -1,12 +1,9 @@
-//! Shared session bring-up helpers: terminal probing and the in-process
-//! engine.
-//!
-//! Centralised here so the batch runner and the `repl/` submodules can reach
-//! them through `crate::platform::*` without one path reaching into the
-//! other's module.  Both Unix and Windows env-var fallbacks are encoded
-//! explicitly.
+//! What the front-ends share to start a session, since `batch` and `repl` never
+//! reach each other: the terminal probe, the in-process engine, and how ral
+//! says that it could not go on.
 
 use ral_core::carrier::{IdentityTransport, Transport as _};
+use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
 use ral_core::path::EnginePath;
@@ -17,7 +14,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::engine::ENGINE_DEFINITIONS;
-use crate::own_failure;
+
+/// Say why ral itself could not carry the session through: the status it ends with.
+pub(crate) fn own_failure(why: impl std::fmt::Display) -> ExitCode {
+    terminal::cmd_error("ral", &why.to_string());
+    ExitCode::from(OWN_FAILURE.get())
+}
 
 /// Probe the terminal under the active `RAL_INTERACTIVE_MODE`, plumb
 /// it into the diagnostic subsystem, and return both halves.  When

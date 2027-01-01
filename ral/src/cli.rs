@@ -15,7 +15,7 @@ impl Mode {
     /// Parse argv (without the leading program name) and distil it to a mode.
     /// What asks for no session, `--help` or a usage error, is printed here.
     pub(crate) fn from_argv(argv: Vec<OsString>) -> Result<Self, ExitCode> {
-        let args = text_args(argv).map_err(crate::own_failure)?;
+        let args = text_args(argv).map_err(crate::platform::own_failure)?;
         Cli::mode(&args, ral_core::io::terminal::stdin_is_terminal()).map_err(|said| {
             // Nobody is left to tell of a closed stream.
             let _ = said.print();

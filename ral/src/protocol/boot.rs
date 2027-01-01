@@ -100,15 +100,7 @@ pub(crate) fn settle(
                 OWN_FAILURE.get(),
             ),
         },
-        Ok(Report::Ran(RunResult {
-            ending: Ending::Exited(_),
-            ..
-        })) => (String::new(), code),
-        Ok(
-            Report::Static { rendered, .. }
-            | Report::Faulted { rendered, .. }
-            | Report::Ran(RunResult { rendered, .. }),
-        ) => (rendered, code),
+        Ok(report) => (report.into_rendered(), code),
     };
     say(scope, Sink::Stderr, &why);
     Err(ExitCode::from(status))

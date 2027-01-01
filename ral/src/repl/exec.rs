@@ -128,38 +128,36 @@ pub(super) fn step(
         }
     };
     let status = report.code();
-    let (flow, rendered) = match report {
+    let flow = match &report {
         Report::Ran(RunResult {
             ending: Ending::Ok(value),
-            rendered,
             ..
         }) => {
-            print_result(&value, theme, line);
-            (ControlFlow::Continue(()), rendered)
+            print_result(value, theme, line);
+            ControlFlow::Continue(())
         }
         Report::Ran(RunResult {
             ending: Ending::Exited(code),
             ..
-        }) => (ControlFlow::Break(code), String::new()),
+        }) => ControlFlow::Break(*code),
         // A program that had the terminal heard the key, and ral did not.
         Report::Ran(RunResult {
             ending: Ending::Stopped(CancelCause::Interrupted),
-            rendered,
             ..
         }) => {
             line.cancel(CancelCause::Interrupted);
-            (ControlFlow::Continue(()), rendered)
+            ControlFlow::Continue(())
         }
         Report::Checked { .. } => {
             let why = "ral: expected an input-line result, received a check report\n";
             say(line, Sink::Stderr, why);
             return ControlFlow::Break(OWN_FAILURE.get());
         }
-        Report::Static { rendered, .. }
-        | Report::Faulted { rendered, .. }
-        | Report::Ran(RunResult { rendered, .. }) => (ControlFlow::Continue(()), rendered),
+        Report::Static { .. } | Report::Faulted { .. } | Report::Ran(_) => {
+            ControlFlow::Continue(())
+        }
     };
-    say(line, Sink::Stderr, &rendered);
+    say(line, Sink::Stderr, &report.into_rendered());
 
     if let (Some(old), Ok(Some(new))) = (before, t.cwd())
         && old != new

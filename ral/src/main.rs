@@ -18,7 +18,6 @@ mod surface;
 mod testkit;
 
 use cli::Mode;
-use ral_core::fact::OWN_FAILURE;
 use std::process::ExitCode;
 
 /// The prelude baked into this binary at build time by `build.rs`.
@@ -53,10 +52,4 @@ fn run() -> Result<ExitCode, ExitCode> {
         Mode::Interactive(opts) => repl::run(&opts),
         Mode::Batch(opts) => batch::run(opts),
     }
-}
-
-/// Say why ral itself could not carry the session through: the status it ends with.
-pub(crate) fn own_failure(why: impl std::fmt::Display) -> ExitCode {
-    ral_core::io::terminal::cmd_error("ral", &why.to_string());
-    ExitCode::from(OWN_FAILURE.get())
 }

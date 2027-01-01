@@ -485,4 +485,14 @@ impl Report {
             Self::Ran(ran) => ran.ending.code(),
         }
     }
+
+    /// The text a host prints for the run, empty where there is nothing to say.
+    pub fn into_rendered(self) -> String {
+        match self {
+            Self::Static { rendered, .. }
+            | Self::Faulted { rendered }
+            | Self::Ran(RunResult { rendered, .. }) => rendered,
+            Self::Checked { .. } => String::new(),
+        }
+    }
 }

@@ -242,12 +242,11 @@ fn in_guest(transport: &SocketTransport, source: &str) -> Result<String, String>
         })) => Ok(captured.map_or_else(String::new, |captured| {
             String::from_utf8_lossy(&captured.stdout.bytes).into_owned()
         })),
-        Ok(
-            Report::Ran(RunResult { rendered, .. })
-            | Report::Static { rendered, .. }
-            | Report::Faulted { rendered, .. },
-        ) => Err(format!("the guest ran {source:?} and failed: {rendered}")),
         Ok(Report::Checked { .. }) => Err(format!("the guest only checked {source:?}")),
+        Ok(report) => Err(format!(
+            "the guest ran {source:?} and failed: {}",
+            report.into_rendered()
+        )),
         Err(lost) => Err(format!(
             "the guest was lost running {source:?}: {}",
             lost.into_disconnect()
