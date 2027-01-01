@@ -179,14 +179,12 @@ impl Credential {
         let Some(login) = self.sign_in() else {
             return Ok(());
         };
-        tokio::select! {
-            biased;
-            () = super::retry::wait_for_cancel(cancel) => Err(ProviderError::Cancelled),
-            result = login.prepare(admit) => result.map(drop).map_err(|why| match why {
-                oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
-                oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
-            }),
-        }
+        let ready = super::retry::before_stop(cancel, login.prepare(admit)).await;
+        let ready = ready.map_err(|_| ProviderError::Cancelled)?;
+        ready.map(drop).map_err(|why| match why {
+            oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
+            oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
+        })
     }
 
     /// Read the request's authentication data and secret together.

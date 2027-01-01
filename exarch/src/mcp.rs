@@ -11,7 +11,7 @@ pub(crate) use reply::{Answer, Listing, Polled};
 
 use crate::failure::McpFailure;
 use crate::provider::credential::Secret;
-use crate::provider::{EXECUTOR, tls, wait_for_cancel};
+use crate::provider::{EXECUTOR, before_stop, tls};
 use ral_core::data::FOValue;
 use ral_core::data::json::{self, write::JsonDialect};
 use ral_core::process::{CancelCause, Scope};
@@ -68,18 +68,13 @@ impl<'a> Server<'a> {
 
     /// `work`, dropped when the scope ends, which closes its connection.
     fn wait<T>(&self, work: impl Future<Output = Result<T, McpFailure>>) -> Result<T, McpFailure> {
-        EXECUTOR.block_on(async {
-            tokio::select! {
-                biased;
-                () = wait_for_cancel(&self.within) => Err(McpFailure::Unsure(
-                    match self.within.cause() {
-                        Some(CancelCause::TimedOut) => "the time allowed ran out",
-                        _ => "stopped",
-                    }
-                    .into(),
-                )),
-                done = work => done,
-            }
+        let done = EXECUTOR.block_on(before_stop(&self.within, work));
+        done.unwrap_or_else(|cause| {
+            let why = match cause {
+                CancelCause::TimedOut => "the time allowed ran out",
+                _ => "stopped",
+            };
+            Err(McpFailure::Unsure(why.into()))
         })
     }
 
@@ -709,7 +704,7 @@ mod tests {
         trial.offer();
         trial.peer.stay();
         let late = trial.call("t", eu());
-        assert!(matches!(late, Err(McpFailure::Unsure(_))));
+        assert!(matches!(late, Err(McpFailure::Unsure(why)) if why == "the time allowed ran out"));
         trial.time = Duration::from_secs(20);
         trial.peer.stay();
         let stopped = std::thread::scope(|threads| {
@@ -719,7 +714,7 @@ mod tests {
             });
             trial.list()
         });
-        assert!(matches!(stopped, Err(McpFailure::Unrun(_))));
+        assert!(matches!(stopped, Err(McpFailure::Unrun(why)) if why == "stopped"));
         trial.token = Arc::new(|_| {
             loop {
                 std::thread::park();

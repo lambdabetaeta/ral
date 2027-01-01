@@ -3,7 +3,7 @@
 use super::{Delta, ProviderError, Refusal};
 use crate::clock;
 use jiff::Timestamp;
-use ral_core::process::Scope;
+use ral_core::process::{CancelCause, Scope};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -71,19 +71,31 @@ pub(super) async fn retry_with_backoff<T, D: FnMut(Delta<'_>)>(
             return Err(error);
         };
         on_delta(Delta::Retry(&error));
-        tokio::select! {
-            biased;
-            () = wait_for_cancel(cancel) => return Err(ProviderError::Cancelled),
-            () = tokio::time::sleep(least.max(backoff)) => {}
-        }
+        let pause = tokio::time::sleep(least.max(backoff));
+        (before_stop(cancel, pause).await).map_err(|_| ProviderError::Cancelled)?;
         backoff = (backoff * 2).min(LONGEST_WAIT);
     }
 }
 
+/// What `work` gives, or the cause of a stop that came first; `work` is then dropped.
+/// Work done as the stop lands is kept.
 /// A scope has no waker; the 50 ms poll is the cancellation latency.
-pub(crate) async fn wait_for_cancel(cancel: &Scope) {
-    while !cancel.is_cancelled() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+pub(crate) async fn before_stop<T>(
+    scope: &Scope,
+    work: impl Future<Output = T>,
+) -> Result<T, CancelCause> {
+    let stopped = async {
+        loop {
+            match scope.cause() {
+                Some(cause) => break cause,
+                None => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        cause = stopped => Err(cause),
+        done = work => Ok(done),
     }
 }
 

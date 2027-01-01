@@ -44,7 +44,7 @@ pub use identity::{built_in, built_in_services, scripted_service};
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::PATIENCE;
-pub(crate) use retry::wait_for_cancel;
+pub(crate) use retry::before_stop;
 pub use source::PickByName;
 pub use source::{Choice, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};

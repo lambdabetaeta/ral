@@ -5,7 +5,7 @@ use super::credential::Kind;
 use super::genai_request::manufacture;
 use super::identity::{Auth, is_claude};
 use super::request::{Request, complete_options};
-use super::retry::{retry_with_backoff, wait_for_cancel};
+use super::retry::{before_stop, retry_with_backoff};
 use super::thinking::Order;
 use super::usage::{Usage, usage_from};
 use super::{Admission, Backend, EXECUTOR, Provider, ProviderError, ReplyAuthor, Submission};
@@ -235,33 +235,27 @@ impl Provider {
                 credential.meter(meter, move |held| {
                     allowance::read(&pool, meter, held, &admit)
                 });
-                let mut response = tokio::select! {
-                    biased;
-                    () = wait_for_cancel(cancel) => {
-                        return Err(ProviderError::Cancelled);
-                    }
-                    result = engine.chat().exec_chat_stream(
-                        target,
-                        chat_request,
-                        Some(&options),
-                    ) => result.map_err(failed)?,
-                };
+                let chat = engine.chat();
+                let opening = chat.exec_chat_stream(target, chat_request, Some(&options));
+                let opened = before_stop(cancel, opening).await;
+                let mut response = opened
+                    .map_err(|_| ProviderError::Cancelled)?
+                    .map_err(failed)?;
                 let mut silence = pin!(frames.silence(Instant::now()));
                 loop {
-                    let event = tokio::select! {
-                        biased;
-                        () = wait_for_cancel(cancel) => {
-                            return Err(ProviderError::Cancelled);
+                    let next = async {
+                        tokio::select! {
+                            biased;
+                            // Before the stream's arm, which heartbeats can keep ready.
+                            () = &mut silence => {
+                                Err(ProviderError::silent(&selected.service, model))
+                            }
+                            event = response.stream.next() => event.transpose().map_err(failed),
                         }
-                        // Before the stream's arm, which heartbeats can keep ready.
-                        () = &mut silence => {
-                            return Err(ProviderError::silent(&selected.service, model));
-                        }
-                        event = response.stream.next() => match event {
-                            Some(Ok(event)) => event,
-                            Some(Err(error)) => return Err(failed(error)),
-                            None => break,
-                        }
+                    };
+                    let next = before_stop(cancel, next).await;
+                    let Some(event) = next.map_err(|_| ProviderError::Cancelled)?? else {
+                        break;
                     };
                     match event {
                         ChatStreamEvent::Chunk(chunk) => on_delta(Delta::Answer(&chunk.content)),
