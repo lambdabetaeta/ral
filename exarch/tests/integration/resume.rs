@@ -71,6 +71,8 @@ fn a_resumed_one_has_the_sandbox_that_it_last_had_unless_a_base_is_typed() {
 
     // The window it is resumed from is `dangerous`.
     let window = here.menu();
+    // The menu may be read in parts: its own row is not the word that Enter brings.
+    window.shows("marmalade");
     window.press_for("\r", "marmalade");
     assert!(!here.plants(&window, "parsley"));
     quit(window);
