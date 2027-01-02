@@ -239,7 +239,7 @@ impl<'a> Headless<'a> {
             let silent = vitals.silent.is_some();
             if std::mem::replace(&mut self.shell_silent, silent) != silent {
                 self.note(if silent {
-                    "[the agent's shell is silent; waiting for it]"
+                    "[the agent's shell is silent]"
                 } else {
                     "[the agent's shell is heard again]"
                 });

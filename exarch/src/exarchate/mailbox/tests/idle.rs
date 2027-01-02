@@ -150,8 +150,9 @@ fn a_look_that_is_asked_for_loses_to_a_message() {
     assert!(matches!(root.next(), Next::Take { .. }));
 }
 
+/// A helper as any other.
 #[test]
-fn a_quiesced_agent_is_not_held_by_what_it_would_not_take_up() {
+fn a_quiesced_agent_is_woken_by_its_shell() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", LATER);
     // Its task is taken, so that it quiesces.
@@ -159,11 +160,32 @@ fn a_quiesced_agent_is_not_held_by_what_it_would_not_take_up() {
     let _ = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap();
     drop(offered);
     helper.address().post_note();
-    assert!(dissolves(&root), "it would not take that up");
+    assert!(!dissolves(&root));
+    assert!(matches!(helper.next(), Next::Take { .. }));
+}
 
-    let (_dir, root) = mailbox();
-    root.address().post_note();
-    assert!(!dissolves(&root), "an agent that converses would");
+#[test]
+fn a_lost_shell_wakes_an_agent_once_and_only_where_it_may_and_jobs_ran() {
+    let (_dir, mut root) = mailbox();
+    let shell = |generation| root.address().worker(generation);
+    let (shell, other) = (shell(0), shell(1));
+    for (background, wakes, told) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
+        root.quiesced_with(None, background);
+        other.lost_shell(true);
+        assert_eq!(depth(&root, Source::Surface), 0);
+        for _ in 0..2 {
+            shell.lost_shell(wakes);
+            assert_eq!(depth(&root, Source::Surface), told);
+        }
+    }
+    let _job = take_with(&mut root, FollowUp::Job);
+    root.quiesced_with(None, true);
+    shell.lost_shell(true);
+    assert_eq!(
+        depth(&root, Source::Surface),
+        0,
+        "at work, it meets the loss"
+    );
 }
 
 #[test]

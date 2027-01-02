@@ -814,7 +814,7 @@ fn a_killed_agent_is_resumed_over_the_end_of_its_shell() {
         );
     };
     assert!(!resume("go on").wait().unwrap().success());
-    logged("old shells at 'there' have ended");
+    logged("last life at 'there' have ended");
     logged(r"engines: 1 left: 0\ntmp");
     assert_eq!(home.engines().len(), 2);
 

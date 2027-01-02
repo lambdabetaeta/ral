@@ -1,13 +1,10 @@
 //! One agent's address, and the owner's end of it.
 
-use super::emitter::{Emitter, rows_of};
+use super::emitter::Emitter;
 use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
 use super::{Exarchate, Guard};
-use crate::record::{
-    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, NonEmpty, Sender, SideRow,
-    Unavailable, ViewEvent,
-};
+use crate::record::{AgentId, Cause, Commit, LocalRow, NonEmpty, SideRow, Unavailable, ViewEvent};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::ops::Deref;
@@ -35,14 +32,14 @@ pub use crate::schedule::IdleLimit;
 /// This supplements the text of a pending post.
 #[derive(Clone)]
 pub(crate) enum PostDetail {
-    /// The row that tells of a helper's end.
+    /// The row that tells of the end of a helper, or of a worker whose shell is gone.
     Ended(ViewEvent),
-    /// The worker completion a surface post announces.
+    /// The worker completion a surface post announces; its ID means nothing to another shell.
     Done(DoneEvent),
 }
 
 impl PostDetail {
-    /// The row that tells of a helper's end.
+    /// The row of [`Self::Ended`].
     pub(crate) fn ended(&self) -> Option<ViewEvent> {
         match self {
             Self::Done(_) => None,
@@ -288,8 +285,8 @@ impl AgentMailbox {
         self.address().home().clone()
     }
 
-    /// Commits `[Withdrawn { pending surfaces }?] + tail` and advances the
-    /// generation; `None` once the agent has ended.
+    /// Commits `tail` and advances the generation; `None` once the agent has ended. An ending that
+    /// has come is still to be told.
     pub(crate) fn fence(
         &self,
         tail: NonEmpty<SideRow>,
@@ -299,27 +296,13 @@ impl AgentMailbox {
         if guard.living(id)?.is_none() {
             return Ok(None);
         }
-        let surfaces = NonEmpty::collect(
-            guard
-                .log
-                .control(id)
-                .expect("a live agent has its folds")
-                .mail()
-                .pending()
-                .filter_map(|(post, held)| matches!(held.sender, Sender::Surface).then_some(post)),
-        );
-        let tail = tail.map(Authored::from);
-        let rows = match surfaces {
-            Some(posts) => rows_of(NonEmpty::one(LocalControl::Withdrawn { posts }), tail),
-            None => tail.map(LocalRow::Authored),
-        };
+        let rows = tail.map(|row| LocalRow::Authored(row.into()));
         let commit = guard.local(id, rows, None, None)?;
         let live = guard
             .live_agents
             .get_mut(&id)
             .expect("the owner has live state");
-        live.generation += 1;
-        let generation = live.generation;
+        let generation = live.change_shell();
         drop(guard);
         Ok(Some((commit, generation)))
     }

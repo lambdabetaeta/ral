@@ -760,7 +760,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     };
     live.local(root, booking);
     for _ in 0..2 {
-        live.decide_by(root, |pre| pre.fire(root, "cron", false), None);
+        live.decide_by(root, |pre| pre.fire(root, "cron"), None);
     }
     let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
     live.decide(stage, None);

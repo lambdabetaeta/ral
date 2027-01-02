@@ -93,6 +93,26 @@ fn a_dropped_transport_records_the_drop_and_leaves_no_owner_of_its_line() {
 }
 
 #[test]
+fn a_watcher_hears_that_a_link_ends_but_nothing_of_a_dropped_transport() {
+    let watched = |transport: &SocketTransport| {
+        let (tell, told) = mpsc::channel();
+        transport.watch(move |hearing| tell.send(hearing).unwrap());
+        told
+    };
+    let (transport, peer) = quiet();
+    let told = watched(&transport);
+    drop(peer);
+    assert_eq!(
+        [(); 2].map(|()| told.recv_timeout(WAIT)),
+        [Ok(Hearing::Heard), Ok(Hearing::Ended)]
+    );
+    let (transport, _peer) = quiet();
+    let told = watched(&transport);
+    drop(transport);
+    assert_eq!(told.iter().collect::<Vec<_>>(), [Hearing::Heard]);
+}
+
+#[test]
 fn no_ping_precedes_the_attach_handshake() {
     let (transport, mut peer, _) = probed_every(1, 1_000);
     std::thread::sleep(Duration::from_millis(20));

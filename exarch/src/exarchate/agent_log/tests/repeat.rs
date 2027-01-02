@@ -14,7 +14,7 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
 /// Fire `label`'s current booking, returning the line that posts its wakeup.
 fn fire(exarchate: &Arc<Exarchate>, agent: AgentId, label: &str, at: u64) -> Commit {
     exarchate
-        .write_built(agent, None, at, |pre| pre.fire(agent, label, false))
+        .write_built(agent, None, at, |pre| pre.fire(agent, label))
         .unwrap()
         .commits
         .pop()

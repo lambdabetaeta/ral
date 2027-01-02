@@ -1,7 +1,7 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
-use super::post::Source;
+use super::post::{Source, completion_display};
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentId, Brief, ControlState, Listening, Log, Mail, Model, Node, Pins, PostId, Schedules,
@@ -91,6 +91,17 @@ impl LiveAgent {
             since: Instant::now(),
             started: Instant::now(),
         }
+    }
+
+    /// Move on to the next shell, which knows nothing of the IDs in the endings still to be told.
+    pub(super) fn change_shell(&mut self) -> u64 {
+        for extra in self.extras.values_mut() {
+            if let PostDetail::Done(done) = extra {
+                *extra = PostDetail::Ended(completion_display(done.clone()));
+            }
+        }
+        self.generation += 1;
+        self.generation
     }
 
     pub(super) fn begin(&mut self, in_hand: InHand) {
@@ -195,6 +206,10 @@ impl<'a> View<'a> {
         self.live_agent
             .filter(|_| self.mail().job().is_none())
             .map(|live| live.since)
+    }
+    /// Whether it has quiesced while something runs in its shell.
+    pub(crate) fn background(&self) -> bool {
+        self.quiesced_since().is_some() && self.live_agent.is_some_and(|live| live.background)
     }
     pub(crate) fn selected(&self) -> &ModelSelection {
         self.model().selected()

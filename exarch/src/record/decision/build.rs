@@ -15,6 +15,9 @@ use crate::record::{
 use crate::schedule::Cron;
 use ral_core::data::FOValue;
 
+/// How late a fire may be before its wakeup says that it was missed.
+const LATE_MS: u64 = 60_000;
+
 impl PreState<'_> {
     /// A payment by `agent`; `report` is what a parent owed a reply is told.
     ///
@@ -105,18 +108,13 @@ impl PreState<'_> {
     }
 
     /// A fire of `label`'s current booking, which posts its wakeup unless one is pending; a cron
-    /// recurs after this line's time, and a resume says when a `missed` one was due.
+    /// recurs after this line's time, and a late one says when it was due.
     ///
     /// # Errors
     /// The agent holds no booking under `label`.
-    pub(crate) fn fire(
-        &self,
-        agent: AgentId,
-        label: &str,
-        missed: bool,
-    ) -> Result<Decision, Refusal> {
+    pub(crate) fn fire(&self, agent: AgentId, label: &str) -> Result<Decision, Refusal> {
         let (state, booking, schedule) = self.booking(agent, label)?;
-        let text = if missed {
+        let text = if self.stamp.saturating_sub(schedule.next_unix_ms) > LATE_MS {
             let at = format!("missed at {}", timestamp(schedule.next_unix_ms));
             wakeup_text(label, at, &schedule.prompt)
         } else {
@@ -219,8 +217,8 @@ impl PreState<'_> {
             .mail()
             .pending()
             .filter(|(_, post)| match post.sender {
-                Sender::Report { .. } | Sender::Surface => true,
-                Sender::Wakeup { .. } | Sender::Answer { .. } => clearing,
+                Sender::Report { .. } => true,
+                Sender::Surface | Sender::Wakeup { .. } | Sender::Answer { .. } => clearing,
                 Sender::Agent { from, .. } => self.is_below(from, owner),
                 Sender::Human | Sender::Server | Sender::Command(_) | Sender::Seed(_) => false,
             })
@@ -261,12 +259,10 @@ pub(in crate::record) fn opening_mail(
                 interrupted = true;
                 imported.push(id);
             }
-            Sender::Wakeup { .. } => imported.push(id),
+            Sender::Wakeup { .. } | Sender::Surface => imported.push(id),
             // The caller reserves it: it is still to be read.
             Sender::Server => {}
-            Sender::Command(_) | Sender::Surface | Sender::Seed(SeedKind::Continue) => {
-                discarded.push(id);
-            }
+            Sender::Command(_) | Sender::Seed(SeedKind::Continue) => discarded.push(id),
         }
     }
     (interrupted, imported, discarded)

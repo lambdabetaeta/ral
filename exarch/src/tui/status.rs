@@ -50,11 +50,11 @@ impl StateSpan {
         )
     }
 
-    /// How long a call has waited for a silent shell.
+    /// How long the shell has been silent, where a call waits for it or the agent has quiesced.
     fn unheard(self) -> Option<Duration> {
         match self {
             Self::Active {
-                state: AgentState::Evaluating,
+                state: AgentState::Evaluating | AgentState::Ready,
                 silent,
                 ..
             } => silent,

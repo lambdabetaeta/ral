@@ -27,9 +27,9 @@ pub(crate) mod testkit;
 mod tests;
 
 pub use identity::IdentityTransport;
-pub use socket::SocketTransport;
 #[cfg(unix)]
 pub use socket::run_engine;
+pub use socket::{Hearing, SocketTransport};
 
 // ── Disconnect ─────────────────────────────────────────────────────────
 

@@ -274,6 +274,8 @@ pub struct AgentInfo {
     pub state: RosterState,
     /// How long it has been parked; zero while busy.
     pub idle_s: UnsignedInt<u64>,
+    /// It has quiesced, and something still runs in its shell.
+    pub background: bool,
 }
 
 /// Who started a listed agent.
@@ -794,6 +796,7 @@ mod tests {
             elapsed_s: UnsignedInt(3),
             state: RosterState::Busy,
             idle_s: UnsignedInt(0),
+            background: false,
         };
         let summary = Summary {
             live: UnsignedInt(1),

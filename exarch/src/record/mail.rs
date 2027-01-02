@@ -206,10 +206,12 @@ impl Mail {
         Ok(())
     }
 
-    /// Record `status` as the answer. A helper's pending wakeups die with its debt.
+    /// Record `status` as the answer. A helper's pending wakeups die with its debt, unless it
+    /// was only stopped.
     pub(super) fn pay(&mut self, line: u64, parent: Option<AgentId>, status: Status<FOValue>) {
+        let over = !matches!(status, Status::Stopped);
         self.answer(line, status);
-        if parent.is_some() {
+        if parent.is_some() && over {
             self.pending
                 .retain(|_, post| !matches!(post.sender, Sender::Wakeup { .. }));
         }

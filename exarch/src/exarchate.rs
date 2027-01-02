@@ -30,7 +30,7 @@ pub(crate) use mailbox::{
     PostDetail, ReportsTo, StopAttempt,
 };
 pub(crate) use name::NameReservation;
-pub(crate) use post::surface_notice;
+pub(crate) use post::{completion_display, surface_notice};
 #[cfg(test)]
 pub(crate) use state::LineUpdate;
 pub(crate) use state::{Exarchate, Visit};

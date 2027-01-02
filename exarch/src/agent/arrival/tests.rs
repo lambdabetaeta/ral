@@ -3,9 +3,11 @@ use crate::agent::testkit::{
     HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, here, join_one,
     only_commit, take_task, torn_down, waits, workers,
 };
-use crate::agent::{Agent, Prompt};
+use crate::agent::{Agent, Prompt, RebindOutcome, Successor};
 use crate::exarchate::{PostDetail, all_commits};
-use crate::record::{Cause, Commit, Control, PostId, Record, Sender, Status, Transcript};
+use crate::record::{
+    Cause, Commit, Control, PostId, Record, Sender, Status, Survivors, Transcript,
+};
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
@@ -162,10 +164,10 @@ fn a_claimed_worker_does_not_wake_the_model() {
     assert!(is_quiesced(&session));
 }
 
-/// A completion no worker row stands behind wakes nobody, and a lost engine
-/// is left for the next request to replace.
+/// A shell without the worker says that its ending was claimed; a lost one says nothing, and is
+/// left for the next request to replace.
 #[test]
-fn a_completion_without_its_worker_is_taken_without_a_prompt() {
+fn a_completion_without_its_worker_is_told_only_over_a_lost_engine() {
     for lost in [false, true] {
         let mut session = Agent::for_test("system").unwrap();
         if lost {
@@ -176,11 +178,46 @@ fn a_completion_without_its_worker_is_taken_without_a_prompt() {
             .address()
             .worker(session.generation())
             .post_ending(done);
-        let take = take_line(&mut session, false);
-        assert_eq!(take.values().len(), 1);
-        assert!(is_quiesced(&session) && session.address().is_live());
+        let take = take_line(&mut session, lost);
+        assert_eq!(take.values().len(), if lost { 4 } else { 1 });
+        assert!(is_quiesced(&session) != lost && session.address().is_live());
         assert_eq!(session.disconnect_cause(), lost.then(dropped));
         assert_eq!(session.generation(), 0);
+    }
+}
+
+/// Its ID is nobody's in the new shell, which is not asked.
+#[test]
+fn an_ending_outlives_its_shell_and_is_told_once() {
+    let scope = SessionScope::default();
+    let replace = |session: &mut Agent| {
+        session.engine().transport().disconnect(dropped());
+        let replaced = session.replace_engine(&dropped(), &scope);
+        assert_eq!(replaced, Successor::Here);
+    };
+    let rebind = |session: &mut Agent| {
+        let cwd = ral_core::host::cwd().unwrap();
+        let grants = ral_core::authority::policy::GrantStack::default();
+        let bound = session.rebind(grants, cwd, "rebound".into(), Survivors::Stop, &scope);
+        assert_eq!(bound, RebindOutcome::Rebound);
+    };
+    for change in [&replace as &dyn Fn(&mut Agent), &rebind] {
+        let mut session = Agent::for_test("system").unwrap();
+        let posted = spawned(&mut session, "let h = spawn \"tests\" { 7 }");
+        change(&mut session);
+        assert_eq!(session.address().queued_posts(), [posted]);
+        let take = take_line(&mut session, true);
+        assert!(
+            matches!(take.values().as_slice(), [
+                Record::Control(Control::JobOpened),
+                Record::Control(Control::Taken { posts }),
+                Record::Display(ViewEvent::Done { title, .. }),
+                Record::Transcript(Transcript::UserPrompt { text, .. }),
+            ] if posts.iter().eq([&posted]) && title == "tests"
+                && text.contains("(tests) finished")),
+            "{take:?}"
+        );
+        assert_eq!(session.address().queued_posts(), [] as [PostId; 0]);
     }
 }
 

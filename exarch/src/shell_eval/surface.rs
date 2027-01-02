@@ -1,7 +1,7 @@
 //! Record rows for surfaced values, of a call or of a loose worker.
 
 use crate::card::{Card, Change, DrawnObservation, FileDiff, HostSurface, printed_card};
-use crate::exarchate::Emitter;
+use crate::exarchate::{Emitter, completion_display};
 use crate::record::{Forensic, SideRow, ViewEvent};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
@@ -10,7 +10,7 @@ use ral_core::error::Error;
 use ral_core::fact::Worker;
 use ral_core::process::Scope;
 use ral_core::shell::runtime::{
-    DoneEvent, EventSink, Notice, Observed, SurfaceSink, Surfaced, WriteOutcome, no_enquiry_handler,
+    EventSink, Notice, Observed, SurfaceSink, Surfaced, WriteOutcome, no_enquiry_handler,
 };
 use ral_core::sync::LockExt as _;
 use std::collections::HashSet;
@@ -58,15 +58,6 @@ pub(crate) fn row(surfaced: Surfaced, deferred: bool) -> Option<SideRow> {
         }
         other @ Surfaced::Watch(_) => card(printed_card(&other.encode())),
     })
-}
-
-pub(crate) fn completion_display(done: DoneEvent) -> ViewEvent {
-    ViewEvent::Done {
-        id: done.id.0,
-        title: done.title,
-        elapsed_ms: done.elapsed_ms,
-        outcome: done.outcome,
-    }
 }
 
 /// Records each value a call's run surfaces, as it happens and on whichever thread of it.

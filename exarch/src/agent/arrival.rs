@@ -1,13 +1,11 @@
 //! Admitting an offered input before committing what it becomes.
 
 use crate::agent::EngineState;
-use crate::exarchate::PostDetail;
+use crate::exarchate::{PostDetail, completion_display};
 use crate::record::{
     Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage, ViewEvent,
     Voice, joined,
 };
-use crate::shell_eval::surface::completion_display;
-use ral_core::carrier::WaitError;
 
 pub(crate) struct Prompt {
     pub(crate) text: String,
@@ -24,19 +22,13 @@ impl Prompt {
     }
 }
 
+/// Whether a post is to be told: a worker's ending is not, once its shell says that it was claimed.
 fn vet(state: &EngineState, extra: Option<&PostDetail>) -> bool {
-    let Some(PostDetail::Done(done)) = extra else {
+    let (EngineState::Live { engine }, Some(PostDetail::Done(done))) = (state, extra) else {
         return true;
     };
-    let EngineState::Live { engine } = state else {
-        return false;
-    };
-    match engine.workers_at_once() {
-        Ok(rows) => done.unclaimed_in(&rows),
-        Err(WaitError::Disconnected(_)) => false,
-        // Told twice is better than never.
-        Err(WaitError::GivenUp(_)) => true,
-    }
+    // Of a shell that does not answer: told twice is better than never.
+    (engine.workers_at_once()).map_or(true, |rows| done.unclaimed_in(&rows))
 }
 
 /// The rows an offered run becomes, its prompt cast by `into`; none when declined.

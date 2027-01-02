@@ -28,7 +28,7 @@ exarch sends no variable of its environment but the scratch directory's, and tho
 - **A stopped wait is not an answer.** The engine was asked to stop the command, and tells of it when it is heard. Until then the next command and the next probe wait, unsent; so the shell stays the same one, and no command overtakes another. A command stopped before it was sent did not run, and the model is told which of the two it was.
 - **A stop while a lost engine is being replaced** leaves the lost one in its place, and the next exchange tries again.
 - An exchange that ends in words does not wait for a silent shell, nor does a finished command's notice, which is told though its result may have been claimed. An agent that need not reply is nudged on only if no worker runs; of such a shell that is not known, so it is not nudged.
-- The window shows for how long the shell has been silent.
+- The window shows for how long the shell has been silent, and that it is, also of an agent that has quiesced or whose link has ended. At a place the agent is not woken for that.
 
 ## Resume
 

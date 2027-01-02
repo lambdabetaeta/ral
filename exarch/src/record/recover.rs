@@ -255,8 +255,8 @@ impl OldShellStatus {
                  the path reaches the new directory."
             ),
             Self::Ended { place } => format!(
-                "{fresh} {scratch}. The exarchate's old shells at '{place}' have ended, with every \
-                 process that they started."
+                "{fresh} {scratch}. The shells of the exarchate's last life at '{place}' have ended, \
+                 with every process that they started."
             ),
             Self::Unsaid { .. } => format!(
                 "{fresh} {scratch}. {} Look at what is there before you repeat anything.",
@@ -655,7 +655,7 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId) -> io::Result<()> {
         .map(|(label, _)| label.into())
         .collect();
     for label in due {
-        let fire = draft.pre().fire(id, &label, true).map_err(invalid)?;
+        let fire = draft.pre().fire(id, &label).map_err(invalid)?;
         let _ = push(draft, Line::Decision(fire))?;
     }
     Ok(())
@@ -784,8 +784,7 @@ fn describe(post: &Post) -> String {
         Sender::Wakeup { .. } => format!("[wakeup]\n{}", post.text),
         Sender::Command(_) => format!("command {}", post.text.lines().next().unwrap_or_default()),
         Sender::Server => "events".into(),
-        Sender::Answer { .. } => post.text.clone(),
-        Sender::Surface => format!("surface: {}", post.text.lines().next().unwrap_or_default()),
+        Sender::Answer { .. } | Sender::Surface => post.text.clone(),
         Sender::Seed(SeedKind::Continue) => "stale continuation".into(),
     }
 }

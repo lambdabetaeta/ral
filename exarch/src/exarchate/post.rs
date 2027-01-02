@@ -1,6 +1,6 @@
 //! Commands, outcomes and model notices.
 
-use crate::record::{AgentCommand, Sender};
+use crate::record::{AgentCommand, Sender, ViewEvent};
 use ral_core::shell::runtime::DoneEvent;
 use std::time::Duration;
 
@@ -44,6 +44,16 @@ impl Source {
         matches!(self, Self::User | Self::Schedule)
     }
 }
+
+pub(crate) fn completion_display(done: DoneEvent) -> ViewEvent {
+    ViewEvent::Done {
+        id: done.id.0,
+        title: done.title,
+        elapsed_ms: done.elapsed_ms,
+        outcome: done.outcome,
+    }
+}
+
 pub(crate) fn surface_notice(done: &DoneEvent) -> String {
     let (how, detail) = done.outcome.parts();
     let detail = detail.map_or_default(|detail| format!(": {detail}"));

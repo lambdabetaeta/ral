@@ -3,14 +3,14 @@
 use super::super::Lease;
 use super::super::emitter::rows_of;
 use super::super::live_agent::{InHand, LiveAgent};
-use super::super::{Guard, State};
+use super::super::{Exarchate, Guard, State};
 use super::queue::waiting;
 use super::{AgentIdentity, AgentMailbox, IdleLimit, OfferedItem, OfferedItems, ReportsTo};
 use crate::crash::Point;
 use crate::record::context::Context;
 use crate::record::{
-    AgentCommand, AgentId, Authored, Cause, JobId, Life, LocalControl, LocalRow, LocalTranscript,
-    Mail, NonEmpty, Post, Schedule, Sender, Status, Unavailable, grouped,
+    AgentCommand, AgentId, Authored, Cause, ControlState, JobId, Life, LocalControl, LocalRow,
+    LocalTranscript, NonEmpty, Post, Schedule, Sender, Status, Unavailable, grouped,
 };
 use crate::schedule::{WALL_CHECK, unix_ms};
 use jiff::Timestamp;
@@ -62,12 +62,6 @@ pub(super) fn held(live: &LiveAgent, post: &Post) -> bool {
     live.held && matches!(post.sender, Sender::Server | Sender::Wakeup { .. })
 }
 
-/// Whether `me` takes `post` up: a quiesced helper leaves what its shell surfaces.
-fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
-    let helper = matches!(me.reports_to, ReportsTo::Parent { .. });
-    !(helper && matches!(post.sender, Sender::Surface)) || mail.job().is_some()
-}
-
 /// Choose the agent's next step from its recorded and live state.
 fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     let (Some(live), Some(node), Some(control)) =
@@ -84,8 +78,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     let working = mail.job().is_some();
     let early = me.parent().is_none() && (working || state.others_work(me.id));
     let mut waits = false;
-    let posts =
-        waiting(mail, live).skip_while(|(_, post)| held(live, post) || !admits(me, mail, post));
+    let posts = waiting(mail, live).skip_while(|(_, post)| held(live, post));
     let run = grouped(posts.filter(|(_, post)| {
         waits |= early && matches!(post.sender, Sender::Command(AgentCommand::Folder(_)));
         !waits || working && matches!(post.sender, Sender::Report { .. })
@@ -150,12 +143,19 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
                 idle: IdleLimit::After(limit),
                 ..
             },
-        ) if idle && control.schedules().is_empty() => {
-            let remaining = limit.saturating_sub(live.since.elapsed());
-            if remaining.is_zero() {
-                return Step::Expire;
+        ) if idle => {
+            if let Some(since) = state.unused_since(live) {
+                let remaining = limit.saturating_sub(since.elapsed());
+                if remaining.is_zero() {
+                    // What ran in its shell may be over: look before it ends.
+                    return if live.background {
+                        Step::Look
+                    } else {
+                        Step::Expire
+                    };
+                }
+                timeout = Some(remaining);
             }
-            timeout = Some(remaining);
         }
         _ => {}
     }
@@ -172,6 +172,13 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     }
 }
 
+/// Whether an agent has a job, or something that may yet bring it one.
+fn is_engaged(control: &ControlState) -> bool {
+    control.mail().job().is_some()
+        || !control.schedules().is_empty()
+        || control.listening().is_some()
+}
+
 impl State {
     /// The booking of `live` that comes first; a blown fuse holds them back.
     pub(super) fn first_booked(&self, live: &LiveAgent) -> Option<(&str, &Schedule)> {
@@ -181,14 +188,36 @@ impl State {
             .min_by_key(|(_, booked)| booked.next_unix_ms)
     }
 
+    /// Since when nobody in the tree of `live` is engaged or has anything to take up; `None` while
+    /// somebody is, or while an agent below it has a command running in the background.
+    fn unused_since(&self, live: &LiveAgent) -> Option<Instant> {
+        let tree = self.log.subtree(live.who.id).into_iter();
+        tree.filter_map(|id| Some((self.log.control(id)?, self.live_agents.get(&id)?)))
+            .try_fold(live.since, |latest, (control, one)| {
+                let busy = is_engaged(control)
+                    || one.active
+                    || waiting(control.mail(), one).next().is_some()
+                    || one.background && one.who.id != live.who.id;
+                (!busy).then(|| latest.max(one.since))
+            })
+    }
+
     /// Check for current work, a next step, or a booked wakeup.
     pub(in crate::exarchate) fn is_busy(&self, live: &LiveAgent) -> bool {
-        let booked = (self.log.control(live.who.id)).is_some_and(|control| {
-            control.mail().job().is_some()
-                || !control.schedules().is_empty()
-                || control.listening().is_some()
-        });
-        live.active || booked || !matches!(poll(self, &live.who, Some(live)), Step::Park(_))
+        let engaged = (self.log.control(live.who.id)).is_some_and(is_engaged);
+        live.active || engaged || !matches!(poll(self, &live.who, Some(live)), Step::Park(_))
+    }
+}
+
+impl Exarchate {
+    /// Since when the helper whose clock has run the longest has been unused.
+    pub(crate) fn unused_longest(&self) -> Option<Instant> {
+        let guard = self.lock().ok()?;
+        let helpers = (guard.live_agents.values())
+            .filter(|live| matches!(live.who.reports_to, ReportsTo::Parent { .. }));
+        let longest = helpers.filter_map(|live| guard.unused_since(live)).min();
+        drop(guard);
+        longest
     }
 }
 
@@ -342,8 +371,11 @@ impl AgentMailbox {
             && let Some(live) = guard.live_agents.get_mut(&self.id())
         {
             live.wake = wake;
-            live.background = background;
             live.look = false;
+            // What ran until now held the clock until now.
+            if std::mem::replace(&mut live.background, background) || background {
+                live.since = Instant::now();
+            }
         }
     }
 

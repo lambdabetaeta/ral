@@ -518,6 +518,32 @@ fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_g
     assert!(transcript.contains("kept-question"), "{transcript}");
 }
 
+/// The window is told wherever the shell was; the agent is woken only if that was a machine.
+#[cfg(unix)]
+#[test]
+fn a_quiesced_agent_hears_that_its_machines_shell_was_lost_with_its_jobs() {
+    let machine = FakeFactory::new([Guest::Spawns]);
+    let elsewhere = FakeFactory::here([Guest::Spawns]);
+    for (factory, wakes) in [(machine, true), (elsewhere, false)] {
+        let (agent, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory);
+        agent.mailbox.quiesced_with(None, true);
+        disconnect(&agent);
+        let known = || {
+            let posts = agent.address().inspect(|view| {
+                let posts = view.mail().pending().map(|(_, post)| post.text.clone());
+                (!view.background()).then(|| posts.collect::<Vec<_>>())
+            });
+            posts.unwrap()
+        };
+        let posts = ral_core::test_helper::eventually(Duration::from_secs(10), known);
+        let posts = posts.expect("the loss is noted");
+        assert_eq!(posts.len(), usize::from(wakes));
+        assert!(posts.iter().all(|post| post.contains("shell was lost")));
+        let (_, vitals) = seen(&agent.fleet.exarchate, agent.id()).unwrap();
+        assert!(vitals.silent.is_some());
+    }
+}
+
 /// The log names an engine that could outlive this process before it is sent a command.
 #[cfg(unix)]
 #[test]

@@ -1170,7 +1170,7 @@ fn a_dying_tab_admits_no_straggler() {
 
 /// A call that waits for a silent shell is timed from the silence, though that began earlier.
 #[test]
-fn a_silent_shell_is_named_while_a_call_waits_for_it() {
+fn a_silent_shell_is_named_while_a_call_waits_for_it_and_at_rest() {
     let (mut app, _served, root) = app();
     let label = |app: &App| {
         let state = app.state(root.id()).unwrap();
@@ -1180,7 +1180,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
             .find(|label| line.to_string().contains(label))
     };
     for (transient, shown) in [
-        (Transient::ShellSilent(true), "ready"),
+        (Transient::ShellSilent(true), "shell silent"),
         (Transient::State(AgentState::Evaluating), "shell silent"),
         (Transient::ShellSilent(false), "evaluating"),
     ] {

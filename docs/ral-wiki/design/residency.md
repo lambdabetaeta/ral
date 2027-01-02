@@ -13,8 +13,8 @@
 |---|---|---|---|
 | workers | a handle value, held by the binding that received it from `spawn` or `watch` | the owner's end; exarch caps live workers and reaps settled results | `workers.running`, `workers.settled` |
 | bindings | a top-level name | lapses after a fixed number of source runs without a mention ([[internals/binding-leases|binding-leases]]) | `bindings.count`, `bindings.leased`, `bindings.largest_bytes` |
-| agents | the agent's name, resolved by the host | a quiesced helper (finished or stopped) may end at its idle limit; a root has none | `agents.idle` |
-| schedules | the schedule's label | consumed by a one-shot fire, removed explicitly or retired with the owner's control state ([[design/agents|agents]]) | none: listed only by `exarch-schedules` |
+| agents | the agent's name, resolved by the host | a helper may end at its idle limit, once nothing in its tree works, listens, has a wakeup booked or runs a job; a root has none | `agents.idle` |
+| schedules | the schedule's label | consumed by a one-shot fire, removed explicitly or retired with the owner's control state ([[design/agents|agents]]) | `timers`, where there are any |
 | processes | a collector's watch or group handle; a pid is a label, never a capability ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]) | the run's end, or the session's for a populated domain | `remnants` |
 
 Each kind keeps its own representation, locks and home: workers beside core's handles ([[internals/workers|workers]]), agents and schedules in exarch ([[design/agents|agents]]).

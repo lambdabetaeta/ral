@@ -5,11 +5,12 @@ use crate::agent::enquiry::{Asker, answer, decode};
 use crate::agent::fleet::Fleet;
 use crate::exarchate::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::{RemoteEngine, Transient};
+use crate::record::{RemoteEngine, ShellLocation, Transient};
 use crate::shell_eval::surface;
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{
-    Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, WaitError,
+    Disconnect, Hearing, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport,
+    WaitError,
 };
 use ral_core::data::FOValue;
 use ral_core::error::Error;
@@ -153,9 +154,15 @@ impl Engine {
         self.transport()
             .set_session_host(session_host(address, generation, fleet));
         if let Link::Socket { transport, .. } = &self.link {
-            let (id, exarchate) = (address.id(), Arc::clone(address.exarchate()));
-            transport.watch_silence(move |silent| {
-                exarchate.live().hear(id, Transient::ShellSilent(silent));
+            let worker = address.worker(generation);
+            // Elsewhere a new shell may be out of reach, and an agent without one ends.
+            let wakes = fleet.launch.factory.location() == ShellLocation::Machine;
+            transport.watch(move |hearing| {
+                let silent = Transient::ShellSilent(hearing != Hearing::Heard);
+                worker.exarchate().live().hear(worker.id(), silent);
+                if hearing == Hearing::Ended {
+                    worker.lost_shell(wakes);
+                }
             });
         }
     }

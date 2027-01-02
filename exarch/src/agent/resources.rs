@@ -13,9 +13,13 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::{Body, EngineState};
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
+use crate::clock::hms;
 use crate::exarchate::AgentAddress;
 use crate::exarchate::IdleLimit;
+use crate::record::Schedule;
+use crate::schedule::unix_ms;
 use crate::shell_eval;
+use jiff::Timestamp;
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
@@ -144,6 +148,25 @@ fn resource_rows(
         ));
     }
 
+    let now = unix_ms(Timestamp::now());
+    let timer = |(label, schedule): (&str, &Schedule)| {
+        let next = hms(schedule.next_unix_ms.saturating_sub(now) / 1000);
+        format!("`{label}`: {}, next in {next}", schedule.trigger)
+    };
+    let timers = address
+        .inspect(|view| view.schedules().iter().map(timer).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !timers.is_empty() {
+        let (count, listed) = (timers.len() as u64, timers.join("; "));
+        rows.push(ProbeRow::new(
+            "timers",
+            count,
+            None,
+            Policy::Unbounded,
+            Some(listed),
+        ));
+    }
+
     let context = body.log.context();
     rows.push(ProbeRow::new(
         "log.events",
@@ -200,19 +223,11 @@ fn resource_rows(
     ));
 
     if let IdleLimit::After(idle) = fleet.launch.policy.agent_idle {
-        let nearest = fleet
-            .exarchate
-            .survey(|view| {
-                let who = view.who();
-                let ends = who.parent().is_some() && !who.listens();
-                let since = view.quiesced_since().filter(|_| ends)?;
-                Some(idle.saturating_sub(since.elapsed()))
-            })
-            .into_iter()
-            .min();
+        let left = (fleet.exarchate.unused_longest())
+            .map_or(idle, |since| idle.saturating_sub(since.elapsed()));
         rows.push(ProbeRow::new(
             "agents.idle",
-            nearest.unwrap_or(idle).as_secs(),
+            left.as_secs(),
             Some(idle.as_secs()),
             Policy::Reap,
             Some(

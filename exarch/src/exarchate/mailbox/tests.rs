@@ -7,7 +7,7 @@ use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record,
-    Started, Status,
+    Sender, Started, Status,
 };
 use ral_core::data::FOValue;
 use ral_core::own::{OwnDir, TestDir};

@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use ral_core::data::datum::Datum as _;
 use ral_core::process::{CancelCause, Scope};
 use ral_core::shell::runtime::{Done, DoneEvent};
+use std::time::Instant;
 
 impl Guard<'_> {
     /// Fire what of `agent`'s is due at `now`, each once, however late.
@@ -26,9 +27,7 @@ impl Guard<'_> {
             && due.next_unix_ms <= stamp
         {
             let label = label.to_owned();
-            let _ = self.decide(agent, None, None, stamp, |pre| {
-                pre.fire(agent, &label, false)
-            })?;
+            let _ = self.decide(agent, None, None, stamp, |pre| pre.fire(agent, &label))?;
             crate::crash::hit(crate::crash::Point::FireCommitted);
         }
         Ok(())
@@ -48,6 +47,9 @@ pub(super) const UNREAD_SURFACE: usize = if cfg!(test) { 1 << 20 } else { 64 << 
 
 /// Each ending counts this many bytes besides its own.
 const POST_WEIGHT: usize = 1024;
+
+const LOST: &str = "[EXARCH // Your shell was lost. Whatever still ran in it in the background was cut \
+    short, and you will hear no more of it.]";
 
 const CUT: &str = "[EXARCH // The endings of your shell's workers that you have not read come to \
     more than 64 MiB. Until you have read them, each further one is cut short.]";
@@ -243,6 +245,23 @@ impl Actor {
         }
         let text = surface_notice(&done);
         guard.surface_post(self.id(), text, Vec::new(), Some(done), Some(size));
+    }
+
+    /// The shell was lost, and what ran in it. If it `wakes` an agent that has quiesced, tell it.
+    pub(crate) fn lost_shell(&self, wakes: bool) {
+        let Ok(mut guard) = self.exarchate().lock() else {
+            return;
+        };
+        if !self.stands(&guard).is_ok_and(|live| live.background) {
+            return;
+        }
+        if let Ok(live) = guard.live_agent_mut(self.id()) {
+            (live.background, live.since) = (false, Instant::now());
+        }
+        if wakes && guard.job(self.id()).is_none() {
+            let size = Some(POST_WEIGHT);
+            guard.surface_post(self.id(), LOST.into(), Vec::new(), None, size);
+        }
     }
 
     /// Stop `target`'s current exchange, recording `row` as this agent's in the

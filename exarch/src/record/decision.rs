@@ -960,7 +960,7 @@ impl LineEffect {
                 }
                 state.mail.pay(pre.number, parent, status.clone());
                 let replied = matches!(status, Status::Replied(_));
-                if parent.is_some() {
+                if parent.is_some() && !matches!(status, Status::Stopped) {
                     state.schedules.clear();
                 }
                 self.posting = *posting;

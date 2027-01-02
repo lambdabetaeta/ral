@@ -572,7 +572,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
     let clear = pre.clear(ROOT, exarchate.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
-    let fire = pre.fire(ROOT, "cron", false).unwrap();
+    let fire = pre.fire(ROOT, "cron").unwrap();
     let open = pre
         .open(
             &exarchate.context,
@@ -600,7 +600,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         forged!(clear, Clear.closed => |closed| closed.reverse()),
         forged!(clear, Clear.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
         forged!(rebind, Rebind.closed => |closed| closed.clear()),
-        forged!(rebind, Rebind.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
+        forged!(rebind, Rebind.withdrawn => |withdrawn| withdrawn.extend([surface; 2])),
         forged!(fire, Fire.booking => |booking| *booking -= 1),
         forged!(fire, Fire.next_unix_ms => |next| *next = Some(AT)),
         forged!(open, Open.turn => |turn| *turn += 1),
@@ -869,7 +869,7 @@ fn firing(
     edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>),
 ) -> Decision {
     let pre = exarchate.log.pre(AT);
-    let mut fire = pre.fire(ROOT, "cron", false).unwrap();
+    let mut fire = pre.fire(ROOT, "cron").unwrap();
     let Decision::Fire { wakeup, .. } = &mut fire else {
         unreachable!("a fire was built")
     };
@@ -999,7 +999,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
             true,
         ),
         (Sender::Command(AgentCommand::Dismiss), false, false),
-        (Sender::Surface, false, false),
+        (Sender::Surface, false, true),
         (Sender::Seed(SeedKind::Continue), false, false),
     ];
     let idle = || ControlState::open(born().selected, "born");
@@ -1135,7 +1135,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     let from_child = append(Line::Decision(post_line(CHILD, vec![ROOT], Vec::new())));
     let mut fire = |agent| {
         let pre = exarchate.log.pre(AT);
-        let fire = pre.fire(agent, "cron", false);
+        let fire = pre.fire(agent, "cron");
         let line = Line::Decision(fire.unwrap());
         PostId::of(&exarchate.log.append(line, None, AT).unwrap().commits[0])
     };
@@ -1174,6 +1174,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         after(pre.rebind(ROOT, "again".into()).unwrap(), ROOT),
         (
             vec![
+                exarchate.surface,
                 exarchate.human,
                 exarchate.clear,
                 exarchate.new,
@@ -1190,6 +1191,10 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     let paid = pre.pay_stopped(ROOT).unwrap();
     assert_eq!(after(paid, ROOT), (everything, false));
     let (pending, no_bookings) = after(pre.pay_stopped(CHILD).unwrap(), CHILD);
+    assert!(!no_bookings && pending.contains(&child_wakeup));
+    let failed = Status::Failed(Cause::Ended);
+    let failed = pre.pay(CHILD, failed, "done".into(), None, Vec::new(), None);
+    let (pending, no_bookings) = after(failed.unwrap(), CHILD);
     assert!(no_bookings && pending.contains(&exarchate.close) && !pending.contains(&child_wakeup));
     let closed = pre.close(CHILD, None, Cause::Ended, "done".into()).unwrap();
     assert_eq!(after(closed, CHILD), (vec![], true));

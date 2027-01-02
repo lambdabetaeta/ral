@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::carrier::{Disconnect, WaitError};
@@ -29,7 +29,22 @@ pub(in crate::carrier) fn small(frame: Frame) -> Encoded {
         .unwrap_or_else(|e| unreachable!("a {} frame: {}", kind.to_string(), e.to_string()))
 }
 
-type SilenceWatch = Box<dyn Fn(bool) + Send + Sync>;
+/// How it stands with the engine, as far as its link tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hearing {
+    Heard,
+    Silent,
+    /// The link has ended, unasked.
+    Ended,
+}
+
+impl Hearing {
+    pub(super) const fn of(silent: bool) -> Self {
+        if silent { Self::Silent } else { Self::Heard }
+    }
+}
+
+type Watch = Box<dyn Fn(Hearing) + Send + Sync>;
 
 /// The transport owns it. Its threads end with the connection, and other holders are weak.
 pub(in crate::carrier) struct Line {
@@ -41,7 +56,8 @@ pub(in crate::carrier) struct Line {
     pub(super) liveness: Liveness,
     /// How many intervals the reader has waited since the last byte.
     quiet: AtomicU32,
-    pub(super) watch: OnceLock<SilenceWatch>,
+    /// None once it was told of the end, or the transport is dropped.
+    pub(super) watch: Mutex<Option<Watch>>,
 }
 
 pub(super) struct State {
@@ -130,7 +146,7 @@ impl Line {
             disconnected,
             liveness,
             quiet: AtomicU32::new(0),
-            watch: OnceLock::new(),
+            watch: Mutex::new(None),
         }
     }
 
@@ -207,10 +223,21 @@ impl Line {
         }
         let before = self.quiet.swap(quiet, Ordering::AcqRel);
         if (before >= SILENT) != (quiet >= SILENT)
-            && let Some(watch) = self.watch.get()
+            && let Some(watch) = &*self.watch.lock_ignore_poison()
         {
-            watch(quiet >= SILENT);
+            watch(Hearing::of(quiet >= SILENT));
         }
+    }
+
+    /// The link has ended unasked: the last that its watcher hears.
+    pub(super) fn lose(&self, cause: Disconnect) {
+        self.disconnect(cause);
+        // Under the lock, for which a drop of the transport waits.
+        let mut watching = self.watch.lock_ignore_poison();
+        if let Some(watch) = watching.take() {
+            watch(Hearing::Ended);
+        }
+        drop(watching);
     }
 
     /// Queue an event for whoever waits for it, once there is room; drop one that nobody does.

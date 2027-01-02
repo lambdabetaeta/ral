@@ -281,6 +281,29 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
 }
 
 #[test]
+fn an_ending_that_nobody_had_read_is_told_by_one_resume() {
+    use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
+    let dir = tmp("resume-ending");
+    let root = started(&dir, "resume-ending");
+    root.address().worker(0).post_ending(DoneEvent {
+        id: WorkerId(3),
+        title: "tests".into(),
+        elapsed_ms: 1,
+        outcome: Done::Ok(()),
+    });
+    root.emitter().certify().unwrap();
+    drop(root);
+    for _ in 0..2 {
+        assert_eq!(resume(&dir, "resume-ending").end(), [] as [String; 0]);
+        let tree = scan_exarchate(&dir);
+        let told = tree.replay.context(AgentId::new(0)).unwrap().rendered();
+        let told = told.iter().filter_map(|m| m.content.first_text());
+        let told = told.map(|text| text.matches("errand #3 (tests) finished").count());
+        assert_eq!(told.sum::<usize>(), 1);
+    }
+}
+
+#[test]
 fn resume_allocates_above_closed_and_open_heads() {
     let dir = tmp("resume-ids");
     let root = started(&dir, "resume-ids");

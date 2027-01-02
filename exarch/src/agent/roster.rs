@@ -37,6 +37,7 @@ impl AgentInfo {
             elapsed_s: UnsignedInt(view.elapsed().as_secs()),
             state: RosterState::of(view),
             idle_s: UnsignedInt(idle.as_secs()),
+            background: view.background(),
         }
     }
 }

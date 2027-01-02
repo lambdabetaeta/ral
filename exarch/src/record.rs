@@ -1184,7 +1184,7 @@ pub enum Transient {
         fault: Option<String>,
         failures: Vec<String>,
     },
-    /// The agent's shell has fallen silent, or is heard again.
+    /// The agent's shell has fallen silent, or its link has ended; or it is heard again.
     ShellSilent(bool),
 }
 

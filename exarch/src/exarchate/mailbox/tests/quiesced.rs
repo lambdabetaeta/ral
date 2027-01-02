@@ -108,3 +108,74 @@ fn quiescence_ends_by_itself_only_where_a_job_may_open() {
     assert!(open(&root));
     assert!(!open(&root), "a job is open");
 }
+
+const LIMIT: Duration = Duration::from_millis(100);
+
+#[test]
+fn a_helpers_clock_stands_still_while_its_shell_runs_a_job() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", LIMIT);
+    drop(drain(&mut helper));
+    let began = Instant::now();
+    for _ in 0..2 {
+        helper.quiesced_with(None, true);
+        assert!(matches!(helper.next(), Next::Look));
+    }
+    assert!(began.elapsed() >= LIMIT * 2);
+    helper.quiesced_with(None, false);
+    assert!(matches!(helper.next(), Next::Ended));
+}
+
+#[test]
+fn a_helpers_clock_stands_still_while_a_helper_of_its_own_works() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", LIMIT);
+    drop(drain(&mut helper));
+    let mut below = helper_of(&helper, "errand", WAIT);
+    drop(take_with(&mut below, FollowUp::Job));
+    below
+        .deliver_report(Status::Replied(FOValue::Unit))
+        .unwrap();
+    drop(drain(&mut helper));
+    std::thread::sleep(LIMIT);
+    assert_eq!(helper.address().park_for(), Some(Duration::MAX));
+    let over = Instant::now();
+    settled(&mut below, false);
+    assert!(matches!(helper.next(), Next::Ended));
+    assert!(over.elapsed() >= LIMIT);
+}
+
+/// Its booking, and then the wakeup until that is taken up.
+#[test]
+fn a_helper_stays_while_one_below_it_has_a_timer() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", LIMIT);
+    drop(drain(&mut helper));
+    let mut errand = helper_of(&helper, "errand", WAIT);
+    drop(take_with(&mut errand, FollowUp::Job));
+    errand.deliver_report(Status::Stopped).unwrap();
+    settled(&mut errand, false);
+    drop(drain(&mut helper));
+    let stays = || {
+        std::thread::sleep(LIMIT);
+        assert_eq!(helper.address().park_for(), Some(Duration::MAX));
+    };
+    let trigger = crate::schedule::Trigger::After(Duration::ZERO);
+    let origin = crate::record::ScheduleOrigin::Agent;
+    crate::agent::testkit::book(&errand, &trigger, "look".into(), "ci", origin).unwrap();
+    stays();
+    errand.fire_at(jiff::Timestamp::now()).unwrap();
+    stays();
+    drop(drain(&mut errand));
+    assert!(matches!(helper.next(), Next::Ended));
+}
+
+#[test]
+fn a_helper_stays_while_one_below_it_listens() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", LIMIT);
+    drop(drain(&mut helper));
+    let _ear = listener_of(&helper);
+    std::thread::sleep(LIMIT);
+    assert_eq!(helper.address().park_for(), Some(Duration::MAX));
+}

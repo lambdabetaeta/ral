@@ -92,7 +92,7 @@ place, paths are the other machine's.
 A place has 40 seconds to answer. A working link may be silent for 15 minutes,
 as in a short sleep: the command goes on and its result arrives afterwards.
 When the link ends, or stays silent longer, the shell there ends and every
-process below it is killed; exarch gives the agent a fresh one, and says so. ssh's `ServerAliveInterval` and `ClientAliveInterval` may
+process below it is killed; exarch gives the agent a fresh one when it next works, and says so. Until then the status line says `shell silent`. ssh's `ServerAliveInterval` and `ClientAliveInterval` may
 cut it sooner.
 
 Where no fresh shell can be had, the agent ends. `exarch --at box --resume` then

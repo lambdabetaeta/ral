@@ -303,17 +303,19 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         old.deliver(&SessionScope::default(), ending).unwrap();
         let posted = *address.queued_posts().last().unwrap();
         assert_eq!(address.queued_posts(), [queued, vec![posted]].concat());
+        // What ended in the old shell is still to be told while the conversation goes on.
+        let left = match fence {
+            Fence::Clear => vec![human],
+            Fence::Rebind | Fence::Replace => vec![human, posted],
+        };
+        let stays = left.clone();
         let delivered = here(&exarchate);
 
         let during = address.clone();
         let old_during = old.clone();
         recorder.before_sync(move || {
             say_a_card(&old_during);
-            assert_eq!(
-                during.queued_posts(),
-                [human],
-                "the fence already withdrew the old post"
-            );
+            assert_eq!(during.queued_posts(), stays, "the fence is written");
             say_a_card(&next);
             Ok(())
         });
@@ -342,35 +344,27 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         };
         assert_eq!([cut.agent(), fresh.agent()], [agent.id(); 2]);
         let line = cut.values();
-        let ((
-            Fence::Clear,
-            [
-                Record::Control(Control::Taken { .. }),
-                Record::Control(Control::Cleared),
-                Record::Control(Control::Withdrawn { posts }),
-                Record::Transcript(Transcript::Cleared),
-            ],
-        )
-        | (
-            Fence::Rebind,
-            [
-                Record::Control(Control::Rebound),
-                Record::Control(Control::Withdrawn { posts }),
-                Record::Transcript(Transcript::System { .. }),
-                Record::Transcript(Transcript::Folded { from: 0 }),
-            ],
-        )
-        | (
-            Fence::Replace,
-            [
-                Record::Control(Control::Withdrawn { posts }),
-                Record::Forensic(Forensic::EngineReplacing { .. }),
-            ],
-        )) = (&fence, line.as_slice())
-        else {
-            panic!("{fence:?} withdraws the surface on its fence line: {line:?}");
-        };
-        assert!(posts.iter().copied().eq([posted]));
+        match (&fence, line.as_slice()) {
+            (
+                Fence::Clear,
+                [
+                    Record::Control(Control::Taken { .. }),
+                    Record::Control(Control::Cleared),
+                    Record::Control(Control::Withdrawn { posts }),
+                    Record::Transcript(Transcript::Cleared),
+                ],
+            ) => assert!(posts.iter().copied().eq([posted])),
+            (
+                Fence::Rebind,
+                [
+                    Record::Control(Control::Rebound),
+                    Record::Transcript(Transcript::System { .. }),
+                    Record::Transcript(Transcript::Folded { from: 0 }),
+                ],
+            )
+            | (Fence::Replace, [Record::Forensic(Forensic::EngineReplacing { .. })]) => {}
+            _ => panic!("{fence:?} writes its own fence line: {line:?}"),
+        }
         assert_eq!(cut.number(), delivery.number() + 2);
         let written = here(&exarchate);
         let line = fresh.values();
@@ -382,7 +376,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         assert_eq!(agent.emitter().sync_targets().last(), Some(&cut.number()));
         assert_eq!(agent.generation(), 1);
         say_a_card(&old);
-        assert_eq!(agent.address().queued_posts(), [human]);
+        assert_eq!(agent.address().queued_posts(), left);
         assert_eq!(agent.emitter().sync_count(), before + 1);
         assert_eq!(
             here(&exarchate),

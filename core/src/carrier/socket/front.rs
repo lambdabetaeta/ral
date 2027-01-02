@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::line::{Line, Session, small};
+use super::line::{Hearing, Line, Session, small};
 use crate::carrier::{
     ClientEndpoint, Disconnect, Host, ProbeError, Transport, WaitError, mint_dispatch_id,
 };
@@ -187,7 +187,7 @@ impl SocketTransport {
         std::thread::Builder::new().spawn(move || {
             let _end = RecordEnd(&reading);
             if let Some(cause) = read_from(&reading, reader, &installed) {
-                reading.disconnect(cause);
+                reading.lose(cause);
             }
         })?;
         // Dropping it on the next refusal shuts the stream, which ends the reader.
@@ -198,16 +198,15 @@ impl SocketTransport {
         Ok(transport)
     }
 
-    /// Tell `watch` whether the engine is silent, and from then on whenever it falls silent or
-    /// is heard again.
+    /// Tell `watch` how it stands with the engine, and from then on whenever that changes.
     ///
     /// # Panics
     /// If the connection has a watcher.
-    pub fn watch_silence(&self, watch: impl Fn(bool) + Send + Sync + 'static) {
-        let watch = Box::new(watch);
-        watch(self.line.silence().is_some());
-        let first = self.line.watch.set(watch).is_ok();
-        assert!(first, "one watcher hears a connection's silence");
+    pub fn watch(&self, watch: impl Fn(Hearing) + Send + Sync + 'static) {
+        let mut watching = self.line.watch.lock_ignore_poison();
+        assert!(watching.is_none(), "a connection has one watcher");
+        watch(Hearing::of(self.line.silence().is_some()));
+        *watching = Some(Box::new(watch));
     }
 
     /// Send the required first frame, `Attach`, on which the heartbeat starts.
@@ -255,6 +254,7 @@ impl SocketTransport {
 impl Drop for SocketTransport {
     /// The session's end: the engine reads EOF.
     fn drop(&mut self) {
+        drop(self.line.watch.lock_ignore_poison().take());
         self.line.close();
     }
 }

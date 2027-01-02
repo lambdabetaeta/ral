@@ -67,7 +67,7 @@ When the worker's base ends, its thread runs these steps in order, a gather's ch
 
 The thread drops its shell and returns its live-thread ticket last. So `await`, `race` and a gather's drain mean that the worker has ended, not that its thread is gone; only the registry's `cancel_all` waits for that.
 
-A gather's child tells no `done`: its result reaches the session through its enclosing frame. Exarch writes each effect as a row at once and posts the ending, each only if its generation is current. The completion itself rides take-up only if the worker probe still shows an unclaimed row. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend has no such delivery, a script's workers being a gather's.
+A gather's child tells no `done`: its result reaches the session through its enclosing frame. Exarch writes each effect as a row at once and posts the ending, each only if its generation is current. The completion is told at take-up unless the shell that it came from says that its result was claimed: a shell that is silent, lost or replaced (after a loss, or by a change of folders) cannot say so, and a resume has none to ask. Only a `/clear` or the agent's own end drops one unread. It wakes a quiesced agent, a helper too. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend has no such delivery, a script's workers being a gather's.
 
 ## The session's workers
 

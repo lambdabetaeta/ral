@@ -189,9 +189,8 @@ impl Guard<'_> {
         let homes = self.homes(&closed);
         let live = self.live_agents.get_mut(&id).expect("a live owner");
         live.joins.clear();
-        live.generation += 1;
         live.since = Instant::now();
-        Ok((line, live.generation, homes))
+        Ok((line, live.change_shell(), homes))
     }
 }
 

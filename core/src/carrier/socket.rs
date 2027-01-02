@@ -9,6 +9,7 @@ pub(super) mod line;
 mod serve;
 
 pub use front::SocketTransport;
+pub use line::Hearing;
 #[cfg(unix)]
 pub use serve::run_engine;
 

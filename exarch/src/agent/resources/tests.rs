@@ -4,9 +4,11 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
 use crate::exarchate::UserAction;
 use crate::record::tests::listening;
-use crate::record::{AgentCommand, Memory};
+use crate::record::{AgentCommand, Memory, ScheduleOrigin};
+use crate::schedule::Trigger;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
+use std::time::Duration;
 
 fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
     resource_rows(
@@ -142,6 +144,48 @@ fn resource_rows_survey_the_agents_accumulators() {
     for entry in workers(&session) {
         cancel_worker_for_cleanup(&entry.handle);
     }
+}
+
+#[test]
+fn the_timers_row_lists_each_booking_and_is_absent_without_one() {
+    let session = Agent::for_test("system").unwrap();
+    assert!(probe_rows(&session).iter().all(|r| r.name != "timers"));
+    for (label, hours) in [("build", 2), ("ci", 3)] {
+        let after = Trigger::After(Duration::from_hours(hours));
+        let origin = ScheduleOrigin::Agent;
+        book(&session.mailbox, &after, "look".into(), label, origin).unwrap();
+    }
+    let rows = probe_rows(&session);
+    let timers = row(&rows, "timers");
+    assert_eq!(timers.current, 2);
+    let listed = timers.note.as_deref().unwrap();
+    assert!(
+        listed.starts_with("`build`: after 2h, next in "),
+        "{listed}"
+    );
+    assert!(listed.contains("; `ci`: after 3h, next in "), "{listed}");
+}
+
+#[test]
+fn the_idle_row_counts_from_the_clock_that_ends_a_helper() {
+    let session = Agent::for_test("system").unwrap();
+    let mut helper = helper_of(&session.fleet, &session.mailbox, "helper");
+    let mut below = helper_of(&session.fleet, &helper.mailbox, "below");
+    take_task(&mut below.mailbox);
+    take_task(&mut helper.mailbox);
+    let left = || row(&probe_rows(&session), "agents.idle").current;
+    let limit = crate::agent::fleet::AGENT_IDLE;
+    assert!(left() < limit.as_secs());
+    let origin = ScheduleOrigin::Agent;
+    book(
+        &below.mailbox,
+        &Trigger::After(limit),
+        "look".into(),
+        "ci",
+        origin,
+    )
+    .unwrap();
+    assert_eq!(left(), limit.as_secs(), "the timer holds them both");
 }
 
 #[test]

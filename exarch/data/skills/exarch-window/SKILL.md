@@ -9,7 +9,7 @@ This is the terminal window. The desktop app has buttons instead.
 
 | Task | What to do |
 | --- | --- |
-| Stop the agent | Esc, Ctrl-C or `/stop`. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
+| Stop the agent | Esc, Ctrl-C or `/stop`. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on, and booked wakeups stay. `/resources` lists the wakeups; to remove one, ask the agent (`` exarch-schedules `remove ``). An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
 | Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
 | Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
 | Add a picture | Ctrl-V, or Alt-V in Windows Terminal, adds the one on the clipboard to the prompt. Backspace at the very start of the prompt removes the last. More under Pictures below. |
@@ -50,7 +50,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/focus <name>`: Show the tab of a live agent.
 - `/context`: Survey the model context without changing it.
 - `/rewind`: Pick a prompt to go back to; descendants and the shell are untouched.
-- `/resources`: Show what the agent holds: workers, bindings, inbox, log, disk.
+- `/resources`: Show what the agent holds: workers, bindings, inbox, booked wakeups, log, disk.
 - `/resume`: Take up an earlier exarchate of this folder; `d` dissolves one that lives.
 - `/detach`: Leave the exarchate to go on; `exarch attach` comes back to it.
 - `/quit (/exit)`: Dissolve the exarchate; `--resume` restores it.
@@ -85,7 +85,7 @@ Esc, Ctrl-C and Ctrl-D cancel or go back.
 
 ## What is on the screen
 
-The status line, under the transcript, shows from left to right: how long the current step has taken, nothing once the agent has quiesced (finished or stopped); what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage and price. Where the window is narrow, the account goes first, then the bars, the token counts and the middle of the model's name. `shell silent` means that nothing comes from a shell in a container or on another machine.
+The status line, under the transcript, shows from left to right: how long the current step has taken, nothing once the agent has quiesced (finished or stopped); what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage and price. Where the window is narrow, the account goes first, then the bars, the token counts and the middle of the model's name. `shell silent` means that nothing comes from a shell in a container or on another machine, or that its link has ended; the agent then gets a fresh one when it next works.
 
 `/legend` explains the marks and colours in the transcript.
 
