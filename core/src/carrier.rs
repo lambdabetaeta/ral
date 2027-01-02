@@ -12,7 +12,7 @@ use crate::fact::{ConnectionFailure, ConnectionFault, Probe, ProbeFailure, Worke
 use crate::path::Base;
 use crate::process::domain::RetainedCgroupRow;
 use crate::process::{FirstFailure, Scope};
-use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
+use crate::protocol::probe::{CompletionNames, Footprint, Grants, PathEntry};
 use crate::protocol::{DispatchId, Fault, RecordedGrants, Report, Run};
 use crate::shell::runtime::{SessionHost, SurfaceSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
@@ -295,6 +295,14 @@ pub trait Transport: Send + Sync {
     /// As [`Self::cwd`].
     fn largest_binding_bytes(&self) -> Result<u64, ProbeError> {
         read(self, &Probe::LargestBindingBytes)
+    }
+
+    /// The memory of the engine's process and of the programs beneath it.
+    ///
+    /// # Errors
+    /// As [`Self::cwd`].
+    fn footprint(&self) -> Result<Footprint, ProbeError> {
+        read(self, &Probe::Footprint)
     }
 
     /// The engine's worker table.

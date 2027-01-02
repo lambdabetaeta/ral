@@ -52,6 +52,10 @@ pub(crate) enum Silent {
     /// Read `/proc/self/cgroup` to root the wrapper's cgroup tree at the namespace root.
     #[cfg(target_os = "linux")]
     OwnCgroup,
+    /// Read `/proc` for the memory of this process and of those beneath it.
+    /// It raises no card: it is a figure shown to the user.
+    #[cfg(target_os = "linux")]
+    ProcMemory,
     /// Enumerate GPU device nodes for the wrapper.
     #[cfg(target_os = "linux")]
     GpuDiscovery,

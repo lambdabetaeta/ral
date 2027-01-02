@@ -9,6 +9,7 @@ pub(crate) mod child;
 pub mod deadline;
 pub(crate) mod domain;
 mod first_failure;
+mod footprint;
 #[cfg(unix)]
 mod fork;
 pub(crate) mod group;
@@ -42,6 +43,7 @@ pub(crate) use terminal::{
 
 pub use deadline::{Deadline, Deadlines};
 pub use first_failure::FirstFailure;
+pub use footprint::{Footprint, own_memory};
 pub(crate) use reaper::Watch;
 
 pub use cancel::{

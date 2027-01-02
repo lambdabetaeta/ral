@@ -4,6 +4,7 @@ use super::Engine;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{FailureCode as _, Probe};
+use crate::process::Footprint;
 use crate::process::domain::{self, Session};
 use crate::protocol::RecordedGrants;
 use crate::protocol::probe::{CompletionNames, Grants};
@@ -25,6 +26,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::BindingCount => shell.binding_count().encode(),
         Probe::LeasedBindingCount => shell.leased_binding_count().encode(),
         Probe::LargestBindingBytes => shell.largest_binding_shallow_size().encode(),
+        Probe::Footprint => Footprint::measure().encode(),
         Probe::EnvVar(name) => shell.env_var(name).encode(),
         Probe::Cwd => crate::path::utf8(shell.cwd())
             .ok()

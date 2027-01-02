@@ -7,6 +7,7 @@ use crate::data::datum::Datum;
 use crate::environ::EnvVars;
 
 pub use crate::fact::{WorkerRow, WorkerState};
+pub use crate::process::Footprint;
 pub use crate::process::domain::RetainedCgroupRow;
 
 /// What `Probe::Grants` answers: each layer a reader needs

@@ -178,6 +178,7 @@ windows-sys  = { workspace = true, features = [
     # CreateProcessSecurityEnvironment, which no import library names.
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     # CommandLineToArgvW: the editor spec split by the native command-line rules.

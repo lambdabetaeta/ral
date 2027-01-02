@@ -143,6 +143,9 @@ pub enum Probe {
     LeasedBindingCount,
     #[error("largest binding bytes")]
     LargestBindingBytes,
+    /// The memory of the engine's process and of the programs beneath it.
+    #[error("footprint")]
+    Footprint,
     /// One variable of the engine's environment overlay.
     #[error("environment-variable {0:?}")]
     EnvVar(String),
