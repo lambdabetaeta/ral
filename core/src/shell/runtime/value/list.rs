@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 type Items = imbl::Vector<Value>;
 
+/// A node's width: a shorter list is a block, and from here on it is a tree.
+const NODE: usize = 64;
+
 /// Push the smaller side element-by-element up to this width to avoid
 /// `imbl::Vector::append`'s relaxed-RRB tree degradation on repeated small appends.
 const SMALL_CONCAT: usize = 64;
@@ -18,12 +21,15 @@ pub struct ListRef<'a>(&'a Shared<Value, Items>);
 
 impl Value {
     pub fn list(items: Vec<Self>) -> Self {
-        Self::from_vec(items.into_iter().collect())
+        if items.len() < NODE {
+            Self(Repr::List(Shared::block(items.into_iter())))
+        } else {
+            Self::from_vec(items.into_iter().collect())
+        }
     }
 
-    /// Below 64 a block; from 64, which fills a node, a tree.
     pub(crate) fn from_vec(items: Items) -> Self {
-        Self(Repr::List(if items.len() < 64 {
+        Self(Repr::List(if items.len() < NODE {
             Shared::block(items.into_iter())
         } else {
             Shared::Tree(Arc::new(items))
@@ -54,20 +60,6 @@ impl<'a> ListRef<'a> {
         self.0.parts().map_either(<[_]>::iter, Items::iter)
     }
 
-    /// `[head, ...self]`, amortized O(1).
-    pub fn cons(self, head: Value) -> Value {
-        let mut items = self.0.tree();
-        items.push_front(head);
-        Value::from_vec(items)
-    }
-
-    /// `[...self, last]`, amortized O(1).
-    pub fn snoc(self, last: Value) -> Value {
-        let mut items = self.0.tree();
-        items.push_back(last);
-        Value::from_vec(items)
-    }
-
     /// `[...self, ...other]`: O(1) when either side is empty, pushes the smaller
     /// side element-by-element when `min(M, N) <= 64`, otherwise `imbl::Vector::append`.
     pub fn concat(self, other: ListRef<'_>) -> Value {
@@ -77,23 +69,20 @@ impl<'a> ListRef<'a> {
         if other.is_empty() {
             return self.to_value();
         }
-        if other.len() <= self.len() && other.len() <= SMALL_CONCAT {
-            let mut items = self.0.tree();
-            for elem in other.iter() {
-                items.push_back(elem.clone());
-            }
-            Value::from_vec(items)
-        } else if self.len() <= SMALL_CONCAT {
+        if self.len() < other.len() && self.len() <= SMALL_CONCAT {
             let mut items = other.0.tree();
             for elem in self.iter().rev() {
                 items.push_front(elem.clone());
             }
-            Value::from_vec(items)
-        } else {
-            let mut items = self.0.tree();
-            items.append(other.0.tree());
-            Value::from_vec(items)
+            return Value::from_vec(items);
         }
+        let mut items = self.0.tree();
+        if other.len() <= SMALL_CONCAT {
+            items.extend(other.iter().cloned());
+        } else {
+            items.append(other.0.tree());
+        }
+        Value::from_vec(items)
     }
 
     /// The elements from `from` on, in O(log n).
@@ -175,7 +164,7 @@ mod tests {
             holds(&grown, 0..i);
             holds(&cut, i..TOP);
             holds(&list(&all).suffix(from), i..TOP);
-            grown = list(&grown).snoc(Value::int(i));
+            grown = list(&grown).concat(list(&ints(i..i + 1)));
             cut = list(&cut).suffix(1);
         }
     }
@@ -183,14 +172,23 @@ mod tests {
     #[test]
     fn building_from_a_list_leaves_it_alone() {
         let base = ints(1..4);
-        assert_eq!(list(&base).cons(Value::int(0)), ints(0..4));
-        assert_eq!(list(&base).snoc(Value::int(4)), ints(1..5));
+        assert_eq!(list(&ints(0..1)).concat(list(&base)), ints(0..4));
+        assert_eq!(list(&base).concat(list(&ints(4..5))), ints(1..5));
         assert_eq!(list(&base).suffix(1), ints(2..4));
         assert_eq!(base, ints(1..4));
         assert_eq!(
             list(&ints(0..100)).concat(list(&ints(100..200))),
             ints(0..200)
         );
+    }
+
+    #[test]
+    fn a_literal_keeps_the_order_of_what_it_lists() {
+        let shell = &mut crate::test_helper::fresh_shell();
+        let source = "let xs = $[[2, 3]]; let ys = $[[6]]; \
+                      return $[[0, 1, ...$xs, 4, 5, ...$ys, ...[], 7, 8]]";
+        let made = crate::shell::evaluator::run_source(source, shell).unwrap();
+        assert_eq!(made, ints(0..9));
     }
 
     #[test]
@@ -221,7 +219,7 @@ mod tests {
             if step >= WIDTH {
                 queue = list(&queue).suffix(1);
             }
-            queue = list(&queue).snoc(Value::builtin(entry));
+            queue = list(&queue).concat(list(&Value::list(vec![Value::builtin(entry)])));
         }
         let live = |weak: &std::sync::Weak<BuiltinEntry>| weak.upgrade().is_some();
         let (dequeued, queued) = weaks.split_at(STEPS);

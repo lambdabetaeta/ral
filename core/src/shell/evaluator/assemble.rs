@@ -7,29 +7,25 @@ use crate::source::Spanned;
 use crate::syntax::{Elem, Keyed, Name};
 use std::collections::HashSet;
 
-/// Evaluated left to right; `[head, ...$tail]` conses directly and spreads share persistent nodes.
+/// Evaluated left to right, each run of written elements laid down at once;
+/// spreads share persistent nodes, so `[head, ...$tail]` is a cons.
 pub(super) fn eval_list(
     elems: &[Elem<Spanned<Val>>],
     env: &Env,
     sig: &Signature,
 ) -> Result<Value, Error> {
-    use Elem::{Single, Spread};
-
     let close = |elem: &Spanned<Val>| Value::close(&elem.item, env, sig);
-    if let [Single(head), Spread(tail)] = elems {
-        let head = close(head)?;
-        let tail = close(tail)?;
-        return Ok(tail.as_list("spread")?.cons(head));
-    }
-    elems.iter().try_fold(Value::EMPTY_LIST, |acc, elem| {
-        let View::List(items) = acc.view() else {
-            unreachable!("the accumulator is a list")
-        };
-        Ok(match elem {
-            Single(x) => items.snoc(close(x)?),
-            Spread(xs) => items.concat(close(xs)?.as_list("spread")?),
+    elems
+        .chunk_by(|a, b| a.single().is_some() && b.single().is_some())
+        .try_fold(Value::EMPTY_LIST, |laid, run| {
+            let next = if let [Elem::Spread(xs)] = run {
+                close(xs)?
+            } else {
+                let written = run.iter().map(Elem::slot).map(close);
+                Value::list(written.collect::<Result<_, _>>()?)
+            };
+            Ok(laid.as_list("spread")?.concat(next.as_list("spread")?))
         })
-    })
 }
 
 pub(super) fn eval_update(
@@ -46,47 +42,43 @@ pub(super) fn eval_update(
     Ok(base.as_map("spread")?.insert_many(updates))
 }
 
-/// Entries are laid down left to right, a later one replacing an earlier; all
-/// operands run before a repeated written key is refused.
+/// Entries are laid down left to right, each run of written ones at once and a later
+/// one replacing an earlier; all operands run before a repeated written key is refused.
 pub(super) fn eval_map(
     entries: &[Keyed<Spanned<Val>, Spanned<Val>>],
     env: &Env,
     shell: &Shell,
 ) -> Settled<Value> {
+    let at = |span, error: Error| Break::from(error).locate("map", span, shell);
     let close = |operand: &Spanned<Val>| {
-        Value::close(&operand.item, env, shell.sig())
-            .map_err(|error| Break::from(error).locate("map", operand.span, shell))
+        Value::close(&operand.item, env, shell.sig()).map_err(|error| at(operand.span, error))
     };
     let mut seen = HashSet::new();
     let mut duplicate = None;
     let mut map = Value::EMPTY_MAP;
+    let mut written = Vec::new();
     for entry in entries {
-        let View::Map(laid) = map.view() else {
-            unreachable!("the accumulator is a map")
-        };
-        map = match entry {
+        match entry {
             Keyed::Entry(key, value) => {
                 let formed = close(key)?;
                 let View::String(label) = formed.view() else {
-                    return Err(Break::from(formed.expected("map", ValueShape::String))
-                        .locate("map", key.span, shell));
+                    return Err(at(key.span, formed.expected("map", ValueShape::String)));
                 };
-                let label = label.clone();
-                if !seen.insert(label.clone()) && duplicate.is_none() {
-                    duplicate = Some((label.clone(), key.span));
+                if !seen.insert(label.clone()) {
+                    duplicate.get_or_insert_with(|| (label.to_string(), key.span));
                 }
-                laid.insert_many([(label, close(value)?)])
+                written.push((label.clone(), close(value)?));
             }
-            Keyed::Spread(value) => close(value)?
-                .as_map("spread")
-                .map_err(|error| Break::from(error).locate("map", value.span, shell))?
-                .laid_over(laid),
-        };
+            Keyed::Spread(value) => {
+                let spread = close(value)?;
+                let spread = (spread.as_map("spread")).map_err(|error| at(value.span, error))?;
+                let laid = map.as_map("map")?.insert_many(std::mem::take(&mut written));
+                map = spread.laid_over(laid.as_map("map")?);
+            }
+        }
     }
     if let Some((label, span)) = duplicate {
-        let failure = EvalFailure::DuplicateMapKey(label.to_string());
-        let error = Error::new(failure);
-        return Err(Break::from(error).locate("map", span, shell));
+        return Err(at(span, Error::new(EvalFailure::DuplicateMapKey(label))));
     }
-    Ok(map)
+    Ok(map.as_map("map")?.insert_many(written))
 }

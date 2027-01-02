@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8bf3ec042
-generated_at_date: 2027-01-01
+generated_at_commit: 89ecf3018
+generated_at_date: 2027-01-02
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
   - `Frame` is `To`, `Seq`, `Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Dir`, `Audit` and `Gather`.
   - `Stack::dispatch_exec` resolves commands and prepares handler entry ([[internals/handler-dispatch|handler-dispatch]]). `use` runs its linked module through `shell::load::run_module`.
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
-- `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left to right, a later entry replaces an earlier).
+- `evaluator/assemble.rs` — `eval_list` (`ListRef::concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left to right, a later entry replaces an earlier). `eval_list` and `eval_map` lay down each run of written elements at once.
 - `evaluator/pattern.rs` — `destructure` stages every binding of a `Pattern` before `bind` installs any.
 - `evaluator/scope.rs` — `WithinScope::parse`, the options that the machine lays on `ψ`.
 

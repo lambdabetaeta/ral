@@ -4,7 +4,7 @@
 
 ## Why
 
-A list of 64 or more elements and a map of more than 16 entries are trees, and a tree that `cons`, `snoc`, `suffix` or `insert_many` makes from one shares chunks and tree nodes with it. Even when an outer `Value` has only one owner, its `imbl` chunks can still belong to another collection. Consuming the old collection element by element would copy those shared chunks, making a loop over `[x, ...rest]` or `[...acc, x]` cost Θ(n²) in drop alone. A smaller collection is one block, which lends what is made from it nothing but clones of its elements, and whose last owner drops at most 63.
+A list of 64 or more elements and a map of more than 16 entries are trees, and a tree that `concat`, `suffix` or `insert_many` makes from one shares chunks and tree nodes with it. Even when an outer `Value` has only one owner, its `imbl` chunks can still belong to another collection. Consuming the old collection element by element would copy those shared chunks, making a loop over `[x, ...rest]` or `[...acc, x]` cost Θ(n²) in drop alone. A smaller collection is one block, which lends what is made from it nothing but clones of its elements, and whose last owner drops at most 63.
 
 ## Where
 

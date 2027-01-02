@@ -78,9 +78,7 @@ impl<'a> MapRef<'a> {
             return self.to_value();
         }
         let mut entries = self.0.tree();
-        for (key, value) in updates {
-            entries.insert(key, value);
-        }
+        entries.extend(updates);
         Value::from_map(entries)
     }
 
