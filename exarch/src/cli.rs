@@ -89,7 +89,7 @@ pub struct Cli {
     /// Begin an exarchate without a window, and print its name.
     ///
     /// `--prompt` or `--file` is its first message, and with no model saved for this folder it
-    /// needs `--model`. It ends by `/quit` or `exarch dissolve`, or once idle.
+    /// needs `--model`. It ends by `/quit` or `exarch quit`, or once idle.
     #[arg(long, conflicts_with_all = ["headless", "output_format"], help_heading = ALONE)]
     pub detach: bool,
 
@@ -525,7 +525,7 @@ pub enum Command {
     ///
     /// Its windows see it end, and work under way is stopped. `--resume` restores it, unless
     /// nothing was said to it.
-    Dissolve {
+    Quit {
         /// The folder it works in, by path or name, or the beginning of its own name; `exarch
         /// list` shows both.
         #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]

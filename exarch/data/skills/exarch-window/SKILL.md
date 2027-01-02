@@ -51,9 +51,9 @@ This is the terminal window. The desktop app has buttons instead.
 - `/context`: Survey the model context without changing it.
 - `/rewind`: Pick a prompt to go back to; descendants and the shell are untouched.
 - `/resources`: Show what the agent holds: workers, bindings, inbox, booked wakeups, log, disk.
-- `/resume`: Take up an earlier exarchate of this folder; `d` dissolves one that lives.
+- `/resume`: Take up an earlier exarchate of this folder; `d` quits one that lives.
 - `/detach`: Leave the exarchate to go on; `exarch attach` comes back to it.
-- `/quit (/exit)`: Dissolve the exarchate; `--resume` restores it.
+- `/quit (/exit)`: Quit the exarchate; `--resume` restores it.
 
 - Before a model is chosen, only `/help`, `/legend`, `/model`, `/login`, `/providers`, `/limits`, `/resume` and `/quit` work. A message sent then comes back into the prompt box once a model is chosen.
 - A message that begins with an unknown `/word` is refused. One that begins with a path, such as `/tmp/notes.txt`, is sent.

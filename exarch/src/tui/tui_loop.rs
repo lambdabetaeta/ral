@@ -412,7 +412,7 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
                         Err(why) => resume::say(&mut tui.app, &why),
                     }
                 }
-                Some(Handoff::Dissolve(name)) => resume::dissolve(&mut tui.app, name),
+                Some(Handoff::End(name)) => resume::quit(&mut tui.app, name),
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

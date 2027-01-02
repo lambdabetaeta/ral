@@ -179,7 +179,7 @@ fn silent(name: &str) -> io::Error {
         ErrorKind::NotFound,
         format!(
             "no exarchate {name} answers here: `exarch list` lists those that do, and `--resume` \
-             restores one that is dissolved"
+             restores one that has quit"
         ),
     )
 }

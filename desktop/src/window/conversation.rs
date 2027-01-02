@@ -294,7 +294,7 @@ pub(crate) fn close_conversation(
     desktop: State<'_, &'static DesktopApp>,
     run: String,
 ) -> Result<String, String> {
-    window::dissolve(desktop.product.app, &run)
+    window::quit(desktop.product.app, &run)
         .map(|(trouble, _)| trouble)
         .map_err(|why| format!("It could not be closed: {why}"))
 }

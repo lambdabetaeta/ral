@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Terminator for the exarchate list printed by `exarch window`.
 const END: &str = ".";
-/// How long `exarch dissolve` waits for the end.
+/// How long `exarch quit` waits for the end.
 const ENDING: Duration = Duration::from_secs(30);
 /// How long a link to a place may be silent: several of the exarchate's beats.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -283,7 +283,7 @@ pub fn reopen(
 ///
 /// # Errors
 /// It does not live, or has not said that it ended.
-pub fn dissolve(app: App, dir: &str) -> Result<(String, String), String> {
+pub fn quit(app: App, dir: &str) -> Result<(String, String), String> {
     const UNSAID: &str = "it was told to end and has not said that it has: if it is listed still, \
                           try again";
     let name = named(dir);
@@ -298,7 +298,7 @@ pub fn dissolve(app: App, dir: &str) -> Result<(String, String), String> {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        return Ok((String::new(), "The exarchate is dissolved.".into()));
+        return Ok((String::new(), "The exarchate has quit.".into()));
     };
     window.quit();
     let mut wrong = String::new();
@@ -307,7 +307,7 @@ pub fn dissolve(app: App, dir: &str) -> Result<(String, String), String> {
         match left.and_then(|left| window.within(left)) {
             Some(WindowEvent::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
             Some(WindowEvent::Ended) => {
-                return Ok((wrong, dissolved(window.dir(), window.log())));
+                return Ok((wrong, has_quit(window.dir(), window.log())));
             }
             None | Some(WindowEvent::Lost(_)) => {
                 return Err(wrong + UNSAID);
@@ -453,15 +453,15 @@ pub(crate) fn restored(log: &WindowLog) -> &'static str {
     }
 }
 
-/// What to say of the dissolved exarchate. Where it can be resumed, returns once its lock
+/// What to say of an exarchate that has quit. Where it can be resumed, returns once its lock
 /// has had a chance to come free.
-pub(crate) fn dissolved(dir: &str, log: &WindowLog) -> String {
+pub(crate) fn has_quit(dir: &str, log: &WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
     if log.said() {
         let _ = ExarchateDir::named(dir.as_ref())
             .map(|it| ExarchateLock::by(&it.dir, ExarchateLock::deadline()));
     }
-    format!("The exarchate is dissolved{}.", restored(log))
+    format!("The exarchate has quit{}.", restored(log))
 }
 
 #[cfg(test)]

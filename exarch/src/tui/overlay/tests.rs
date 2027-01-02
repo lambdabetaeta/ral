@@ -87,7 +87,7 @@ fn every_dialog_shows_its_words_whole_at_80_by_24() {
     living.lives = true;
     let mut resume = resume::ResumeOverlay::new(vec![living], "a").expect("one entry");
     resume.note = "it gave no answer ".repeat(6) + "in time";
-    let words = ["esc keep · enter open · d dissolve", "in time"];
+    let words = ["esc keep · enter open · d quit", "in time"];
     shows(|f| resume.render(f, f.area()), &words);
 
     let (_app, _served, root, _answers) = proposal::tests::app();

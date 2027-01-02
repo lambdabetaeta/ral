@@ -116,7 +116,7 @@ impl Launcher {
         }
         Err(format!(
             "{name} lives, and keeps the settings it started with, whatever {} says: leave that out, or end \
-             it first (`exarch dissolve {name}`)",
+             it first (`exarch quit {name}`)",
             flags.join(" ".as_ref()).display(),
         ))
     }

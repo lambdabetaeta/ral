@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 15bf21b56
-generated_at_date: 2026-12-31
+generated_at_commit: 61be6458d
+generated_at_date: 2027-01-02
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 - `tui/prompt.rs`, `tui/prompt/`: `PromptState` over `editor.rs` (the `edtui` wrapper), `history.rs` (`History`, persisted per user) and `search.rs`; `editor/` holds its completion popup, editing, geometry and navigation. `tui/paste_burst.rs`: `PasteBurst`, the unbracketed-paste heuristic. `vendor/edtui/` is the patched editor; its `PATCHES.md` lists the patches.
 - Pictures ([[design/context|context]]): Ctrl-V, or Alt-V since Windows Terminal keeps Ctrl-V, reads one from the native clipboard, before the editor sees the key, on a thread whose `Job` puts it in the box; until then Enter waits. The box lists them above the draft, and Backspace at its very start removes the last. Over ssh the clipboard is out of reach, and the window says to attach from the user's own computer.
 - `tui/gesture.rs`, `tui/select.rs`: mouse gestures as `Effect`s over immutable views, and selection geometry.
-- `tui/overlay.rs`: the shared bezel, and `scrolling`, the room that a list has beside what stands. Overlays: `model_picker.rs` and `picker.rs` (`/model`, which shows the `AccountModels` that the exarchate says and gives a `PickByName`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `resume.rs` (`/resume`, the earlier exarchates of the folder; Enter hands a name to the `Launcher` and the menu stays for a refusal; `d` calls `attach::dissolve` on a thread, whose `Job` lists anew). `board.rs` (`/board`, a stack of views that asks for the pages it lacks through `App::ask_for_dialog`, as the model picker does) with `board/post.rs` (the rows of one post). `tui/list.rs`: `List`, the highlight, the scrolling and the drawing that the last two share.
+- `tui/overlay.rs`: the shared bezel, and `scrolling`, the room that a list has beside what stands. Overlays: `model_picker.rs` and `picker.rs` (`/model`, which shows the `AccountModels` that the exarchate says and gives a `PickByName`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `resume.rs` (`/resume`, the earlier exarchates of the folder; Enter hands a name to the `Launcher` and the menu stays for a refusal; `d` calls `attach::quit` on a thread, whose `Job` lists anew). `board.rs` (`/board`, a stack of views that asks for the pages it lacks through `App::ask_for_dialog`, as the model picker does) with `board/post.rs` (the rows of one post). `tui/list.rs`: `List`, the highlight, the scrolling and the drawing that the last two share.
 - `tui/banner.rs`: the opening art and the legend. `tui/resources.rs`: the TUI's own `/resources` rows.
 
 ## See also

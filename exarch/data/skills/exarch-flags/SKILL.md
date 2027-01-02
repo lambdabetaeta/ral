@@ -24,7 +24,7 @@ Commands:
   export    Write out one agent's transcript from an exarchate's record
   attach    Open a window on an exarchate that lives
   list      List the exarchates that live: name, folder, model, and whether each is at work
-  dissolve  End an exarchate that lives, as `/quit` in a window on it does
+  quit      End an exarchate that lives, as `/quit` in a window on it does
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -185,7 +185,7 @@ Without a window:
           Begin an exarchate without a window, and print its name.
           
           `--prompt` or `--file` is its first message, and with no model saved for this folder it
-          needs `--model`. It ends by `/quit` or `exarch dissolve`, or once idle.
+          needs `--model`. It ends by `/quit` or `exarch quit`, or once idle.
 
 Other:
       --chat
@@ -343,7 +343,7 @@ End an exarchate that lives, as `/quit` in a window on it does.
 Its windows see it end, and work under way is stopped. `--resume` restores it, unless nothing was
 said to it.
 
-Usage: exarch dissolve <NAME>
+Usage: exarch quit <NAME>
 
 Arguments:
   <NAME>

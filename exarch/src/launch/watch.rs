@@ -9,7 +9,7 @@ use crate::record::AgentCommand;
 use crate::record::{self, AgentId, UserMessage};
 use crate::window::{
     self,
-    attach::{Machine, dissolved, restored},
+    attach::{Machine, has_quit, restored},
 };
 use crate::{app, boot, cli, exarchates, product, tui};
 use clap::ArgMatches;
@@ -219,7 +219,7 @@ fn watch(
                 let at = ral_core::path::shown_at_home(&dir);
                 ral_core::outln!("Record: {at}/{}\n{}", record::RECORD, log.spent());
             }
-            ral_core::outln!("{}", dissolved(&dir, &log));
+            ral_core::outln!("{}", has_quit(&dir, &log));
         }
         WindowExit::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
         _ if ours && !log.said() || alone.is_some() => {

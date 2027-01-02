@@ -1,5 +1,5 @@
 //! The `/resume` overlay: the earlier exarchates of this folder, one of which
-//! Enter asks for and `d` dissolves.  It stays up, to say why one could not be
+//! Enter asks for and `d` quits.  It stays up, to say why one could not be
 //! taken, or how it ended.
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
@@ -43,7 +43,7 @@ impl ResumeOverlay {
         let Summary { name, lives, .. } = self.list.selected();
         match code {
             KeyCode::Enter => return Some(Handoff::Take(name.clone())),
-            KeyCode::Char('d') if *lives => return Some(Handoff::Dissolve(name.clone())),
+            KeyCode::Char('d') if *lives => return Some(Handoff::End(name.clone())),
             _ => {}
         }
         if self.list.key(code) {
@@ -59,7 +59,7 @@ impl ResumeOverlay {
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
         let enter = if self.list.selected().lives {
-            "open · d dissolve"
+            "open · d quit"
         } else {
             "open"
         };
@@ -133,10 +133,10 @@ pub(super) fn say(app: &mut App, what: &str) {
 }
 
 /// End the exarchate `name`, which may take a while, then list anew and say what came of it.
-pub(super) fn dissolve(app: &mut App, name: String) {
+pub(super) fn quit(app: &mut App, name: String) {
     say(app, "telling it to end…");
     let end = move || {
-        window::dissolve(crate::app::EXARCH, &name)
+        window::quit(crate::app::EXARCH, &name)
             .map(|(wrong, said)| format!("{name}: {wrong}{said}"))
     };
     app.work(end, |app, ctx, said| {

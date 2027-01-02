@@ -84,16 +84,16 @@ fn the_menu_shows_each_row_and_survives_any_size() {
 #[test]
 fn d_is_offered_and_obeyed_on_one_that_lives_only() {
     let mut menu = menu();
-    let dissolve = Input::Key(KeyCode::Char('d'));
-    let offered = |menu: &ResumeOverlay| drawn(menu, 100, 30).join("\n").contains("d dissolve");
+    let quit = Input::Key(KeyCode::Char('d'));
+    let offered = |menu: &ResumeOverlay| drawn(menu, 100, 30).join("\n").contains("d quit");
     assert!(offered(&menu));
     assert_eq!(
-        input(&mut menu, &dissolve),
-        ControlFlow::Continue(Some(Handoff::Dissolve("a".into())))
+        input(&mut menu, &quit),
+        ControlFlow::Continue(Some(Handoff::End("a".into())))
     );
     let _ = input(&mut menu, &Input::Key(KeyCode::End));
     assert!(!offered(&menu));
-    assert_eq!(input(&mut menu, &dissolve), ControlFlow::Continue(None));
+    assert_eq!(input(&mut menu, &quit), ControlFlow::Continue(None));
 }
 
 #[test]

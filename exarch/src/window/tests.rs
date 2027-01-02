@@ -824,7 +824,7 @@ fn an_exarchate_that_greets_no_window_is_waited_for_only_so_long() {
                 .collect();
             });
             let (told, telling) = mpsc::channel();
-            std::thread::spawn(move || told.send(super::dissolve(EXARCH, NAME)));
+            std::thread::spawn(move || told.send(super::quit(EXARCH, NAME)));
             let told = telling.recv_timeout(Duration::from_secs(20));
             let why = told.expect("a limit").unwrap_err();
             assert!(why.contains("no greeting in 2 s"), "{why}");

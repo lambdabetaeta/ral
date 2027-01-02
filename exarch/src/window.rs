@@ -4,7 +4,7 @@
 pub(crate) mod accounts;
 pub use accounts::{AccountModels, Answer, Question};
 pub(crate) mod attach;
-pub use attach::{LiveExarchate, dissolve, elsewhere, places, reach, reopen};
+pub use attach::{LiveExarchate, elsewhere, places, quit, reach, reopen};
 mod away;
 use away::{Away, Redial};
 mod replica;

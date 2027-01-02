@@ -225,7 +225,7 @@ fn without_a_socket_the_window_says_so_and_is_not_left() {
     }
     window.enter("/quit");
     let (well, screen) = window.ended();
-    assert!(well && screen.contains("dissolved"), "{screen}");
+    assert!(well && screen.contains("has quit"), "{screen}");
 }
 
 #[test]

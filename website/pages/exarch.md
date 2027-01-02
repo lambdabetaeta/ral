@@ -50,7 +50,7 @@ exarch list                  # those that are alive
 exarch attach                # come back to one
 exarch --resume              # go on with one that has ended
 exarch --at box              # with its shell on another machine
-exarch dissolve NAME         # end it
+exarch quit NAME            # end it
 ```
 
 With `--at` the agents' shells run in a container, or on another Linux machine reached by a command such as `ssh`. The record and your keys stay on this computer.

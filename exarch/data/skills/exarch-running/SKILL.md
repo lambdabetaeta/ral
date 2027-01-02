@@ -16,7 +16,7 @@ The person types these; you cannot run `exarch`.
 | come back to a running one | `exarch attach`, or `exarch attach NAME` |
 | take up an ended one | `exarch --resume`, or `exarch --resume PATH`; in a window, `/resume` |
 | let interrupted agents carry on | `exarch --resume --continue` |
-| end one | `/quit` in its window, or `exarch dissolve NAME` |
+| end one | `/quit` in its window, or `exarch quit NAME` |
 | export a transcript | `/export FILE` in the window, or `exarch export PATH --out FILE` |
 
 An exarchate is one exarch process with its agents and their record. `PATH` is its record folder or the `record.jsonl` in it. Export never overwrites a file.
@@ -27,7 +27,7 @@ An exarchate is one exarch process with its agents and their record. `PATH` is i
 - One that a window began, and to which nothing was said, ends with that window.
 - Without a socket, as when `XDG_STATE_HOME` is a very long path, `--detach` and `/detach` are refused.
 - `--detach` prints the folder's name and the exarchate's own, and on stderr what its start had to tell, such as an `AGENTS.md` that it skipped. A new one needs `--model` if no model is saved for the folder.
-- `NAME` is the folder's name or path, or the beginning of the exarchate's own name. `attach` needs none when only one is running; `dissolve` always needs one.
+- `NAME` is the folder's name or path, or the beginning of the exarchate's own name. `attach` needs none when only one is running; `quit` always needs one.
 
 ## Resuming
 

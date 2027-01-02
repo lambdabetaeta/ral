@@ -916,9 +916,9 @@ fn a_command_in_the_background_keeps_an_exarchate_until_it_ends() {
     assert!(starter.ended());
 }
 
-/// `exarch dissolve`: what it says on stdout or, where it fails, on stderr.
-fn dissolve(home: &Home, name: &str) -> Result<String, String> {
-    let done = home.exarch(&["dissolve", name]).output().unwrap();
+/// `exarch quit`: what it says on stdout or, where it fails, on stderr.
+fn quit(home: &Home, name: &str) -> Result<String, String> {
+    let done = home.exarch(&["quit", name]).output().unwrap();
     let text = |said| String::from_utf8(said).unwrap();
     if done.status.success() {
         Ok(text(done.stdout))
@@ -927,10 +927,10 @@ fn dissolve(home: &Home, name: &str) -> Result<String, String> {
     }
 }
 
-const DISSOLVED: &str = "The exarchate is dissolved; `--resume` restores it.\n";
+const QUIT: &str = "The exarchate has quit; `--resume` restores it.\n";
 
 #[test]
-fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
+fn quit_ends_one_as_slash_quit_does_and_it_is_resumed_at_once() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
@@ -940,12 +940,12 @@ fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
     let mut other = Stream::open(&mut home.exarch(&["window", &name(&dir)]));
     other.greeted();
     // An empty variable of a script does not mean the only one there is.
-    dissolve(&home, "").unwrap_err();
-    assert_eq!(dissolve(&home, "work").as_deref(), Ok(DISSOLVED));
+    quit(&home, "").unwrap_err();
+    assert_eq!(quit(&home, "work").as_deref(), Ok(QUIT));
     for mut window in [starter, other] {
         window.until(r#"{"ended""#);
     }
-    let told = dissolve(&home, &name(&dir)).unwrap_err();
+    let told = quit(&home, &name(&dir)).unwrap_err();
     assert!(told.contains("`--resume` restores"), "{told}");
 
     let done = home
@@ -955,12 +955,12 @@ fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
-    assert_eq!(dissolve(&home, &name(&dir)).as_deref(), Ok(DISSOLVED));
+    assert_eq!(quit(&home, &name(&dir)).as_deref(), Ok(QUIT));
     assert!(!held(&dir));
 }
 
 #[test]
-fn dissolve_stops_one_at_work() {
+fn quit_stops_one_at_work() {
     let home = Home::new();
     let model = Model::new(|_, _| "sleep 60".into());
     declare(home.path(), &["none".into()], "/", &model);
@@ -970,14 +970,14 @@ fn dissolve_stops_one_at_work() {
     starter.until("sleep 60");
     // It would wait for a window that does not leave.
     starter.close();
-    assert_eq!(dissolve(&home, &name(&dir)).as_deref(), Ok(DISSOLVED));
+    assert_eq!(quit(&home, &name(&dir)).as_deref(), Ok(QUIT));
     assert!(starter.ended());
 }
 
 /// The end waits for a command that ignores the signal.
 #[cfg(unix)]
 #[test]
-fn dissolve_of_one_that_is_ending_already_waits_for_that() {
+fn quit_of_one_that_is_ending_already_waits_for_that() {
     let home = Home::new();
     let model = Model::new(|_, _| "sh -c 'trap \"\" TERM; echo ready; sleep 60'".into());
     declare(home.path(), &["none".into()], "/", &model);
@@ -988,14 +988,14 @@ fn dissolve_of_one_that_is_ending_already_waits_for_that() {
     std::thread::sleep(Duration::from_secs(1));
     starter.send(r#"{"quit":{}}"#);
     std::thread::sleep(Duration::from_millis(50));
-    dissolve(&home, &name(&dir)).unwrap();
+    quit(&home, &name(&dir)).unwrap();
     assert!(starter.ended());
 }
 
 /// One that is stopped takes a connection and says nothing.
 #[cfg(unix)]
 #[test]
-fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
+fn quit_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
@@ -1008,7 +1008,7 @@ fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
     };
     signal(libc::SIGSTOP);
-    let told = dissolve(&home, &name(&dir));
+    let told = quit(&home, &name(&dir));
     signal(libc::SIGCONT);
     let told = told.unwrap_err();
     assert!(told.contains("no greeting"), "{told}");

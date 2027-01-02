@@ -29,7 +29,7 @@ pub(super) fn run(product: &Product, command: Command) -> Result<(), String> {
         Command::Place { restrict, task } => place::serve(&restrict, task),
         Command::Attach { exarchate, at, vi } => watch::attach(at, exarchate.as_deref(), vi),
         Command::List { at } => window::attach::list(at),
-        Command::Dissolve { name } => dissolve(&name),
+        Command::Quit { name } => quit(&name),
         Command::Window { exarchate } => window::attach::window(exarchate.as_deref()),
     }
 }
@@ -118,9 +118,9 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
     tui::export_exarchate(&managed, agent, out)
 }
 
-fn dissolve(name: &str) -> Result<(), String> {
+fn quit(name: &str) -> Result<(), String> {
     let name = Machine::Here(app::EXARCH).chosen(Some(name))?;
-    window::dissolve(app::EXARCH, &name).map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
+    window::quit(app::EXARCH, &name).map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
 }
 
 #[cfg(test)]

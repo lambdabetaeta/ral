@@ -210,7 +210,7 @@ const COMMANDS: &[Spec] = &[
         name: "/resume",
         aliases: &[],
         arg: Arg::No,
-        help: "Take up an earlier exarchate of this folder; `d` dissolves one that lives.",
+        help: "Take up an earlier exarchate of this folder; `d` quits one that lives.",
         command: |_| Command::Resume,
     },
     Spec {
@@ -224,7 +224,7 @@ const COMMANDS: &[Spec] = &[
         name: "/quit",
         aliases: &["/exit"],
         arg: Arg::No,
-        help: "Dissolve the exarchate; `--resume` restores it.",
+        help: "Quit the exarchate; `--resume` restores it.",
         command: |_| Command::Quit,
     },
 ];
