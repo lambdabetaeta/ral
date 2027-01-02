@@ -203,7 +203,7 @@ const COMMANDS: &[Spec] = &[
         name: "/resources",
         aliases: &[],
         arg: Arg::No,
-        help: "Show what the agent holds: workers, bindings, inbox, log, disk.",
+        help: "Show what the agent holds: workers, bindings, inbox, booked wakeups, log, disk.",
         command: |_| Command::Resources,
     },
     Spec {
