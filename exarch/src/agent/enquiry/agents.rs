@@ -3,7 +3,7 @@
 use crate::agent::roster::{listing, summary};
 use crate::agent::spawn::{self, BirthError};
 use crate::enquiry::{AgentsRequest, Deposit, Watch};
-use crate::exarchate::{DismissError, StopAttempt};
+use crate::exarchate::StopAttempt;
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::mcp::Server;
 use crate::record::{AgentId, BirthKind, Cause, Listening, Status};
@@ -123,13 +123,10 @@ fn dismiss(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Erro
         let outcome = dismissed.then(String::new).ok_or_else(ended);
         Dispatch::row(act, Some(name), outcome)
     };
-    let dismissed = by.actor.dismiss(helper, row, by.within);
-    let stands = matches!(dismissed, Ok(true) | Err(DismissError::Uncertified(_)));
-    *done = stands.then(|| (act, Some(name.into()), None));
-    dismissed.map(drop).map_err(|why| {
-        let (DismissError::Uncertified(why) | DismissError::NotDismissed(why)) = why;
-        recording(&why)
-    })
+    let (dismissed, certified) =
+        (by.actor.dismiss(helper, row, by.within)).map_err(|why| recording(&why))?;
+    *done = dismissed.then(|| (act, Some(name.into()), None));
+    certified.map_err(|why| recording(&why))
 }
 
 impl Dispatch<'_> {

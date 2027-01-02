@@ -177,7 +177,9 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         .exarchate
         .address(first.id())
         .unwrap()
-        .close_for_test();
+        .as_owner()
+        .close(crate::record::Cause::Ended)
+        .unwrap();
     let _ = testkit::until_died(&fleet.exarchate, first.id());
     assert!(!first.is_live());
     assert_eq!(host.children(), children, "ended children remain adopted");

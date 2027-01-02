@@ -318,20 +318,25 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
     launch.policy.provider_source = ProviderSource::scripted(scripts).into();
     let (mut session, _kept) = made(launch);
     let (exarchate, address) = (session.fleet.exarchate.clone(), session.address().clone());
-    let source = r"
-        let begin = { |name| attempt { exarch-agents `start [
-            prompt: 'x', name: $name, grant: `inherit, model: `inherit, type: `amnemon] } }
-        guard { return () } { |_|
-            try { let _ = exarch-agents `await 'early'; return () } { |_| return () }
-        } { |_ _|
-            attempt { exarch-schedules `add [trigger: `after '1h', label: 'later', prompt: 'x'] }
+    // Dropped, the owner of an open helper cuts the root.
+    let helpers = ["first", "second"].map(|name| helper_of(&session.fleet, &session.mailbox, name));
+    let rounds = [(60, CancelCause::Interrupted), (1, CancelCause::TimedOut)];
+    for (early, (seconds, cause)) in helpers.iter().zip(rounds) {
+        let source = format!(
+            r"
+        let begin = {{ |name| attempt {{ exarch-agents `start [
+            prompt: 'x', name: $name, grant: `inherit, model: `inherit, type: `amnemon] }} }}
+        guard {{ return () }} {{ |_|
+            try {{ let _ = exarch-agents `await '{0}'; return () }} {{ |_| return () }}
+        }} {{ |_ _|
+            attempt {{ exarch-schedules `add [trigger: `after '1h', label: 'later', prompt: 'x'] }}
             begin 'direct'
             par $begin ['branch'] $[1]
-            !{ begin 'stage'; echo x } | from-string
-            exarch-agents `dismiss 'early'
-        }";
-    for (seconds, cause) in [(60, CancelCause::Interrupted), (1, CancelCause::TimedOut)] {
-        let early = helper_of(&session.fleet, &session.mailbox, "early");
+            !{{ begin 'stage'; echo x }} | from-string
+            exarch-agents `dismiss '{0}'
+        }}",
+            early.name()
+        );
         let (since, stop) = (here(&exarchate), SessionScope::default().child());
         let told = std::thread::scope(|threads| {
             threads.spawn(|| {
@@ -341,9 +346,10 @@ fn a_release_begins_nothing<K>(made: impl FnOnce(TestLaunch) -> (Agent, K)) {
                     stop.cancel(cause);
                 }
             });
-            session.ral(&stop, source, seconds).text
+            session.ral(&stop, &source, seconds).text
         });
-        assert!(!early.is_live(), "{told}");
+        let dismissed = early.inspect(|view| view.mail().is_dismissed());
+        assert!(dismissed.unwrap(), "{told}");
         assert!(!told.contains("EXIT: 0"), "a `try` caught a stop: {told}");
         let (mut refused, over) = (0, format!("({})", cause.message()));
         for row in records_after(&exarchate, since) {

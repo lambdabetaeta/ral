@@ -16,7 +16,7 @@ const PATIENCE: Duration = Duration::from_mins(1);
 const TROUBLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// The longest rest between two looks that fail.
 const LONGEST: Duration = Duration::from_secs(256);
-/// How often the thread looks whether the last post has been read.
+/// How often the thread looks whether it may ask again.
 const NAP: Duration = Duration::from_secs(1);
 
 /// Bring `address` what it listens to for as long as it does, on a thread that alone waits for the

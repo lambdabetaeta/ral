@@ -136,14 +136,13 @@ impl Exarchate {
             return Ok(None);
         }
         let name = Arc::clone(&guard.live_agent(agent).map_err(declined)?.who.name);
+        let dismissed = (guard.log.control(agent)).is_some_and(|of| of.mail().is_dismissed());
         let does = match action {
             UserAction::Post(message) => {
                 guard.takes(agent, message.pictures.len())?;
                 vec![posted(LocalSender::Human, message)]
             }
-            UserAction::Command(_) if guard.is_dismissed(agent) => {
-                return Err(Declined::Dismissed(name));
-            }
+            UserAction::Command(_) if dismissed => return Err(Declined::Dismissed(name)),
             UserAction::Command(command) => {
                 let text = command.to_string();
                 vec![posted(LocalSender::Command(command), text)]

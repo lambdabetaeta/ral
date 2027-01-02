@@ -265,7 +265,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(0));
     agrees(&dir, &live.said());
 
-    // `/new`, a prompt to it, `/dismiss`, and its end.
+    // `/new`, a prompt to it and `/dismiss`, which outlasts the resume.
     let open = AgentCommand::New {
         name: Some("side".into()),
     };
@@ -292,8 +292,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
     agrees(&dir, &live.said());
     let _ = address(side).act(UserAction::Dismiss).unwrap();
-    address(side).close_for_test();
-    let _ = until(&host, |log, _| !log.is_open(side));
+    let _ = until(&host, |log, _| log.dismissed(side));
     agrees(&dir, &live.said());
 
     // The exarchate ends, is resumed, and goes on.
@@ -336,6 +335,15 @@ fn the_fold_says_what_the_live_exarchate_says() {
         answers(commits, main_id) > before && log.is_quiesced(main_id)
     });
     assert!(log.usage().input >= 5 + 11 + 13 + 17 + 19 + 23);
+    assert!(log.dismissed(side) && log.is_open(side));
+    // It is woken as if nothing had been resumed: without a shell.
+    let _ = live.address(side).unwrap().say("hi again").unwrap();
+    let _ = until(&host, |_, commits| {
+        rows(commits, side).any(|row| {
+            matches!(row, Record::Transcript(Transcript::Notice { text })
+                if text.contains("now woken"))
+        })
+    });
     agrees(&dir, &live.said());
     assert_eq!(host.end(), [] as [String; 0]);
 }

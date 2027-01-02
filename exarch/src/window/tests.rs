@@ -299,7 +299,9 @@ fn a_window_types_stops_recalls_and_quits() {
             .exarchate
             .address(side)
             .unwrap()
-            .close_for_test();
+            .as_owner()
+            .close(Cause::Ended)
+            .unwrap();
         let_close.send(()).unwrap();
         let events = until(&mut window, |window, event| {
             let back = matches!(event, WindowEvent::Back { .. });
@@ -384,7 +386,9 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_exarchate_was_
             .exarchate
             .address(shut)
             .unwrap()
-            .close_for_test();
+            .as_owner()
+            .close(Cause::Ended)
+            .unwrap();
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
@@ -442,7 +446,9 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
             .exarchate
             .address(shut)
             .unwrap()
-            .close_for_test();
+            .as_owner()
+            .close(Cause::Ended)
+            .unwrap();
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),

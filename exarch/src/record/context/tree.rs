@@ -158,6 +158,11 @@ impl Tree {
         !self.waiting.is_empty()
     }
 
+    /// The gists that are yet to be shown.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &Gist> {
+        self.waiting.iter().map(|key| &self.gists[key])
+    }
+
     /// The widest gist that begins at turn `id`.
     fn beginning(&self, id: u64) -> Option<Span> {
         let mut here = self

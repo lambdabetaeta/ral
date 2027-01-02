@@ -32,15 +32,12 @@ impl Source {
                 AgentCommand::New { .. }
                 | AgentCommand::Branch { .. }
                 | AgentCommand::Context
-                | AgentCommand::Status => Self::ContextRead,
+                | AgentCommand::Status { .. } => Self::ContextRead,
                 AgentCommand::Clear | AgentCommand::Rewind(_) | AgentCommand::Folder(_) => {
                     Self::ContextRewrite
                 }
             },
         }
-    }
-    pub(crate) fn coalesces(self) -> bool {
-        matches!(self, Self::User | Self::Schedule)
     }
 }
 

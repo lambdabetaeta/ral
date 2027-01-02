@@ -109,13 +109,8 @@ impl State {
             .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
     }
 
-    /// Whether `agent` was dismissed, and nothing has woken it.
-    pub(super) fn is_dismissed(&self, agent: AgentId) -> bool {
-        (self.log.control(agent)).is_some_and(|control| control.mail().is_dismissed())
-    }
-
     pub(super) fn others_work(&self, agent: AgentId) -> bool {
-        (self.live_agents.iter()).any(|(&id, live)| id != agent && live.active)
+        (self.live_agents.iter()).any(|(&id, live)| id != agent && (live.active || live.shell_ends))
     }
 
     /// Posts that left the mail take their marks and extras with them.
@@ -842,16 +837,11 @@ impl Exarchate {
 
     /// Who below `agent` may still do anything in a shell: those not dismissed, and those whose
     /// shell is still to end.
-    pub(crate) fn engaged_below(&self, agent: AgentId) -> Vec<Arc<str>> {
-        let Ok(guard) = self.lock() else {
-            return Vec::new();
-        };
-        (guard.log.subtree(agent).into_iter())
-            .filter(|&id| id != agent)
-            .filter_map(|id| guard.live_agents.get(&id))
-            .filter(|live| live.shell_ends || !guard.is_dismissed(live.who.id))
-            .map(|live| Arc::clone(&live.who.name))
-            .collect()
+    pub(crate) fn engaged_below(&self, agent: AgentId) -> Vec<String> {
+        self.survey(|view| {
+            let engaged = view.shell_ends() || !view.mail().is_dismissed();
+            (engaged && view.who().is_below(agent)).then(|| view.who().name.to_string())
+        })
     }
 
     /// The live human roots, in ID order.

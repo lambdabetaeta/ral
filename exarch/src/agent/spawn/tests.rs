@@ -107,7 +107,7 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     });
     let (_, child, outcome) = next_report(&mut parent);
     assert_eq!((child, outcome), (helper.id(), recovered));
-    helper.close_for_test();
+    helper.as_owner().close(Cause::Ended).unwrap();
     assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
 }

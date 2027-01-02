@@ -6,13 +6,11 @@ use crate::authority::grant::freeze::{PathBase, anchored, position};
 use crate::builtin::BuiltinEntry;
 use crate::environ::EnvVars;
 use crate::error::Error;
-use crate::fact::{DecodeCause, IoOperation, IoSubject, unix_secs};
+use crate::fact::{DecodeCause, IoOperation, IoSubject};
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
 use crate::path::GrantSpelling;
 use crate::process::{Scope, SessionScope, TargetGroup};
-use crate::protocol::probe::{WorkerRow, WorkerState};
-use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
@@ -119,32 +117,6 @@ impl Shell {
         self.session.workers.snapshot()
     }
 
-    /// Project a coherent worker snapshot without claiming it. Return `None`
-    /// for a consumed entry.
-    pub(crate) fn worker_row(&self, entry: &WorkerEntry) -> Option<WorkerRow> {
-        let h = &entry.handle;
-        let snap = h.snapshot(|c| c.done.clone());
-        let (state, retention_left) = match snap.state {
-            Sample::Running(()) => (WorkerState::Running, None),
-            Sample::Stopping => (WorkerState::Stopping, None),
-            Sample::Ready(done) => (
-                WorkerState::Ready(done),
-                self.session.workers.retention_left(entry.settled_epoch),
-            ),
-            Sample::Consumed => return None,
-        };
-        Some(WorkerRow {
-            id: h.id().0,
-            title: h.title().to_owned(),
-            owner: entry.owner,
-            state,
-            started: unix_secs(h.started().wall),
-            elapsed: snap.elapsed.into(),
-            settled: snap.ended.map(|s| unix_secs(s.wall)),
-            retention_left,
-        })
-    }
-
     pub fn worker_count(&self) -> usize {
         self.session.workers.count()
     }
@@ -166,17 +138,6 @@ impl Shell {
     #[cfg(any(test, feature = "test-util"))]
     pub fn set_worker_drain_grace(&mut self, grace: std::time::Duration) {
         self.session.workers.set_drain_grace(grace);
-    }
-
-    /// Count distinct visible names without reading values or renewing leases.
-    pub(crate) fn binding_count(&self) -> usize {
-        visible(&self.env, self.sig()).count()
-    }
-
-    /// Names the binding-lease ledger tracks — non-baseline only, so a
-    /// narrower read than [`Self::binding_count`], and `0` when unarmed.
-    pub(crate) fn leased_binding_count(&self) -> usize {
-        self.session.bindings.leased_count()
     }
 
     /// Arm the binding-lease ledger and seal the baseline: every name visible
@@ -282,7 +243,6 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::process::{TerminalAccess, TerminalLease};
-    use crate::shell::runtime::{End, Owner, Value, WorkerId};
 
     /// A session launch borrows the terminal if the session holds a lease that
     /// lends and the run may use it, wherever its output goes unless ral writes to
@@ -387,33 +347,5 @@ mod tests {
             target_group_gates_the_session_lease_and_preserves_stages,
             || check(tempfile::tempfile().expect("a stand-in"))
         );
-    }
-
-    /// Only a ready worker's row counts down its retention, though a stamp
-    /// stands on another; a consumed one has no row.
-    #[test]
-    fn a_worker_row_counts_down_only_once_ready() {
-        let mut shell = crate::test_helper::core_shell();
-        shell.arm_worker_retention(4);
-        let (handle, permit) = crate::shell::concurrency::HandleInner::new(
-            WorkerId(1),
-            "w".into(),
-            SessionScope::default().child(),
-            crate::io::Streams::default(),
-        );
-        let entry = WorkerEntry {
-            handle: handle.clone(),
-            owner: Owner::Session,
-            settled_epoch: Some(0),
-        };
-        let row = |shell: &Shell| {
-            let row = shell.worker_row(&entry)?;
-            Some((row.settled.is_some(), row.retention_left))
-        };
-        assert_eq!(row(&shell), Some((false, None)));
-        let _ = permit.finish(End::Ok(Value::UNIT), crate::shell::runtime::Done::Ok(()));
-        assert_eq!(row(&shell), Some((true, Some(4))));
-        let _ = handle.claim_ready();
-        assert_eq!(row(&shell), None);
     }
 }

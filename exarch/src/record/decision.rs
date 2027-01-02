@@ -692,25 +692,6 @@ impl PreState<'_> {
         Ok((state, booking, schedule))
     }
 
-    /// `fields` of `act` name each pending post of `mail` exactly once.
-    fn accounts_for(
-        &self,
-        act: &str,
-        fields: &str,
-        mail: &Mail,
-        named: impl IntoIterator<Item = PostId>,
-    ) -> Result<(), Refusal> {
-        let mut named: Vec<_> = named.into_iter().collect();
-        named.sort_unstable();
-        let pending: Vec<_> = mail.pending().map(|(id, _)| id).collect();
-        if named == pending {
-            return Ok(());
-        }
-        Err(self.refuse(format!(
-            "{act}: {fields} must name each pending post exactly once between them; they name {named:?}, and {pending:?} are pending"
-        )))
-    }
-
     /// Every open agent below `root`, deepest first.
     fn below(&self, root: AgentId) -> Vec<AgentId> {
         self.forest
@@ -1190,12 +1171,16 @@ impl LineEffect {
                     return Err(pre
                         .refuse("opening: field `reserved` names no pending seed or server post"));
                 }
-                pre.accounts_for(
-                    "opening",
-                    "field `imported`, field `discarded` and field `reserved`",
-                    mail,
-                    imported.iter().chain(discarded).chain(reserved).copied(),
-                )?;
+                let mut named: Vec<_> = (imported.iter().chain(discarded).chain(reserved))
+                    .copied()
+                    .collect();
+                named.sort_unstable();
+                let pending: Vec<_> = mail.pending().map(|(id, _)| id).collect();
+                if named != pending {
+                    return Err(pre.refuse(format!(
+                        "opening: field `imported`, field `discarded` and field `reserved` must name each pending post exactly once between them; they name {named:?}, and {pending:?} are pending"
+                    )));
+                }
                 let (_, state) = self.touch(pre, *agent)?;
                 state
                     .mail

@@ -137,12 +137,6 @@ pub enum ConnectionOperation {
 /// expansion.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Probe {
-    #[error("binding count")]
-    BindingCount,
-    #[error("leased binding count")]
-    LeasedBindingCount,
-    #[error("largest binding bytes")]
-    LargestBindingBytes,
     /// The memory of the engine's process and of the programs beneath it.
     #[error("footprint")]
     Footprint,

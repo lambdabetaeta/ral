@@ -3,7 +3,7 @@
 use super::emitter::Emitter;
 use super::live_agent::{LiveAgent, View};
 use super::{Exarchate, Guard, completion_display};
-use crate::record::{AgentId, Cause, Commit, LocalRow, NonEmpty, SideRow, Unavailable, ViewEvent};
+use crate::record::{AgentId, Cause, SideRow, Unavailable, ViewEvent};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::ops::Deref;
@@ -16,7 +16,6 @@ mod offered;
 mod ops;
 mod queue;
 
-pub(crate) use decision::DismissError;
 pub(crate) use next::Next;
 pub(crate) use offered::{FollowUp, OfferedItem, OfferedItems};
 pub(crate) use ops::StopAttempt;
@@ -198,9 +197,12 @@ impl AgentIdentity {
 }
 
 impl Guard<'_> {
-    /// Install the newborn's live state.
+    /// Install the live state of one that is born or resumed: of a dismissed one, the shell that it
+    /// was given ends, and it stands as before the resume.
     fn seat(&mut self, identity: &Arc<AgentIdentity>) {
-        let live = LiveAgent::new(Arc::clone(identity));
+        let mut live = LiveAgent::new(Arc::clone(identity));
+        let control = self.log.control(identity.id);
+        live.shell_ends = control.is_some_and(|control| control.mail().is_dismissed());
         let _ = self.live_agents.insert(identity.id, live);
     }
 }
@@ -287,21 +289,16 @@ impl AgentMailbox {
         self.address().home().clone()
     }
 
-    /// Commits `tail` and advances the generation, unless the shell is to end. An ending that has
-    /// come is still to be told.
-    pub(crate) fn fence(&self, tail: NonEmpty<SideRow>) -> Result<(Commit, u64), Unavailable> {
-        let id = self.id();
+    /// Write and certify `row`, with which a new generation begins: which it is. Refused if the
+    /// shell is to end. An ending that has come is still to be told.
+    pub(crate) fn fence(&self, row: SideRow) -> Result<u64, Unavailable> {
         let mut guard = self.exarchate().lock()?;
         let _ = self.stands(&guard)?;
-        let rows = tail.map(|row| LocalRow::Authored(row.into()));
-        let commit = guard.local(id, rows, None, None)?;
-        let live = guard
-            .live_agents
-            .get_mut(&id)
-            .expect("the owner has live state");
-        let generation = live.change_shell();
+        let commit = guard.local(self.id(), decision::shown(row), None, None)?;
+        let generation = guard.live_agent_mut(self.id())?.change_shell();
         drop(guard);
-        Ok((commit, generation))
+        self.exarchate().certify(commit.number())?;
+        Ok(generation)
     }
 
     /// Cut this agent's root, if the agent is still open under it.

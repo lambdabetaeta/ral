@@ -56,7 +56,7 @@ fn whom_a_post_may_tag_and_who_may_post() {
     let worker = root.address().worker(0);
     let posts = || (worker.post(said(Audience::Public, "#note".into()), false)).is_ok();
     assert!(posts());
-    let _ = root.fence(rows("clear")).unwrap();
+    let _ = root.fence(row("clear")).unwrap();
     assert!(!posts());
 }
 

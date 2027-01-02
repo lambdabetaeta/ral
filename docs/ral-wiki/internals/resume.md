@@ -60,7 +60,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
 - **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
 - **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
-- **A dismissed agent is reopened as the others are, and stays dismissed.** It gets an empty shell, which waits; its bookings do not fire, and what waits unread does not make it interrupted. Its opening's note says that it was dismissed.
+- **A dismissed agent is reopened as the others are, and stays dismissed.** The shell that it is given for its prompt ends at once, so it stands as before, without one; its bookings do not fire, and what waits unread does not make it interrupted. Its opening's note says that it was dismissed.
 - A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent.
 - **A human root keeps its recorded model unless the launch names one**, which it then takes; only that change is recorded. A recorded selection equal to the named one shares its provider.
 - A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings stand, and it takes their wakeups.
@@ -97,7 +97,7 @@ What a cut at each point leaves:
 | a Stop whose line a power loss took | interrupted, as if it was not stopped |
 | `Stopped`, not yet settled | not interrupted, unless input or a report waits; a debt is paid `Restarted` and a helper's bookings stand |
 | `/clear` written, stopped while the old engine ends | cleared, with a new shell |
-| a dismissal written, its shell not ended | dismissed, with an empty shell; at a place the old engine is ended first |
+| a dismissal written, its shell not ended | dismissed, without a shell; at a place the old engine is ended first |
 | a post that wakes written, no shell made yet | woken and interrupted: the opening imports the message |
 
 ## Commit

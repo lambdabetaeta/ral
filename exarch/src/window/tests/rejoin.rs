@@ -212,12 +212,8 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     let dir = OwnDir::for_test("window-cut").unwrap();
     let slowly =
         |text: &str| Reply::text(text).meanwhile(|| thread::sleep(Duration::from_millis(3)));
-    let script = (0..ACTS).fold(Script::new(), |script, _| script.then(slowly("answered")));
-    let host = start(
-        &dir,
-        script,
-        vec![Script::new().then(slowly("the last answer"))],
-    );
+    let script = || (0..ACTS).fold(Script::new(), |script, _| script.then(slowly("answered")));
+    let host = start(&dir, script(), vec![script()]);
     let hub = hub(&host);
     let dice = Arc::new(Dice(AtomicU64::new(0x9E37_79B9_7F4A_7C15)));
     let late = Arc::new(Mutex::new(Vec::new()));
@@ -262,12 +258,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
             0 => window.recall(main),
             1 => window.stop(main),
             2 => window.command(main, AgentCommand::Context),
-            3 if act > ACTS / 2 => drop(
-                host.fleet()
-                    .exarchate
-                    .address(side)
-                    .map(|side| side.close_for_test()),
-            ),
+            3 => window.dismiss(side),
             to => {
                 words.push(format!("<{act}>"));
                 let agent = if to == 4 { side } else { main };
@@ -292,7 +283,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     let settled = |window: &Window| {
         window.lost_link().is_none()
             && window.unsettled().is_empty()
-            && window.log().is_quiesced(main)
+            && [main, side].map(|agent| window.log().is_quiesced(agent)) == [true; 2]
             && window.log().written() == host.directory().cursors().written
     };
     let quiesced = eventually(WAIT, || {
@@ -314,7 +305,9 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
             Record::Control(Control::Asked { action, .. }) => {
                 assert!(numbers.insert(*action), "act {action} was done twice");
             }
-            Record::Transcript(Transcript::UserPrompt { text, .. }) => taken.push_str(text),
+            Record::Transcript(
+                Transcript::UserPrompt { text, .. } | Transcript::Steering { text, .. },
+            ) => taken.push_str(text),
             _ => {}
         }
     }
@@ -529,7 +522,9 @@ fn who_ends_while_the_link_is_lost_is_heard_to_the_last_line() {
         .exarchate
         .address(side)
         .unwrap()
-        .close_for_test();
+        .as_owner()
+        .close(Cause::Ended)
+        .unwrap();
     let gone = |_: &Window, event: &WindowEvent| matches!(event, WindowEvent::Gone(who, _) if *who == side);
     let _ = until(&mut other, gone);
     let heard = until(&mut window, gone);

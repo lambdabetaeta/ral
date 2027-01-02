@@ -3,7 +3,7 @@
 use super::super::Lease;
 use super::super::emitter::rows_of;
 use super::super::live_agent::{InHand, LiveAgent};
-use super::super::{Exarchate, Guard, State};
+use super::super::{Guard, State};
 use super::queue::waiting;
 use super::{AgentIdentity, AgentMailbox, IdleLimit, OfferedItem, OfferedItems, ReportsTo};
 use crate::crash::Point;
@@ -211,20 +211,6 @@ impl State {
     }
 }
 
-impl Exarchate {
-    /// Since when the helper whose clock has run the longest has been unused, of those whose own
-    /// shell runs nothing in the background.
-    pub(crate) fn unused_longest(&self) -> Option<Instant> {
-        let guard = self.lock().ok()?;
-        let helpers = (guard.live_agents.values()).filter(|live| {
-            !live.background && matches!(live.who.reports_to, ReportsTo::Parent { .. })
-        });
-        let longest = helpers.filter_map(|live| guard.unused_since(live)).min();
-        drop(guard);
-        longest
-    }
-}
-
 impl Guard<'_> {
     /// Put down what the owner had in hand. Writes only what changes, so that
     /// parked owners do not wake each other for ever.
@@ -370,14 +356,12 @@ impl AgentMailbox {
     }
 
     /// As the owner quiesces: when [`Next::Wake`] is to end that, if nothing else has, and
-    /// whether its shell runs anything in the background. A dismissal it never ends.
+    /// whether its shell runs anything in the background.
     pub(crate) fn quiesced_with(&self, wake: Option<Instant>, background: bool) {
-        let Ok(mut guard) = self.exarchate().lock() else {
-            return;
-        };
-        let dismissed = guard.is_dismissed(self.id());
-        if let Some(live) = guard.live_agents.get_mut(&self.id()) {
-            live.wake = wake.filter(|_| !dismissed);
+        if let Ok(mut guard) = self.exarchate().lock()
+            && let Some(live) = guard.live_agents.get_mut(&self.id())
+        {
+            live.wake = wake;
             live.look = false;
             // What ran until now held the clock until now.
             if std::mem::replace(&mut live.background, background) || background {

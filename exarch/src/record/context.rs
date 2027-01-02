@@ -55,6 +55,19 @@ enum Kind {
     Own,
 }
 
+/// What summaries have done to a context, and have yet to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Summaries {
+    /// Turns under a shown gist in the agent's words.
+    pub replaced: usize,
+    /// Turns under shown copied lines.
+    pub truncated: usize,
+    /// Gists of the agent's that wait to be shown.
+    pub prepared: usize,
+    /// By how many hundredths what is shown is smaller than all its turns.
+    pub smaller: usize,
+}
+
 /// The one line a view draws for a node the context shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -350,6 +363,28 @@ impl Context {
                 }
             })
             .collect()
+    }
+
+    pub(crate) fn summaries(&self) -> Summaries {
+        let under = |author| -> usize {
+            let turns = self.tree.shown().filter_map(|node| match node {
+                Node::Gist(span, gist) if gist.showing().is_some_and(|w| w.by == author) => {
+                    Some(self.tree.within(span).count())
+                }
+                Node::Turn(_) | Node::Gist(..) => None,
+            });
+            turns.sum()
+        };
+        let prepared = (self.tree.waiting()).filter(|gist| gist.words().by == Author::Agent);
+        let whole: usize = self.tree.turns().map(|turn| turn.bytes).sum();
+        let left: usize = self.rows().iter().map(|row| row.bytes).sum();
+        let saved = whole.saturating_sub(left) * 100;
+        Summaries {
+            replaced: under(Author::Agent),
+            truncated: under(Author::Copied),
+            prepared: prepared.count(),
+            smaller: saved.checked_div(whole).unwrap_or(0),
+        }
     }
 
     /// The `/context` card: a line to each node that is no reply, with the

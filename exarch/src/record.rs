@@ -44,7 +44,7 @@ pub use context::{
     Author, Entry, GrepHits, Hit, NodeKind, RecordedGist, Span, Speaker, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
-pub(crate) use context::{Outline, OutlineRow};
+pub(crate) use context::{Outline, OutlineRow, Summaries};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
@@ -435,10 +435,17 @@ pub enum SeedKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCommand {
-    New { name: Option<String> },
-    Branch { name: Option<String> },
+    New {
+        name: Option<String>,
+    },
+    Branch {
+        name: Option<String>,
+    },
     Context,
-    Status,
+    /// With the asking window's own memory, which only it can measure.
+    Status {
+        window: Option<u64>,
+    },
     Clear,
     Rewind(u64),
     Folder(FolderChange),
@@ -455,7 +462,7 @@ impl fmt::Display for AgentCommand {
             Self::New { name } => open(f, "/new", name),
             Self::Branch { name } => open(f, "/branch", name),
             Self::Context => f.write_str("/context"),
-            Self::Status => f.write_str("/status"),
+            Self::Status { .. } => f.write_str("/status"),
             Self::Clear => f.write_str("/clear"),
             Self::Rewind(turn) => write!(f, "/rewind {turn}"),
             Self::Folder(change) => change.fmt(f),

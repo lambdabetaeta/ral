@@ -63,8 +63,13 @@ impl Agent {
     }
 
     fn deliberation(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
+        let woken = matches!(self.state, EngineState::Absent);
         if let Some(rows) = NonEmpty::collect(self.have_engine(exchange)?) {
             self.body.log.extend_turn(rows)?;
+        }
+        if woken {
+            // Nothing that waited unread is acted on before the message that woke it is read.
+            self.steer(exchange)?;
         }
         let mut retried = false;
         loop {
@@ -579,10 +584,8 @@ impl Agent {
 }
 
 /// What an agent reads before the message that ended its dismissal is answered.
-const WOKEN: &str = "You were dismissed, and are woken again. A fresh shell has replaced yours under \
-    your grants: shell bindings and cwd/env changes from before are gone, and your background jobs \
-    were told to end. Any helpers you had were dismissed with you. Pins, schedules, and files on disk \
-    stand.";
+const WOKEN: &str = "You were dismissed, and now woken: bindings, cwd and env are gone, your jobs \
+    were told to end, and your helpers were dismissed too. Pins, schedules and files stand.";
 
 /// Every tool call in an interrupted answer receives this result.
 const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";

@@ -332,6 +332,19 @@ fn a_persons_pictures_and_the_events_beside_them_are_read_apart() {
 }
 
 #[test]
+fn a_dismissed_listener_asks_nothing_of_its_server_until_it_is_woken() {
+    let (_root, mut peer, ear) = chat(Script::new().then(Reply::text("awake")));
+    looked(&peer, "", "c1");
+    requests(&mut peer, 2);
+    ear.act(UserAction::Dismiss).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(peer.waiting(), 0);
+    looked(&peer, r#""since""#, "c2");
+    ear.say("listen again").unwrap();
+    until(|| (cursor(&ear) == Some("c2".into())).then_some(()));
+}
+
+#[test]
 fn a_listeners_end_drops_a_look_that_the_server_holds() {
     let (_root, mut peer, ear) = chat(Script::new());
     peer.stay();
@@ -535,6 +548,6 @@ fn a_fuse_that_an_answer_cut_by_esc_blows_is_told_of() {
 }
 
 fn close(agent: &AgentAddress) {
-    agent.close_for_test();
+    agent.as_owner().close(crate::record::Cause::Ended).unwrap();
     until(|| (!agent.is_live()).then_some(()));
 }

@@ -8,7 +8,7 @@ use crate::agent::{
 };
 use crate::failure::panic_msg;
 use crate::failure::{EngineStep, LocationError};
-use crate::record::{Cause, Forensic, NonEmpty, ShellLocation, SideRow, Survivors, Unavailable};
+use crate::record::{Cause, Forensic, ShellLocation, SideRow, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::path::{CwdPath, EnginePath};
@@ -114,13 +114,6 @@ impl Agent {
         failure
     }
 
-    /// Fence and sync (S7) before dismissing helpers or retiring the engine.
-    fn fence_engine(&self, row: SideRow) -> Result<u64, Unavailable> {
-        let (commit, generation) = self.mailbox.fence(NonEmpty::one(row))?;
-        self.fleet.exarchate.certify(commit.number())?;
-        Ok(generation)
-    }
-
     /// End the live engine, leaving `loss` in its place. A `within` cancelled before the end is
     /// certified leaves the engine live.
     fn end_live(&mut self, loss: Loss, within: &Scope) -> Result<(), String> {
@@ -217,7 +210,7 @@ impl Agent {
     /// Boot an engine for a generation of its own, which begins with `row`. The tab says why there
     /// is none, after `failing`, unless a stop ended the wait.
     fn boot(&self, row: SideRow, failing: &str, exchange: &Scope) -> Result<(Engine, u64), Fault> {
-        let generation = self.fence_engine(row)?;
+        let generation = self.mailbox.fence(row)?;
         let grants = self.body.log.grants().clone();
         let made = (self.fleet.launch).boot(grants, self.owns_console(), exchange);
         let fresh = made.inspect_err(|why| {
@@ -270,9 +263,7 @@ impl Agent {
                 .into_iter()
                 .filter(|w| w.state.live())
                 .map(|w| format!("worker {} ({})", w.id, w.title))
-                .chain(
-                    (self.fleet.exarchate.engaged_below(self.id()).iter()).map(ToString::to_string),
-                )
+                .chain(self.fleet.exarchate.engaged_below(self.id()))
                 .collect();
             if !busy.is_empty() {
                 return RebindOutcome::Busy { workers: busy };

@@ -120,8 +120,8 @@ impl Context {
             .max_by_key(|&(_, bytes)| bytes)
     }
 
-    /// Records still owned by the context, for the host's resource probe: a
-    /// fold drops what a gist covers.
+    /// Records still owned by the context: a fold drops what a gist covers.
+    #[cfg(test)]
     pub(crate) fn event_count(&self) -> usize {
         self.tree
             .shown()

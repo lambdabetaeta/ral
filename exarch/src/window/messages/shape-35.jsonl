@@ -88,7 +88,7 @@
 {"numbered_action":{"number":1,"agent":0,"action":"dismiss"}}
 {"numbered_action":{"number":1,"agent":0,"action":{"answer":{"line":4,"yes":true}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":"context"}}}
-{"numbered_action":{"number":1,"agent":0,"action":{"command":"status"}}}
+{"numbered_action":{"number":1,"agent":0,"action":{"command":{"status":{"window":null}}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":"clear"}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":{"folder":{"share":{"folder":"/w","read_only":true}}}}}}
 {"numbered_action":{"number":1,"agent":0,"action":{"command":{"folder":{"withdraw":{"folder":0,"survivors":"stop"}}}}}}

@@ -232,6 +232,6 @@ mod tests {
             assert_eq!(ran.env.get("r"), result.as_ref());
             assert!(shell.env.get("r").is_none());
         }
-        assert_eq!(shell.leased_binding_count(), 0);
+        assert_eq!(shell.session.bindings.leased_count(), 0);
     }
 }

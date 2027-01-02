@@ -815,7 +815,7 @@ fn a_listing_needs_none_of_the_failed_workers_sources() {
         captured("let b = spawn { fail [status: 7, message: late] }; first-settled [$b]"),
     );
     ending.into_settled().expect("the worker settles");
-    let row = core_shell().worker_row(&shell.workers()[0]);
+    let row = shell.workers()[0].row();
     assert!(matches!(
         row.map(|row| row.state),
         Some(WorkerState::Ready(Done::Err(record))) if record.message == "late"

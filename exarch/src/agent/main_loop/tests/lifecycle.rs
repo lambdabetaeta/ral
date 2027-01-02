@@ -59,7 +59,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     post(&parent.mailbox, &handle, "another question");
     assert_eq!(next_child(&mut parent), replied(2));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
-    handle.close_for_test();
+    handle.as_owner().close(Cause::Ended).unwrap();
     assert_eq!(join_one(&parent.fleet, handle.id()), [] as [String; 0]);
     let commits = all_commits(&parent.fleet.exarchate, Some(since));
     let marks = commits.iter().filter_map(|commit| {

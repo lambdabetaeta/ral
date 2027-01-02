@@ -35,7 +35,6 @@ mod proposal;
 mod providers;
 mod rail;
 mod render;
-mod resources;
 mod resume;
 mod rewind;
 mod row;
@@ -76,3 +75,10 @@ pub(super) const LINGER: Duration = Duration::from_secs(90);
 /// A frontend rule read off the time of the agent's last line: nothing agent-side
 /// acts at the mark.
 pub(crate) const DEMOTE_IDLE: Duration = Duration::from_mins(5);
+
+/// The rows of `card` as the transcript draws it in a window `width` columns wide.
+#[cfg(test)]
+pub(crate) fn drawn(card: &crate::card::Card, width: u16) -> Vec<String> {
+    let rows = line::render_card_framed(card, width);
+    rows.iter().map(ToString::to_string).collect()
+}

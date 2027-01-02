@@ -164,6 +164,7 @@ impl BindingLedger {
     }
 
     /// Count active leases without renewing them.
+    #[cfg(test)]
     pub(crate) fn leased_count(&self) -> usize {
         self.0.as_ref().map_or(0, |armed| armed.last_used.len())
     }
@@ -257,7 +258,7 @@ mod tests {
         for name in ["internal", "local", "seeded", "map", "host"] {
             assert!(last_used(&shell, name).is_none(), "{name}");
         }
-        assert_eq!(shell.leased_binding_count(), 5);
+        assert_eq!(shell.session.bindings.leased_count(), 5);
     }
 
     /// Each checked run ages every lease by one call, and a run that evaluates
@@ -317,7 +318,7 @@ mod tests {
             top_level(&mut shell, "return ()").unwrap();
         }
         assert_eq!(pruned(&mut shell), [("idle".to_owned(), "Int".to_owned())]);
-        assert_eq!(shell.leased_binding_count(), 0);
+        assert_eq!(shell.session.bindings.leased_count(), 0);
         assert!(shell.scope_lookup("host").is_some());
         let RunReport::Static { diagnostics, .. } = run(&mut shell, "return $idle") else {
             panic!("a pruned name is unbound")

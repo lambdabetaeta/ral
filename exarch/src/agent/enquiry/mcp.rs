@@ -1,6 +1,6 @@
 //! `mcp-list` and `mcp-call`: the requests leave from the host, so no token reaches a shell.
 
-use super::{Dispatch, EnquiryAction, failure, recording, refuse};
+use super::{Dispatch, EnquiryAction, failure, refuse};
 use crate::enquiry::McpCall;
 use crate::failure::{ExarchFailure, McpFailure};
 use crate::mcp::{Address, Server};
@@ -37,10 +37,11 @@ impl Dispatch<'_> {
         let (server, request) =
             prepared.map_err(|why| refuse(self.owner, act, Some(&subject), told(why, &asked)))?;
         self.stand(None, act, Some(&subject), String::new())?;
-        // Dismissed meanwhile, it sends nothing more.
-        let live = self.body.log.emitter().admit();
-        live.map_err(|why| recording(&why))?;
-        server.send(request).map(Datum::encode).map_err(|why| {
+        // Stopped or dismissed meanwhile, it sends nothing more.
+        let stands = within.poll();
+        let sent = (stands.map_err(|over| McpFailure::Unrun(over.cause.message().into())))
+            .and_then(|()| server.send(request));
+        sent.map(Datum::encode).map_err(|why| {
             if matches!(why, McpFailure::Unrun(_) | McpFailure::Refused(_)) {
                 // The audit is not to say of it that it may have run.
                 self.acts.pop();

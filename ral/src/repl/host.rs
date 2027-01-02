@@ -314,7 +314,6 @@ mod tests {
             started: 0,
             elapsed: ral_core::data::Finite::from(0),
             settled: None,
-            retention_left: None,
         };
         let ready = row(1, "done", WorkerState::Ready(Done::Ok(())));
         assert_eq!(teardown_notice(&[]), None);

@@ -691,13 +691,10 @@ fn settle(
 /// Note credential changes as chrome when a live agent uses the account.
 fn note_if_running(app: &mut App, id: &str, text: &str) {
     let log = app.window.log();
-    let in_use = (app.rows().iter()).any(|row| {
-        app.window.lives(row.id)
-            && log
-                .selected(row.id)
-                .is_some_and(|model| model.account == id)
-    });
-    if in_use {
+    let on_it = |agent| {
+        app.window.lives(agent) && log.selected(agent).is_some_and(|model| model.account == id)
+    };
+    if app.tabs.names(on_it).next().is_some() {
         app.push_note(app.tabs.focused(), text);
     }
 }

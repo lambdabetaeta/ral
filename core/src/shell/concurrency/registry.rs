@@ -5,7 +5,9 @@
 
 use super::compacting::Compacting;
 use super::handle::{HandleInner, Sample};
-use crate::fact::{Owner, ReapCause, ReapNotice, StateFailure, WorkerId};
+use crate::fact::{
+    Owner, ReapCause, ReapNotice, StateFailure, WorkerId, WorkerRow, WorkerState, unix_secs,
+};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
 use crate::sync::LockExt as _;
 use std::collections::HashSet;
@@ -34,6 +36,29 @@ pub struct WorkerEntry {
     /// observed this entry `ready`. Retention starts at that sweep.
     pub settled_epoch: Option<u64>,
     pub handle: HandleInner,
+}
+
+impl WorkerEntry {
+    /// One coherent snapshot of the worker, which claims nothing; `None` once it is consumed.
+    pub(crate) fn row(&self) -> Option<WorkerRow> {
+        let h = &self.handle;
+        let snap = h.snapshot(|c| c.done.clone());
+        let state = match snap.state {
+            Sample::Running(()) => WorkerState::Running,
+            Sample::Stopping => WorkerState::Stopping,
+            Sample::Ready(done) => WorkerState::Ready(done),
+            Sample::Consumed => return None,
+        };
+        Some(WorkerRow {
+            id: h.id().0,
+            title: h.title().to_owned(),
+            owner: self.owner,
+            state,
+            started: unix_secs(h.started().wall),
+            elapsed: snap.elapsed.into(),
+            settled: snap.ended.map(|s| unix_secs(s.wall)),
+        })
+    }
 }
 
 impl AsRef<HandleInner> for WorkerEntry {
@@ -181,6 +206,7 @@ impl WorkerRegistry {
     /// Ral calls until a `ready` entry stamped `settled_epoch` (see
     /// [`WorkerEntry::settled_epoch`]) expires: the whole bound for one not
     /// yet stamped, `None` with no retention armed.
+    #[cfg(test)]
     pub(crate) fn retention_left(&self, settled_epoch: Option<u64>) -> Option<u64> {
         let (epoch, retention) = {
             let inner = self.0.lock_ignore_poison();

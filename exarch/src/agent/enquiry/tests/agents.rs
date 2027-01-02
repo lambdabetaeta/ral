@@ -161,6 +161,7 @@ fn a_birth_overtaken_after_adoption_takes_no_task() {
                                 .as_owner()
                                 .dismiss(helper.id(), row, &SessionScope::default())
                                 .unwrap()
+                                .0
                         );
                     }
                     helper
@@ -185,7 +186,7 @@ fn a_birth_overtaken_after_adoption_takes_no_task() {
             if !cut {
                 let dismissed = helper.inspect(|view| view.mail().is_dismissed()).unwrap();
                 assert!(dismissed && helper.is_live());
-                helper.close_for_test();
+                helper.as_owner().close(Cause::Ended).unwrap();
             }
             assert_eq!(join_one(&fleet, id), [] as [String; 0]);
             if cut {
@@ -395,10 +396,7 @@ fn fuel_bounds_depth_not_fanout() {
             assert_eq!(fleet.exarchate.named(name).unwrap().who().fuel, 0);
         }
         assert_eq!(enquiries.owner.address().who().fuel, 1);
-        for (name, says) in [
-            ("t1", "already bears the name 't1'"),
-            ("help/er", "ASCII letters"),
-        ] {
+        for (name, says) in [("t1", "`t1` is taken"), ("help/er", "ASCII letters")] {
             let why = start_named(enquiries, name).unwrap_err();
             assert!(why.describe().contains(says), "{}", why.describe());
         }

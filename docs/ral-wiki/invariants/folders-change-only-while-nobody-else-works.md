@@ -1,6 +1,6 @@
 # Folders change only while nobody else works
 
-**Folders change, and a root is rebound, only while nobody else works: the root makes the change itself once its job is over and no other agent has an item in hand, and until it is done nobody takes up another.**
+**Folders change, and a root is rebound, only while nobody else works: the root makes the change itself once its job is over and no other agent has an item in hand or a shell still to end, and until it is done nobody takes up another.**
 
 ## Why
 

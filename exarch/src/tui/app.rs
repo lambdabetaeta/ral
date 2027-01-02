@@ -15,7 +15,6 @@ use super::picker::Picker;
 use super::prompt::{PromptDrag, PromptState};
 use super::proposal::{self, ProposalOverlay};
 use super::providers::{self, ProvidersOverlay};
-use super::resources::frontend_rows;
 use super::resume::{self, ResumeOverlay};
 use super::rewind::{self, RewindOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
@@ -636,7 +635,7 @@ impl App {
     /// No tab takes typing any more. The end of the exarchate, which ends the window, may yet be
     /// long in coming, or not come over a lost link.
     pub(super) fn may_only_leave(&self) -> bool {
-        self.tabs.census().live == 0
+        !self.tabs.any_attended()
     }
 
     /// The agents that have ended and have no row, whether or not this window saw them.
@@ -716,20 +715,6 @@ impl App {
             }
         };
         self.gesture.note(toast);
-    }
-
-    /// Show window-local `/resources` as a card without recording it.
-    pub(super) fn frontend_resources(&mut self) {
-        let id = self.tabs.focused();
-        let Some(figures) = self.tabs.scrollback(id).map(Scrollback::probe_figures) else {
-            return;
-        };
-        let frontend = frontend_rows(figures, self.tabs.census());
-        let card = crate::card::Card(vec![
-            crate::card::Mark::heading("frontend"),
-            crate::card::resources::rows_mark(&frontend),
-        ]);
-        self.push_chrome(id, Chrome::Framed(card));
     }
 
     pub(super) fn push_chrome(&mut self, id: AgentId, chrome: Chrome) {

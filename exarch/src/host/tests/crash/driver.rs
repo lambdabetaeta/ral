@@ -496,7 +496,7 @@ fn tree(dir: &OwnDir) -> Host {
     let over = SessionScope::default().child();
     over.cancel(CancelCause::Cancelled);
     let dismissed = root.mailbox.dismiss(second.id(), |_| row, &over);
-    assert!(dismissed.unwrap());
+    assert!(dismissed.unwrap().0);
     second.mailbox.close(Cause::Ended).unwrap();
     drop(second);
     testkit::host(root)

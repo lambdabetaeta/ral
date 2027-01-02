@@ -51,7 +51,7 @@ impl Guard<'_> {
 
     fn refusal(&self, name: &str, asker: Option<AgentId>) -> String {
         let bearer = self.log.bearer(name);
-        let living = bearer.and_then(|id| self.living(id).ok().flatten());
+        let living = bearer.and_then(|id| self.live_agent(id).ok());
         let view = living.and_then(|live| self.view(&live.who).ok());
         let standing = match &view {
             // A name that no agent in the log bears is held by a birth.
@@ -61,15 +61,14 @@ impl Guard<'_> {
             Some(view) if view.working() => "is at work",
             Some(_) => "has quiesced",
         };
-        let rename = "choose another name";
-        let way = match (view.map(|view| view.who().id), asker) {
-            (Some(_), None) => format!("`/focus {name}` shows it, or {rename}"),
+        let first = match (living.map(|live| live.who.id), asker) {
+            (Some(_), None) => format!("`/focus {name}` shows it, or "),
             (Some(id), Some(asker)) if asker != id && self.may_tag(asker, id) => {
-                format!("post to it to go on with it, or {rename}")
+                "post to it to go on with it, or ".into()
             }
-            _ => rename.into(),
+            _ => String::new(),
         };
-        format!("`{name}` is taken, by an agent that {standing}; {way}")
+        format!("`{name}` is taken, by an agent that {standing}; {first}choose another name")
     }
 }
 

@@ -201,11 +201,11 @@ const COMMANDS: &[Spec] = &[
         command: |_| Command::Rewind,
     },
     Spec {
-        name: "/resources",
+        name: "/status",
         aliases: &[],
         arg: Arg::No,
-        help: "Show what the agent holds: workers, bindings, inbox, booked wakeups, log, disk.",
-        command: |_| Command::Resources,
+        help: "Show chat size, background tasks, scheduled prompts, memory and disk usage.",
+        command: |_| Command::Status,
     },
     Spec {
         name: "/resume",
@@ -249,7 +249,7 @@ pub(super) enum Command {
     Dismiss,
     Focus(String),
     Rewind,
-    Resources,
+    Status,
     Resume,
     Detach,
     Quit,
@@ -644,6 +644,12 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         {
             app.push_error(app.tabs.focused(), "not asked: there is no link");
         }
+        // Its choice would be refused.
+        Command::Model | Command::Rewind if app.window.log().dismissed(app.tabs.focused()) => {
+            let name = app.tabs.focused_name();
+            let why = format!("`{name}` was dismissed: write to it to wake it");
+            app.push_error(app.tabs.focused(), &why);
+        }
         Command::Model => pick_model(app, ctx),
         Command::Limits => {
             let tab = app.tabs.focused();
@@ -678,10 +684,9 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Rewind => rewind::rewind(app),
         Command::Resume => resume::resume(app, ctx),
         Command::Agent(command) => app.post_command(command),
-        Command::Resources => {
-            app.frontend_resources();
-            app.post_command(AgentCommand::Status);
-        }
+        Command::Status => app.post_command(AgentCommand::Status {
+            window: ral_core::process::own_memory(),
+        }),
     }
     None
 }

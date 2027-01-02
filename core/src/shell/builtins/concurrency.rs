@@ -77,7 +77,7 @@ pub(super) fn builtin_workers(shell: &Shell) -> Value {
         shell
             .workers()
             .iter()
-            .filter_map(|e| shell.worker_row(e).map(|row| Value::from(row.ral_record())))
+            .filter_map(|e| e.row().map(|row| Value::from(row.ral_record())))
             .collect(),
     )
 }

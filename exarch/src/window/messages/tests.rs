@@ -144,7 +144,8 @@ fn from_window() -> Vec<FromWindow> {
         UserAction::Dismiss,
         UserAction::Answer { line: 4, yes: true },
     ];
-    let reads = [AgentCommand::Context, AgentCommand::Status].map(UserAction::Command);
+    let reads =
+        [AgentCommand::Context, AgentCommand::Status { window: None }].map(UserAction::Command);
     let clear = UserAction::Command(AgentCommand::Clear);
     let changes = [
         FolderChange::Share {

@@ -3,7 +3,7 @@
 use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
-use crate::agent::{Body, EngineState, resources, spawn};
+use crate::agent::{Body, EngineState, spawn, status};
 use crate::boot::unless_stopped;
 use crate::exarchate::{AgentLog, FollowUp, OfferedItem, OfferedItems};
 use crate::failure::{AgentFailure, ContextFailure, EngineStep, RecordingFailure};
@@ -76,8 +76,9 @@ pub(super) fn take_front(
             let tail = vec![Authored::Side(ViewEvent::Readout { card }.into())];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        AgentCommand::Status => {
-            let told = match resources::probe(body, state, fleet, offered.address(), within) {
+        AgentCommand::Status { window } => {
+            let address = offered.address();
+            let told = match status::card(body, state, fleet, address, *window, within) {
                 Ok(card) => ViewEvent::Readout { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
             };

@@ -215,10 +215,7 @@ fn what_can_be_refused_of_a_listener_is_before_its_server_is_asked() {
             ),
             "SECRET, which the grants here do not give",
         ),
-        (
-            listen_to(&own, &named, "`inherit"),
-            "already bears the name",
-        ),
+        (listen_to(&own, &named, "`inherit"), "is taken"),
         (listen_to("ear", &named, "`role 'absent'"), "absent"),
     ] {
         let told = run(&mut agent, &source, 60);

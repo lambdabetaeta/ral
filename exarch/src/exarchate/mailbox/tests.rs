@@ -6,8 +6,8 @@ use crate::exarchate::{Emitter as Recorder, Exarchate, Lease, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::ModelSelection;
 use crate::record::{
-    AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record,
-    Sender, Started, Status,
+    AgentCommand, BirthKind, Cause, Control, Decision, Forensic, JobId, NonEmpty, Post, PostId,
+    Record, Sender, Started, Status, grouped,
 };
 use ral_core::data::FOValue;
 use ral_core::own::{OwnDir, TestDir};
@@ -277,14 +277,16 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     taken
 }
 
+/// Items pending of `source`; a human run is one, and a thread to join is the agents'.
 fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
-    mailbox
-        .address()
-        .source_depths()
-        .into_iter()
-        .find(|(kind, _)| *kind == source)
-        .expect("every source has a depth")
-        .1
+    let counted = mailbox.address().inspect(|view| {
+        let posts = grouped(view.mail().pending())
+            .filter(|run| Source::of(&run.first.1.sender) == source)
+            .count();
+        let joins = view.live_agent.filter(|_| source == Source::Agent);
+        posts + joins.map_or(0, |live| live.joins.len())
+    });
+    counted.map_or(0, |items| items.try_into().expect("a count"))
 }
 
 fn settled(mailbox: &mut AgentMailbox, stopped: bool) {

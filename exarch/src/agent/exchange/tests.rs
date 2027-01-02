@@ -213,7 +213,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(UserAction::Command(AgentCommand::Status))
+            .act(UserAction::Command(AgentCommand::Status { window: None }))
             .unwrap();
         handle.say("second").unwrap();
     });

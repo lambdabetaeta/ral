@@ -1,5 +1,5 @@
 use crate::agent::spawn::attend_test;
-use crate::agent::testkit::{self, set_provider};
+use crate::agent::testkit::{self, close_exchange, human_child, set_provider};
 use crate::agent::{Agent, TestLaunch};
 use crate::exarchate::UserAction;
 use crate::exarchate::{Next, all_commits, commits_after};
@@ -106,7 +106,10 @@ fn a_clear_commits_its_take_with_its_effect() {
     let lines = || all_commits(&fleet.exarchate, Some(since));
     let cleared = eventually(Duration::from_secs(10), || lines().into_iter().next());
     let cleared = cleared.expect("the clear is taken");
-    handle.close_for_test();
+    handle
+        .as_owner()
+        .close(crate::record::Cause::Ended)
+        .unwrap();
     assert_eq!(thread.join(), [] as [std::string::String; 0]);
     assert!(
         matches!(cleared.values().as_slice(), [
@@ -128,7 +131,10 @@ fn a_clear_commits_its_take_with_its_effect() {
 #[test]
 fn a_status_command_is_taken_with_its_card_and_opens_no_job() {
     let mut session = Agent::for_test("system").unwrap();
-    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Status));
+    let (post, syncs, commits) = take(
+        &mut session,
+        UserAction::Command(AgentCommand::Status { window: None }),
+    );
     assert_eq!(syncs, 0);
     let [take] = commits.as_slice() else {
         panic!("the command takes, with no job and no request: {commits:?}");
@@ -141,17 +147,21 @@ fn a_status_command_is_taken_with_its_card_and_opens_no_job() {
         panic!("the card on the take line: {take:?}");
     };
     assert!(posts.iter().copied().eq([post]));
-    let [_, crate::card::Mark::Fields { rows }] = card.marks() else {
-        panic!("the agent's resource matrix")
-    };
-    assert!(rows.iter().any(|row| row.label == "workers.running"));
+    let shown = crate::tui::drawn(card, 80).join("\n");
+    assert!(
+        shown.contains("exarch status, ") && shown.contains("Chat"),
+        "{shown}"
+    );
 }
 
 #[test]
-fn a_lost_resources_probe_is_a_note_on_the_take_line() {
+fn a_lost_engine_makes_status_a_note_on_the_take_line() {
     let mut session = Agent::for_test("system").unwrap();
     session.engine().transport().disconnect(testkit::dropped());
-    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Status));
+    let (post, syncs, commits) = take(
+        &mut session,
+        UserAction::Command(AgentCommand::Status { window: None }),
+    );
     assert_eq!(syncs, 0);
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
@@ -456,5 +466,56 @@ fn a_stop_with_no_job_ends_a_new_that_waits_for_an_engine() {
             .iter()
             .any(|row| matches!(row, Record::Forensic(Forensic::Error { .. }))),
         "{told:?}"
+    );
+}
+
+/// The survey stands on its command's take, so a resumed view shows it again.
+#[test]
+fn context_card_records_a_display_commit() {
+    use crate::record::{Control, Record, ViewEvent};
+
+    let mut first = Agent::for_test("system").unwrap();
+    let mut session = human_child(&mut first, Memory::Amnemon, None).unwrap();
+    close_exchange(&mut session, "one", "answer");
+    let handle = session.address().clone();
+    let post = handle
+        .act(UserAction::Command(AgentCommand::Context))
+        .unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let taken = || handle.queued_posts().is_empty().then_some(());
+            ral_core::test_helper::eventually(std::time::Duration::from_secs(10), taken).unwrap();
+            handle
+                .as_owner()
+                .close(crate::record::Cause::Ended)
+                .unwrap();
+        });
+        assert_eq!(session.run(), crate::record::Cause::Ended);
+    });
+    assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
+    let commits = crate::exarchate::commits(session.emitter());
+    let survey = commits.iter().find_map(|commit| match commit.values()[..] {
+        [
+            Record::Control(Control::Taken { posts }),
+            Record::Display(ViewEvent::Readout { card }),
+        ] if posts.iter().eq([&post]) => Some(card),
+        _ => None,
+    });
+    let card = survey.expect("the survey and its take-up commit together");
+    // The prompt and its answer are one line.
+    let [_, crate::card::Mark::Fields { rows }] = card.marks() else {
+        panic!("the context matrix: {card:?}")
+    };
+    let [row] = rows.as_slice() else {
+        panic!("one group: {rows:?}")
+    };
+    assert_eq!(row.label, "turn 1");
+    let crate::card::FieldVal::Inline(spans) = &row.value else {
+        panic!("an inline value: {row:?}")
+    };
+    assert_eq!(spans.spans[0].text, "one");
+    assert!(
+        spans.spans[1].text.starts_with("  turns 1–2 · "),
+        "{spans:?}"
     );
 }

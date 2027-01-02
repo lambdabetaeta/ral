@@ -19,7 +19,6 @@ fn worker_row(id: u64, title: &str, state: WorkerState) -> WorkerRow {
         started: 0,
         elapsed: Finite::from(0),
         settled: None,
-        retention_left: None,
     }
 }
 

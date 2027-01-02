@@ -149,11 +149,12 @@ impl Guard<'_> {
 }
 
 impl AgentAddress {
-    /// Whether its server's last post is yet to be read; `None` once this agent does not listen.
+    /// Whether its server is not to be asked now: its last post is yet to be read, or the agent was
+    /// dismissed; `None` once it does not listen.
     pub(crate) fn unread(&self) -> Option<bool> {
         self.inspect(|view| {
             let _ = view.listening().filter(|_| view.is_live())?;
-            Some(view.mail().heard().is_some())
+            Some(view.mail().is_dismissed() || view.mail().heard().is_some())
         })
         .ok()?
     }
@@ -300,10 +301,15 @@ impl AgentMailbox {
         }
     }
 
-    /// Certify that the agent's shell is now `engine`.
+    /// Certify that the agent's shell is now `engine`, though a dismissal is to end it: what the
+    /// log names is ended for certain.
     pub(crate) fn engine_made(&self, engine: RemoteEngine) -> Result<(), Unavailable> {
-        let made = self.control(LocalControl::EngineMade(engine), Vec::new())?;
-        self.exarchate().certify(made)
+        let mut guard = self.exarchate().lock()?;
+        let _ = guard.live_agent(self.id())?;
+        let made = line(LocalControl::EngineMade(engine), Vec::new());
+        let commit = guard.local(self.id(), made, None, None)?;
+        drop(guard);
+        self.exarchate().certify(commit.number())
     }
 
     /// Record the provider's smaller window for `model`, where it is smaller.

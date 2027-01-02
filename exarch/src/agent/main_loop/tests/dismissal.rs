@@ -1,7 +1,7 @@
 //! A dismissal and a waking, led by the agents' own threads.
 
 use super::*;
-use crate::record::EnquiryAction;
+use crate::record::{EnquiryAction, PostingId};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::shell::runtime::Mooring;
 use ral_core::test_helper::eventually;
@@ -18,8 +18,8 @@ fn tells(row: &Record, says: &str) -> bool {
     matches!(row, Record::Transcript(Transcript::Notice { text }) if text.contains(says))
 }
 
-/// The helper is in a `guard` whose release wants more, and the one below it runs a job that takes
-/// its time to end.
+/// The helper is in a `guard` whose release wants what it may do after a Stop, and the one below it
+/// runs a job that takes its time to end.
 #[test]
 fn a_dismissal_returns_once_all_is_still_and_a_post_wakes_with_a_fresh_shell() {
     let [busy, released, began, ended] = [(); 4].map(|()| Arc::new(AtomicBool::new(false)));
@@ -73,8 +73,7 @@ fn a_dismissal_returns_once_all_is_still_and_a_post_wakes_with_a_fresh_shell() {
         scripted("test-model", Script::new().then(call(job))),
     );
     let guarded = "let made = 1\nguard { } { |_| test-busy } { |_ _| \
-                   test-released\n exarch-schedules `add [trigger: `after '1h', label: 'late', \
-                   prompt: 'late'] }";
+                   test-released\n exarch-board `post [as: `public, text: 'late'] }";
     let script = Script::new()
         .then(call(guarded))
         .then(call("return $made"))
@@ -96,14 +95,15 @@ fn a_dismissal_returns_once_all_is_still_and_a_post_wakes_with_a_fresh_shell() {
         })
         .into()
     };
-    assert!(root.mailbox.dismiss(helper.id(), row, &scope).unwrap());
+    assert!(root.mailbox.dismiss(helper.id(), row, &scope).unwrap().0);
     assert!(ended.load(Ordering::Acquire), "the job below has ended");
     assert!(is_still(&helper) && is_still(&below));
     assert!(released.load(Ordering::Acquire), "the release ran");
-    let booked = helper.inspect(|view| view.schedules().is_empty());
-    assert!(booked.unwrap(), "and booked nothing");
+    let posts = root.fleet.exarchate.board().since(PostingId(0)).unwrap();
+    assert!(posts.is_empty(), "and posted nothing: {posts:?}");
 
     let since = here(&root.fleet.exarchate);
+    helper.post_note();
     let _ = post(&root.mailbox, &helper, "again");
     let settled = root.mailbox.settled(helper.id(), &scope).unwrap().unwrap();
     let awake = FOValue::String {
@@ -111,10 +111,11 @@ fn a_dismissal_returns_once_all_is_still_and_a_post_wakes_with_a_fresh_shell() {
     };
     assert_eq!(settled.expect("a reply").1, Status::Replied(awake));
     let told = records_after(&root.fleet.exarchate, since);
-    assert_eq!(
-        told.iter().filter(|row| tells(row, "woken again")).count(),
-        1
-    );
+    let read = |row: &Record| matches!(row, Record::Transcript(Transcript::Steering { text, .. }) if text.contains("again"));
+    let asked = |row: &Record| matches!(row, Record::Forensic(Forensic::TurnStarted { .. }));
+    let [read, asked] = [told.iter().position(read), told.iter().position(asked)];
+    assert!(read.is_some() && read < asked, "{told:?}");
+    assert_eq!(told.iter().filter(|row| tells(row, "now woken")).count(), 1);
     assert!(
         told.iter().any(
             |row| matches!(row, Record::Transcript(Transcript::ToolResult(result))
@@ -209,13 +210,13 @@ fn a_dismissed_agent_outlives_whatever_becomes_of_its_shells() {
     assert!(began.elapsed() < WAIT, "the stop ends the wait");
 
     let told = until(&say("third"), &|row| answers(row, "third"));
-    assert!(told.iter().any(|row| tells(row, "woken again")));
+    assert!(told.iter().any(|row| tells(row, "now woken")));
     let _ = until(&dismiss, &|row| {
         matches!(row, Record::Forensic(Forensic::TeardownFailed { failure })
             if failure.contains("what it started may still run"))
     });
     stills();
     let told = until(&say("fourth"), &|row| answers(row, "fourth"));
-    assert!(told.iter().any(|row| tells(row, "woken again")));
+    assert!(told.iter().any(|row| tells(row, "now woken")));
     assert_eq!(factory.dialled(), 7);
 }

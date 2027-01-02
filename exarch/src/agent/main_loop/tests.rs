@@ -605,7 +605,7 @@ fn a_quiesced_agent_reads_and_gives_lists_until_one_suffices() {
 fn a_stubborn_quiesced_agent_is_left_after_ten_requests() {
     let mut agent = full(|address| {
         let command = move || {
-            drop(address.act(UserAction::Command(AgentCommand::Status)));
+            drop(address.act(UserAction::Command(AgentCommand::Status { window: None })));
         };
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
         echoes(Script::new().then(first), 10)

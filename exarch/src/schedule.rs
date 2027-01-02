@@ -129,6 +129,33 @@ impl Cron {
         })
     }
 
+    /// `daily 09:00`, `weekdays 09:00` or `Mondays 09:00`, where it is one time on such days.
+    pub(crate) fn in_words(&self) -> Option<String> {
+        const EVERY_DAY_OF_MONTH: u64 = 0xFFFF_FFFE;
+        const EVERY_MONTH: u64 = 0x1FFE;
+        const WEEK: [&str; 7] = [
+            "Sundays",
+            "Mondays",
+            "Tuesdays",
+            "Wednesdays",
+            "Thursdays",
+            "Fridays",
+            "Saturdays",
+        ];
+        let only = |mask: u64| mask.is_power_of_two().then(|| mask.trailing_zeros());
+        let (hour, minute) = (only(self.hour)?, only(self.minute)?);
+        // Without a `*` either day field matching is enough, and the words would mislead.
+        if !self.day_star || self.dom != EVERY_DAY_OF_MONTH || self.month != EVERY_MONTH {
+            return None;
+        }
+        let days = match self.dow {
+            0b111_1111 => "daily",
+            0b011_1110 => "weekdays",
+            one => WEEK[only(one)? as usize],
+        };
+        Some(format!("{days} {hour:02}:{minute:02}"))
+    }
+
     /// [`Self::next_after`] on the host's clock, in Unix milliseconds.
     pub(crate) fn next_unix_ms(&self, after: u64) -> Option<u64> {
         let after = Timestamp::from_millisecond(i64::try_from(after).ok()?).ok()?;

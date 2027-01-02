@@ -40,7 +40,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     for round in 0..4 {
         address.say(&format!("first {round}")).unwrap();
         address
-            .act(UserAction::Command(AgentCommand::Status))
+            .act(UserAction::Command(AgentCommand::Status { window: None }))
             .unwrap();
         address
             .act(UserAction::Command(AgentCommand::Model(pick.clone())))
@@ -139,10 +139,7 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
     journal.before_sync(|| Err(std::io::Error::other("dismissal sync failed")));
     let within = SessionScope::default();
     let result = parent.dismiss(helper.id(), |_| row("dismiss"), &within);
-    assert!(matches!(
-        result,
-        Err(DismissError::Uncertified(Unavailable::Failed(_)))
-    ));
+    assert!(matches!(result, Ok((true, Err(Unavailable::Failed(_))))));
     assert!(!helper.is_live());
     let dismissed = helper.inspect(|view| view.mail().is_dismissed());
     assert!(dismissed.unwrap());

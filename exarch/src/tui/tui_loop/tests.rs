@@ -296,7 +296,10 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     let second = named(&app).expect("second root was born");
     app.tabs.set_focus(second);
     let second_root = host.fleet().exarchate.address(second).unwrap();
-    second_root.close_for_test();
+    second_root
+        .as_owner()
+        .close(crate::record::Cause::Ended)
+        .unwrap();
     let mut closed = None;
     hear_until(&mut app, |app, event| {
         match event {

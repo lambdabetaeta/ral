@@ -45,12 +45,6 @@ impl Shell {
             .collect()
     }
 
-    /// The largest shallow byte estimate among visible bindings, by reference.
-    pub(crate) fn largest_binding_shallow_size(&self) -> usize {
-        let sizes = visible(&self.env, self.sig()).map(|(_, bound)| bound.value.shallow_size());
-        sizes.max().unwrap_or(0)
-    }
-
     /// Every scoped and persistent handler name, innermost first: a shadowed
     /// one appears once per frame that binds it.
     pub fn handler_names(&self) -> impl Iterator<Item = &str> {

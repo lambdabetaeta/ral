@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 15bf21b56
-generated_at_date: 2026-12-30
+generated_at_commit: 9d2e46f86
+generated_at_date: 2027-01-02
 covers_paths: [exarch/src/card.rs, exarch/src/card/]
 ---
 
@@ -16,7 +16,6 @@ A card is a closed set of marks decoded once and drawn by one interpreter; this 
 - `change.rs` — `Change { path, outcome, diff }`, `Change::of` (a write observation to its change), `change_card`, `settled`.
 - `observation.rs` — `DrawnObservation::of`, the one refinement of a core observation to what the host draws; `observation_card` for an effect, and the `Listing`s that group a burst's reads, greps and execs. Core's observation carries no mark ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]).
 - `session.rs` — `session_card`, which opens a view of an exarchate.
-- `resources.rs` — `ProbeRow`, `Policy`, `rows_mark`: the host-composed `/resources` card.
 - `testkit.rs` — test constructors.
 
 ## Producers and consumers

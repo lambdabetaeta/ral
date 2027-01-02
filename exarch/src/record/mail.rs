@@ -226,12 +226,15 @@ impl Mail {
         }
     }
 
-    /// Close: nothing stays in hand or pending, and a `cause` fails what was owed.
+    /// Close: nothing stays in hand or pending, and a `cause` fails what was owed. No window brings
+    /// back a tab that it hides as dismissed.
     pub(super) fn close(&mut self, line: u64, cause: Option<Cause>) {
         if let Some(cause) = cause {
             self.answer(line, Status::Failed(cause));
         }
-        self.life = Life::Idle;
+        if !self.is_dismissed() {
+            self.life = Life::Idle;
+        }
         self.answering = None;
         self.pending.clear();
     }

@@ -29,7 +29,7 @@ use std::path::{Component, Path};
 
 /// Total bytes of every regular file under `root`, links not followed (a
 /// target may leave the tree), judged by no grant: a host-side sizing of its
-/// own scratch and log directories, for exarch `/resources`.
+/// own scratch and log directories, for exarch `/status`.
 #[must_use]
 pub fn bytes(root: &Path) -> u64 {
     LexicalPath::absolute(root).map_or(0, |root| {

@@ -26,8 +26,8 @@ pub(crate) use live::LiveStates;
 pub(crate) use live::{Live, LiveUpdate, SentStates, TextUpdate};
 pub(crate) use live_agent::View;
 pub(crate) use mailbox::{
-    Actor, AgentIdentity, AgentMailbox, DismissError, FollowUp, Next, OfferedItem, OfferedItems,
-    PostDetail, ReportsTo, StopAttempt,
+    Actor, AgentIdentity, AgentMailbox, FollowUp, Next, OfferedItem, OfferedItems, PostDetail,
+    ReportsTo, StopAttempt,
 };
 pub(crate) use name::NameReservation;
 pub(crate) use post::{completion_display, surface_notice};

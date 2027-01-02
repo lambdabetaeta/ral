@@ -24,13 +24,16 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
     journal.assert_synced_through(last(&journal));
     witness();
     address
-        .act(UserAction::Command(AgentCommand::Status))
+        .act(UserAction::Command(AgentCommand::Status { window: None }))
         .unwrap();
     journal.assert_synced_through(last(&journal));
     witness();
     assert_eq!(address.recall().unwrap(), ["first"]);
     journal.assert_synced_through(last(&journal));
-    assert!(matches!(next_command(&mut mailbox), AgentCommand::Status));
+    assert!(matches!(
+        next_command(&mut mailbox),
+        AgentCommand::Status { .. }
+    ));
     let exchange = start(&mut mailbox);
     address.say("withdraw").unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();

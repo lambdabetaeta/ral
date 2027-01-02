@@ -24,15 +24,6 @@ use std::time::{Duration, Instant};
 /// How a helper ended last, and at which line.
 type Ended = (u64, Status<FOValue>);
 
-/// Why a dismissal did not complete.
-#[derive(Debug)]
-pub(crate) enum DismissError {
-    /// This call dismissed nothing; its rows may have been written.
-    NotDismissed(Unavailable),
-    /// The helper was dismissed, but stable storage failed.
-    Uncertified(Unavailable),
-}
-
 /// What a parent is told beside the report, which it gets of the person's dismissals alone.
 const BY_PERSON: &str = "[EXARCH // The person dismissed it, so only the person can wake it.]";
 
@@ -159,8 +150,7 @@ impl Guard<'_> {
         }
         let (text, extra) = self.report(&who, &Status::Failed(Cause::Dismissed))?;
         let text = format!("{text}\n{BY_PERSON}");
-        let told = who.parent_id().filter(|_| by.is_person());
-        let arrival = told.map(|parent| (parent, extra));
+        let arrival = who.parent_id().map(|parent| (parent, extra));
         let line = self
             .decide(target, None, arrival, now_unix_ms(), |pre| {
                 pre.dismiss(by, target, text)
@@ -229,26 +219,6 @@ impl AgentAddress {
         Ok(())
     }
 
-    /// As [`AgentMailbox::close`], which the owner alone has.
-    fn end(&self, cause: Cause) -> Result<(), Unavailable> {
-        let mut guard = self.exarchate().lock()?;
-        let closed = guard.write_close(self, cause)?;
-        // It may have held its parent's clock until now, as one that expires has not.
-        if let Some(parent) = self.who.parent_id()
-            && let Some(live) = guard.live_agents.get_mut(&parent)
-        {
-            live.used = Instant::now();
-        }
-        drop(guard);
-        self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
-    }
-
-    /// End this agent, as its owner does.
-    #[cfg(test)]
-    pub(crate) fn close_for_test(&self) {
-        self.end(Cause::Ended).expect("the close is certified");
-    }
-
     /// Post one seed and certify it.
     #[cfg(test)]
     pub(crate) fn stage_for_test(
@@ -314,7 +284,7 @@ impl Actor {
         Ok(Ok((AgentMailbox::of(address), born)))
     }
 
-    /// The newest of its helpers in this epoch that bears `name`, ended ones too.
+    /// Its helper in this epoch that bears `name`, ended ones too.
     pub(crate) fn helper(&self, name: &str) -> Result<Option<AgentId>, Unavailable> {
         Ok(self.exarchate().lock()?.log.helper_of(self.id(), name))
     }
@@ -348,25 +318,19 @@ impl Actor {
     }
 
     /// Dismiss a direct helper and all below it, and wait until their shells have ended, `within`
-    /// is over or this agent may act no more; `false` if the helper had already ended. `row`
-    /// records, for this agent, whether it was dismissed, and must not call back into the exarchate.
+    /// is over or this agent may act no more: whether the helper was still open, and whether the
+    /// line is certified. `row` records, for this agent, whether it was dismissed, and must not
+    /// call back into the exarchate.
     pub(crate) fn dismiss(
         &self,
         helper: AgentId,
         row: impl FnOnce(bool) -> SideRow,
         within: &Scope,
-    ) -> Result<bool, DismissError> {
-        let (line, dismissed) = (self.exarchate().lock())
-            .and_then(|mut guard| guard.dismiss_helper(self, helper, row))
-            .map_err(DismissError::NotDismissed)?;
-        let failed = if dismissed.is_empty() {
-            DismissError::NotDismissed
-        } else {
-            DismissError::Uncertified
-        };
-        self.exarchate().certify(line).map_err(failed)?;
+    ) -> Result<(bool, Result<(), Unavailable>), Unavailable> {
+        let (line, dismissed) = (self.exarchate().lock()?).dismiss_helper(self, helper, row)?;
+        let certified = self.exarchate().certify(line);
         self.await_shells(&dismissed, within);
-        Ok(!dismissed.is_empty())
+        Ok((!dismissed.is_empty(), certified))
     }
 
     /// Wait until no shell of `dismissed` is still to end.
@@ -454,7 +418,16 @@ impl AgentMailbox {
 
     /// End this agent and its open descendants.
     pub(crate) fn close(&self, cause: Cause) -> Result<(), Unavailable> {
-        self.address().end(cause)
+        let mut guard = self.exarchate().lock()?;
+        let closed = guard.write_close(self, cause)?;
+        // It may have held its parent's clock until now, as one that expires has not.
+        if let Some(parent) = self.who.parent_id()
+            && let Some(live) = guard.live_agents.get_mut(&parent)
+        {
+            live.used = Instant::now();
+        }
+        drop(guard);
+        self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
     }
 
     /// Take the `/clear` command and start afresh: the new generation, or

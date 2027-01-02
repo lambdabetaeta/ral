@@ -1,9 +1,10 @@
 use super::*;
 use crate::exarchate::{Declined, UserAction};
 use crate::failure::{BoardFailure, ExarchFailure};
-use crate::record::{Audience, Dismisser, Life, LocalControl, Schedule, ScheduleOrigin};
+use crate::record::{
+    Audience, Dismisser, Life, LocalControl, RemoteEngine, Schedule, ScheduleOrigin,
+};
 use ral_core::process::CancelCause;
-use std::time::Instant;
 
 fn life(of: &AgentAddress) -> Life {
     of.inspect(|view| view.mail().life()).unwrap()
@@ -63,12 +64,13 @@ fn a_dismissal_strikes_at_once_and_a_waking_word_waits_for_the_shell() {
     assert!(worker.post(note(), false).is_err() && helper.post(note(), true).is_err());
     assert!(helper.side_row(row("late")).is_err() && helper.may_act().is_err());
     assert!(helper.control(pin(), Vec::new()).is_err());
+    let made = helper.engine_made(RemoteEngine::for_test());
+    made.expect("an engine that was being made is named, so that its end is certain");
     assert!(
-        helper.fence(rows("late")).is_err(),
+        helper.fence(row("late")).is_err(),
         "no shell shares a generation"
     );
     assert!(helper.reply(FOValue::Unit, row("reply")).is_err());
-    assert!(helper.unschedule("none", Vec::new()).is_ok_and(|was| !was));
 
     ends_its_shell(&mut helper);
     let ((post, _), _exchange) = take_with(&mut helper, FollowUp::Job);
@@ -77,7 +79,7 @@ fn a_dismissal_strikes_at_once_and_a_waking_word_waits_for_the_shell() {
     assert!(worker.side_row(row("late")).is_err(), "of the shell before");
 }
 
-/// Neither its timer, its unread mail nor a question of exarch's own moves it, or holds open the exarchate or the limit of any
+/// Neither its timer nor its unread mail moves it, or holds open the exarchate or the limit of any
 /// helper; and it takes no command.
 #[test]
 fn a_dismissed_agent_stays_still_until_its_limit_ends_it() {
@@ -99,24 +101,18 @@ fn a_dismissed_agent_stays_still_until_its_limit_ends_it() {
     ends_its_shell(&mut below);
     assert_eq!(busy(), 0);
     ends_its_shell(&mut side);
-    side.quiesced_with(Some(Instant::now()), false);
     for agent in [&side, &below] {
         let left = agent.address().park_for().expect("nothing to do");
         assert!(left > limit, "no timer is waited for");
     }
+    let guard = exarchate.lock().unwrap();
+    assert!(!guard.is_busy(guard.live_agent(side.id()).unwrap()));
+    drop(guard);
     let command = UserAction::Command(AgentCommand::Context);
     let why = side.address().act(command).unwrap_err();
     assert_eq!(
         why.to_string(),
         "`second` was dismissed: write to it to wake it"
-    );
-    exarchate
-        .certify(exarchate.written().unwrap().commit)
-        .unwrap();
-    assert!(
-        exarchate
-            .dissolve_if_idle(Duration::from_hours(1))
-            .is_some()
     );
     assert!(matches!(helper.next(), Next::Ended));
     assert!(matches!(below.next(), Next::Ended));
@@ -126,7 +122,7 @@ fn a_dismissed_agent_stays_still_until_its_limit_ends_it() {
 
 /// The one who waits hears it at once, and is not told again.
 #[test]
-fn a_persons_dismissal_ends_an_await_and_an_agents_waits_for_every_shell_below() {
+fn a_persons_dismissal_ends_an_await() {
     let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "task", WAIT);
     let address = helper.address().clone();
@@ -141,19 +137,6 @@ fn a_persons_dismissal_ends_an_await_and_an_agents_waits_for_every_shell_below()
     let (_, status) = ended.unwrap().unwrap().expect("how it ended");
     assert_eq!(status, Status::Failed(Cause::Dismissed));
     assert_eq!(parent.queued_posts(), []);
-    ends_its_shell(&mut helper);
-
-    let mut below = helper_of(&helper, "errand", WAIT);
-    std::thread::scope(|threads| {
-        let dismissal = threads.spawn(|| parent.dismiss(id, |_| row("dismiss"), &scope));
-        ends_its_shell(&mut helper);
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(!dismissal.is_finished(), "one shell is still to end");
-        ends_its_shell(&mut below);
-        assert!(dismissal.join().unwrap().unwrap());
-    });
-    assert_eq!(parent.queued_posts(), [], "it knows what it did");
-    assert_eq!(life(&address), Life::Dismissed { by_person: true });
 }
 
 /// The author's dismissal comes after its post is on the board: that wakes nobody any more.
@@ -186,43 +169,4 @@ fn a_post_wakes_whom_its_author_may_wake_as_its_line_is_written() {
         refused,
         Err(ExarchFailure::Board(BoardFailure::NotTaggable { .. }))
     ));
-}
-
-/// A `/new` that it overtakes bears nobody.
-#[test]
-fn a_birth_that_a_dismissal_overtakes_is_not_written() {
-    let (_dir, mut root) = mailbox();
-    let mut side = super::acceptance::opened(&mut root, SessionScope::default().child());
-    let address = side.address().clone();
-    let open = UserAction::Command(AgentCommand::New { name: None });
-    let _ = address.act(open).unwrap();
-    let Next::Command {
-        mut offered,
-        within,
-    } = side.next()
-    else {
-        panic!("expected a command")
-    };
-    dismissed(&address);
-    assert!(within.is_cancelled());
-    let exarchate = address.exarchate();
-    let before = exarchate.written().unwrap();
-    let name = exarchate.name("third").unwrap();
-    let id = name.id();
-    let returns = ReportsTo::Human { returns: false };
-    let who = identity(id, "third", SessionScope::default().child(), returns);
-    let born = offered.take_by(|owner, command| {
-        let kind = BirthKind::New { command };
-        let system = "system".into();
-        owner.birth(
-            (name, who),
-            started("third"),
-            kind,
-            system,
-            Vec::new(),
-            &within,
-        )
-    });
-    assert!(matches!(born, Err(Unavailable::Ended)));
-    assert_eq!(exarchate.written().unwrap(), before);
 }

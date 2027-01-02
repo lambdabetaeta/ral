@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use super::palette::AgentSlot;
-use super::resources::ViewFigures;
 use crate::card::Card;
 use crate::record::AgentId;
 
@@ -184,20 +183,17 @@ impl Tabs {
     }
 
     /// Where focus lands when it leaves `id`: the nearest attended ancestor, else the first
-    /// attended tab, else the first in the bar, each passing over the `dismissed`; else the first
-    /// tab.  A lingering intermediate is climbed past, not landed on.
+    /// attended tab, each passing over the `dismissed`; else the first tab.
     fn parent_focus(&self, id: AgentId, dismissed: impl Fn(AgentId) -> bool) -> AgentId {
         let present = |t: &&Tab| t.attended() && !dismissed(t.id);
         (self.ancestors(id).filter_map(|a| self.tab(a)).find(present))
             .or_else(|| self.tabs.iter().find(present))
-            .or_else(|| (self.tabs.iter()).find(|t| t.in_bar() && !dismissed(t.id)))
             .unwrap_or(&self.tabs[0])
             .id
     }
 
     /// Age lingering tabs out past [`LINGER`], once per frame.  An expired view
-    /// is dropped but its tab is not: the tab must survive for the
-    /// `/resources` dead-view count.
+    /// is dropped; its tab keeps the agent's birth facts.
     pub fn tick(&mut self, dismissed: impl Fn(AgentId) -> bool) {
         for tab in &mut self.tabs {
             if matches!(tab.life, Life::Lingering(_, at) if at.elapsed() >= LINGER) {
@@ -294,6 +290,10 @@ impl Tabs {
         self.tab(id).is_some_and(Tab::attended)
     }
 
+    pub(super) fn any_attended(&self) -> bool {
+        self.tabs.iter().any(Tab::attended)
+    }
+
     /// Whether the bar still shows `id`.
     pub(super) fn in_bar(&self, id: AgentId) -> bool {
         self.tab(id).is_some_and(Tab::in_bar)
@@ -325,14 +325,6 @@ impl Tabs {
                 })
             })
             .collect()
-    }
-
-    /// The `/resources` view census.  A tab is dead whether it is still
-    /// lingering in the bar or already gone.
-    pub(super) fn census(&self) -> ViewFigures {
-        let dead = self.tabs.iter().filter(|t| !t.attended()).count() as u64;
-        let live = self.tabs.len() as u64 - dead;
-        ViewFigures { live, dead }
     }
 }
 

@@ -23,7 +23,6 @@ mod change;
 mod codec;
 mod diff;
 mod observation;
-pub(crate) mod resources;
 pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod testkit;

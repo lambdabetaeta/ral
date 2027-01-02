@@ -21,10 +21,10 @@ mod main_loop;
 pub mod nudge;
 pub mod outcome;
 pub(crate) mod recover;
-pub mod resources;
 pub mod roster;
 mod shell;
 pub(crate) mod spawn;
+pub(crate) mod status;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod testkit;

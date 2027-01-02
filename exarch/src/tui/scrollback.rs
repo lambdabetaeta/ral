@@ -15,7 +15,6 @@ use super::block::{BlockState, Chrome, Drawn, RowAbove};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
-use super::resources::ScrollbackFigures;
 use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
@@ -230,15 +229,10 @@ impl Scrollback {
             .filter(|kind| !matches!(kind, BlockKind::Aside))
     }
 
-    /// For the `/resources` fold: the rows and bytes are those kept, never a
-    /// re-render.
-    pub(super) fn probe_figures(&self) -> ScrollbackFigures {
-        let rows = self.kept.values().flat_map(|laid| &laid.rows);
-        ScrollbackFigures {
-            blocks: self.mirror.fold.blocks().len() as u64,
-            rows: rows.clone().count() as u64,
-            bytes: rows.map(Row::bytes).sum::<usize>() as u64,
-        }
+    /// How many blocks the view fold holds.
+    #[cfg(test)]
+    pub(super) fn blocks(&self) -> usize {
+        self.mirror.fold.blocks().len()
     }
 
     /// Append chrome at the tail.  A chrome block is a block like any

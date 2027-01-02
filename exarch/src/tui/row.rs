@@ -97,17 +97,6 @@ impl Row {
         is_blank(&self.content)
     }
 
-    /// Bytes the row holds, margin included — the render-cost probe's measure.
-    pub(super) fn bytes(&self) -> usize {
-        RAIL_W
-            + self
-                .content
-                .spans
-                .iter()
-                .map(|s| s.content.len())
-                .sum::<usize>()
-    }
-
     /// Screen width including the margin — what a pointer hit-test measures.
     pub(super) fn width(&self) -> usize {
         RAIL_W + span_run_width(&self.content.spans)

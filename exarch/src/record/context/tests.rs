@@ -251,6 +251,29 @@ fn a_gist_cannot_leave_its_frame() {
     assert_eq!(quoted, format!("{hostile:?}]"));
 }
 
+#[test]
+fn summaries_count_the_turns_under_a_shown_gist_once_and_the_gists_that_wait() {
+    let mut context = exchanges(3);
+    assert_eq!(context.summaries(), Summaries::default());
+    gist(&mut context, vec![stretch(2, 3, "inner")]).expect("a gist waits");
+    assert_eq!(context.summaries().prepared, 1);
+    fold(&mut context);
+    gist(&mut context, vec![stretch(1, 4, "outer")]).expect("a gist over it");
+    fold(&mut context);
+    gist(&mut context, vec![stretch(5, 6, "next")]).expect("a gist waits");
+    let told = context.summaries();
+    assert_eq!((told.replaced, told.truncated, told.prepared), (4, 0, 1));
+    // Copied lines over a summary leave its turns truncated, not summarised.
+    let copy = RecordedGist {
+        by: Author::Copied,
+        ..stretch(1, 6, "lines")
+    };
+    gist(&mut context, vec![copy]).expect("copied lines");
+    fold(&mut context);
+    let told = context.summaries();
+    assert_eq!((told.replaced, told.truncated, told.prepared), (0, 6, 0));
+}
+
 /// A gist given inside a shown one changes nothing that is sent, even once shown.
 #[test]
 fn a_gist_inside_a_shown_one_changes_nothing_sent() {

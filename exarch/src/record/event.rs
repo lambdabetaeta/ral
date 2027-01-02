@@ -5,7 +5,7 @@
 use super::fault::{self, Remedy};
 use super::mail::{read_events, read_wakeup};
 use super::posting::read_notice;
-use super::{EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
+use super::{Control, EnquiryAction, Forensic, Record, Status, Transcript, ViewEvent, Voice};
 use crate::card::{self, DrawnObservation, Field, FieldVal, Mark, Role, Span};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::data::FOValue;
@@ -153,6 +153,10 @@ impl Event {
     pub fn of(record: &Record) -> Option<Self> {
         match record {
             Record::Transcript(transcript) => Self::transcript(transcript),
+            Record::Control(Control::Dismissed) => {
+                let words = "it does nothing until a message wakes it";
+                Some(Self::new(Sign::Note, "dismissed", None, words))
+            }
             Record::Control(_) => None,
             Record::Display(display) => Self::display(display),
             Record::Forensic(forensic) => Self::forensic(forensic),

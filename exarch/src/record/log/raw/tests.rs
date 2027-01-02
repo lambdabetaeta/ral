@@ -252,7 +252,9 @@ fn local_rows() -> Vec<LocalRow> {
             name: Some("other".into()),
         },
         AgentCommand::Context,
-        AgentCommand::Status,
+        AgentCommand::Status {
+            window: Some(u64::MAX),
+        },
         AgentCommand::Clear,
         AgentCommand::Rewind(3),
         AgentCommand::Model(PickByName {

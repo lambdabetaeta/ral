@@ -1,7 +1,7 @@
 ---
-generated_at_commit: 15bf21b56
-generated_at_date: 2026-12-30
-covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/living_grant.rs, exarch/src/agent/living_grant/, exarch/src/agent/listen.rs, exarch/src/agent/listen/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/exarchate/mailbox.rs, exarch/src/exarchate/mailbox/, exarch/src/exarchate/live_agent.rs, exarch/src/exarchate/name.rs, exarch/src/exarchate/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
+generated_at_commit: 9d2e46f86
+generated_at_date: 2027-01-02
+covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/main_loop.rs, exarch/src/agent/main_loop/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/living_grant.rs, exarch/src/agent/living_grant/, exarch/src/agent/listen.rs, exarch/src/agent/listen/, exarch/src/agent/exchange.rs, exarch/src/agent/exchange/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/folder_host.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/status.rs, exarch/src/agent/status/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/exarchate/mailbox.rs, exarch/src/exarchate/mailbox/, exarch/src/exarchate/live_agent.rs, exarch/src/exarchate/name.rs, exarch/src/exarchate/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
 
 # Map: exarch / agent
@@ -22,7 +22,7 @@ The lock they live under is `Exarchate`, on [[map/exarch/frontend|frontend]].
 - `exarchate/mailbox/next.rs`: `AgentMailbox::{wait, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `quiesced_with`.
 - `exarchate/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `exarchate/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `exarchate/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `stop_current`, `hear`; on `Actor`, `post_ending`, `lost_shell`, `stop_descendant`; on `AgentMailbox`, `shell_ended`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the exarchate's guard, `fire_due`.
-- `exarchate/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`. `exarchate/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
+- `exarchate/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`. `exarchate/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
 - `exarchate/name.rs`: `NameReservation`, a name held while a birth is prepared, and `Exarchate::reserve` ([[invariants/a-name-is-never-freed|a-name-is-never-freed]]).
 - `exarchate/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
 
@@ -35,7 +35,7 @@ The lock they live under is `Exarchate`, on [[map/exarch/frontend|frontend]].
 - `agent/command.rs`: `take_front` and `Decision`, the attending loop's command projection.
 - `agent/living_grant.rs`: `Fleet::renew` puts a new grant into the `Recipe`; `Agent::take_grant` lays it, before each request and command, and `Agent::new_grant` tells of it.
 - `agent/folder_host.rs`: `FolderHost`, the folders as the agent layer knows them, `Rebind`, `RebindOutcome` and `Agent::change_folders`.
-- `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, the prompt's builtin index and sections, which name nothing that `refusal` (`agent/enquiry/allowed.rs`) refuses the agent.
+- `agent/status.rs`: the `/status` card. `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, the prompt's builtin index and sections, which name nothing that `refusal` (`agent/enquiry/allowed.rs`) refuses the agent.
 - The enquiry handler (`agent/enquiry.rs`, `agent/enquiry/`) and tool dispatch (`agent/tools.rs`) are on [[map/exarch/tools|tools]].
 
 ## Children

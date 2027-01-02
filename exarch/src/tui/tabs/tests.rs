@@ -32,7 +32,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
 
     tabs.tick(|_| false);
     assert!(tabs.scrollback(child).is_none());
-    assert_eq!(tabs.scrollback(root).unwrap().probe_figures().blocks, 1);
+    assert_eq!(tabs.scrollback(root).unwrap().blocks(), 1);
 
     let list = |height| {
         let rows = tabs.rows(|_| false, |_| None);

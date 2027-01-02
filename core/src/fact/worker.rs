@@ -48,8 +48,6 @@ pub struct WorkerRow {
     pub elapsed: Finite,
     /// Unix seconds.
     pub settled: Option<i64>,
-    /// Probe-only: RAL calls until expiry, if settled with retention armed.
-    pub retention_left: Option<u64>,
 }
 
 impl WorkerRow {
@@ -73,7 +71,7 @@ impl WorkerRow {
         ]))
     }
 
-    /// The written `workers` row, with `Int` IDs and no retention field.
+    /// The written `workers` row, with `Int` IDs.
     pub fn ral_record(self) -> FOValue {
         let owner = match self.owner {
             Owner::Session => tag("session", None),
@@ -97,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ral_record_uses_int_ids_and_omits_retention() {
+    fn ral_record_uses_int_ids() {
         let row = WorkerRow {
             id: u64::MAX,
             title: "job".into(),
@@ -106,7 +104,6 @@ mod tests {
             started: 100,
             elapsed: Finite::new(0.5).expect("finite elapsed"),
             settled: Some(101),
-            retention_left: Some(2),
         };
         let record = row.ral_record();
         assert_eq!(record.field("id"), Some(&i64::MAX.encode()));
@@ -114,6 +111,5 @@ mod tests {
             record.field("owner"),
             Some(&tag("worker", Some(2_i64.encode())))
         );
-        assert!(record.field("retention-left").is_none());
     }
 }

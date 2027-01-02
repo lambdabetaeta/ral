@@ -12,21 +12,6 @@ use std::sync::Barrier;
 const STARTER: crate::record::AgentId = crate::agent::build::FIRST_ID;
 
 #[test]
-fn a_reserved_name_counts_construction_until_it_is_dropped() {
-    let fleet = Fleet::for_test();
-    assert!(fleet.exarchate.nothing_reserved());
-    let name = fleet.exarchate.name("building").unwrap();
-    assert_eq!(name.name(), "building");
-    assert!(!fleet.exarchate.nothing_reserved());
-    assert_eq!(fleet.exarchate.living(), [STARTER]);
-    assert!(fleet.exarchate.named("building").is_err());
-    assert!(fleet.exarchate.name("building").is_err());
-    drop(name);
-    assert!(fleet.exarchate.nothing_reserved());
-    assert!(fleet.exarchate.name("building").is_ok());
-}
-
-#[test]
 fn unnamed_reserves_the_least_free_name_and_reuses_released_reservations() {
     let fleet = Fleet::for_test();
     let reserved = fleet.exarchate.name("agent-2").unwrap();

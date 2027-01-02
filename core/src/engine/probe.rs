@@ -8,8 +8,8 @@ use crate::process::Footprint;
 use crate::process::domain::{self, Session};
 use crate::protocol::RecordedGrants;
 use crate::protocol::probe::{CompletionNames, Grants};
-use crate::shell::runtime::Shell;
 use crate::shell::runtime::visible;
+use crate::shell::runtime::{Shell, WorkerEntry};
 
 mod fs;
 
@@ -23,9 +23,6 @@ impl Engine {
 /// Answer one probe against `shell`.
 pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
     match probe {
-        Probe::BindingCount => shell.binding_count().encode(),
-        Probe::LeasedBindingCount => shell.leased_binding_count().encode(),
-        Probe::LargestBindingBytes => shell.largest_binding_shallow_size().encode(),
         Probe::Footprint => Footprint::measure().encode(),
         Probe::EnvVar(name) => shell.env_var(name).encode(),
         Probe::Cwd => crate::path::utf8(shell.cwd())
@@ -42,7 +39,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::Workers => shell
             .workers()
             .iter()
-            .filter_map(|entry| shell.worker_row(entry))
+            .filter_map(WorkerEntry::row)
             .collect::<Vec<_>>()
             .encode(),
         Probe::SessionEnded => shell

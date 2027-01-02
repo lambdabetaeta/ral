@@ -26,6 +26,42 @@ pub fn took(elapsed: Duration) -> String {
     PRINTER.unsigned_duration_to_string(&Duration::from_secs(elapsed.as_secs()))
 }
 
+/// About how long, in one unit: minutes, at least one, below 90, hours below 36, then days.
+pub fn about(span: Duration) -> String {
+    let secs = span.as_secs();
+    let nearest = |unit: u64| (secs + unit / 2) / unit;
+    if secs < 90 * 60 {
+        format!("{} min", nearest(60).max(1))
+    } else if secs < 36 * 3600 {
+        format!("{} h", nearest(3600))
+    } else {
+        format!("{} days", nearest(86400))
+    }
+}
+
+/// A size in bytes, in the largest unit of 1024 that it fills; a tenth is said of under 10 GB.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    let power = bytes.checked_ilog(1024).unwrap_or(0).min(4);
+    let Some(unit) = power.checked_sub(1) else {
+        return format!("{bytes} B");
+    };
+    #[expect(clippy::cast_precision_loss, reason = "three figures are shown")]
+    let value = bytes as f64 / (1u64 << (10 * power)) as f64;
+    let digits = usize::from(unit >= 2 && value < 9.95);
+    format!("{value:.digits$} {}", UNITS[unit as usize])
+}
+
+/// `14:05` on the day of `now`, else [`local`].
+pub fn time_of(t: Timestamp, now: Timestamp) -> String {
+    let [then, today] = [t, now].map(|at| at.to_zoned(TimeZone::system()));
+    if then.date() == today.date() {
+        then.strftime("%H:%M").to_string()
+    } else {
+        local(t)
+    }
+}
+
 /// An instant in the system time zone, as `Mon 14:05`.
 pub fn local(t: Timestamp) -> String {
     t.to_zoned(TimeZone::system())

@@ -153,11 +153,10 @@ impl Gauges {
     pub(crate) fn disk(&mut self, total: u64, ceiling: u64) -> Option<Warning> {
         self.disk.cross(total > ceiling).then(|| {
             Warning::User(format!(
-                "disk: session log + scratch is {} KiB, over the {} KiB warn ceiling \
-                 — forensic records are never rotated or deleted automatically; \
-                 clean up by hand",
-                total / 1024,
-                ceiling / 1024
+                "disk: {} of temporary files and session, over the limit of {}. The session \
+                 is never deleted automatically.",
+                crate::clock::size(total),
+                crate::clock::size(ceiling)
             ))
         })
     }

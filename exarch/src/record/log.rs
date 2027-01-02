@@ -968,12 +968,13 @@ impl Log {
             .find_map(|(id, _)| (&*self.control(id)?.name == name).then_some(id))
     }
 
-    /// The newest helper of `parent`'s epoch that bears `name`, ended ones too.
+    /// The bearer of `name`, if it is a helper of `parent`'s epoch, ended ones too.
     pub(crate) fn helper_of(&self, parent: AgentId, name: &str) -> Option<AgentId> {
         let epoch = self.node(parent)?.epoch;
-        (self.forest().iter().rev())
-            .filter(|(_, node)| node.lineage.parent() == Some(parent) && node.birth > epoch)
-            .find_map(|(id, _)| (&*self.control(id)?.name == name).then_some(id))
+        self.bearer(name).filter(|&id| {
+            (self.node(id))
+                .is_some_and(|node| node.lineage.parent() == Some(parent) && node.birth > epoch)
+        })
     }
 
     pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {

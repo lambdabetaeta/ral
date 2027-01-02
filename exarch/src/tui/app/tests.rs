@@ -142,7 +142,7 @@ fn a_dismissed_agent_gives_its_words_back_and_its_tab_is_hidden_but_kept() {
     assert!(listed(&app), "the focused tab stays");
     app.tabs.set_focus(root.id());
     assert!(!listed(&app));
-    assert!(app.tabs.scrollback(id).unwrap().probe_figures().blocks > 0);
+    assert!(app.tabs.scrollback(id).unwrap().blocks() > 0);
     let _ = crate::tui::commands::route_submit("/focus kid".into(), &mut app, &ctx);
     assert!(listed(&app));
 }
@@ -418,7 +418,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let job = app.window.log().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
-                .act(UserAction::Command(AgentCommand::Status))
+                .act(UserAction::Command(AgentCommand::Status { window: None }))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.log().recallable(id).len() == 2);
@@ -454,7 +454,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             };
             assert!(matches!(
                 offered.take(FollowUp::Nothing, vec![], None).unwrap(),
-                Some((_, OfferedItem::Command(_, AgentCommand::Status)))
+                Some((_, OfferedItem::Command(_, AgentCommand::Status { .. })))
             ));
             drop(offered);
             until(&mut app, |app| app.window.log().is_quiesced(id));

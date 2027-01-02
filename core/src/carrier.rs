@@ -273,30 +273,6 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::PathBytes(path.to_owned()))
     }
 
-    /// How many bindings the session holds.
-    ///
-    /// # Errors
-    /// As [`Self::cwd`].
-    fn binding_count(&self) -> Result<u64, ProbeError> {
-        read(self, &Probe::BindingCount)
-    }
-
-    /// How many bindings the lease ledger governs.
-    ///
-    /// # Errors
-    /// As [`Self::cwd`].
-    fn leased_binding_count(&self) -> Result<u64, ProbeError> {
-        read(self, &Probe::LeasedBindingCount)
-    }
-
-    /// The shallow byte estimate of the session's largest binding.
-    ///
-    /// # Errors
-    /// As [`Self::cwd`].
-    fn largest_binding_bytes(&self) -> Result<u64, ProbeError> {
-        read(self, &Probe::LargestBindingBytes)
-    }
-
     /// The memory of the engine's process and of the programs beneath it.
     ///
     /// # Errors
