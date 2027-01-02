@@ -182,7 +182,7 @@ fn stop_typed_does_what_escape_does() {
     submit(&mut app, "/stop");
     assert!(
         !app.window.taking_back(id),
-        "at rest there is no job to stop"
+        "once quiesced there is no job to stop"
     );
 
     root.say("busy").unwrap();

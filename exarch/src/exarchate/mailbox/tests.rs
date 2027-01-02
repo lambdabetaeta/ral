@@ -26,8 +26,8 @@ mod jobs;
 mod offered;
 mod posts;
 mod queue;
+mod quiesced;
 mod reports;
-mod rest;
 mod sync;
 mod wakeups;
 
@@ -294,7 +294,7 @@ fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
         .address()
         .inspect(|view| {
             assert!(view.mail().job().is_none());
-            assert!(view.rest_since().is_some());
+            assert!(view.quiesced_since().is_some());
         })
         .unwrap();
 }

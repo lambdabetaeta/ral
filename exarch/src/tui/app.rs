@@ -319,7 +319,7 @@ impl App {
     /// A dead or lingering tab has no agent to be busy, so it reads as waiting.
     pub(super) fn focused_waiting(&self) -> bool {
         let focused = self.tabs.focused();
-        !self.window.lives(focused) || self.window.log().at_rest(focused)
+        !self.window.lives(focused) || self.window.log().is_quiesced(focused)
     }
 
     /// This frame's rows of the matrix.
@@ -327,7 +327,7 @@ impl App {
         let (log, now) = (self.window.log(), self.window.now());
         self.tabs.rows(|id| {
             let idle = log.idle(id, now);
-            (self.window.lives(id) && log.at_rest(id) && idle >= DEMOTE_IDLE).then_some(idle)
+            (self.window.lives(id) && log.is_quiesced(id) && idle >= DEMOTE_IDLE).then_some(idle)
         })
     }
 

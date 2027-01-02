@@ -11,9 +11,9 @@ const UNKNOWN_WINDOW: u64 = 128_000;
 const FORCED_ROOM: u64 = 16_384;
 /// How long a cache is taken to live where its service does not say.
 pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
-/// The most requests of an agent asked at rest: read from the cache, so many
+/// The most requests of an agent asked once quiesced: read from the cache, so many
 /// cost no more than losing it would.
-pub(crate) const REQUESTS_AT_REST: u8 = 10;
+pub(crate) const REQUESTS_WHEN_QUIESCED: u8 = 10;
 /// Forced nudges before copying begins; the model may miss one.
 const MAX_FORCED_NUDGES: u8 = 2;
 /// Past so many tokens a context is long in any window: to read it at every
@@ -55,7 +55,7 @@ impl Reading {
         self.window.saturating_sub(room).max(self.window / 5 * 4)
     }
 
-    /// Whether to ask an agent at rest for gists: its next request would be half
+    /// Whether to ask a quiesced agent for gists: its next request would be half
     /// as long again as the target.
     pub(crate) fn worth_asking(&self) -> bool {
         self.after_fold >= self.target() / 2 * 3
@@ -156,15 +156,15 @@ pub(crate) fn outlived(at: u64, now: u64, life: Duration) -> bool {
         .is_none_or(|elapsed| Duration::from_millis(elapsed) > life)
 }
 
-/// How long after `now` to ask an agent at rest for gists: once five twelfths
+/// How long after `now` to ask a quiesced agent for gists: once five twelfths
 /// have gone of what the cache, last read at `read`, had left of its `life` when
-/// the rest began, at `since`. A person who is quick then finds every word, and
+/// the agent quiesced, at `since`. A person who is quick then finds every word, and
 /// there is time left to answer. `None` if nothing was left.
 pub(crate) fn asks_in(read: u64, since: u64, now: u64, life: Duration) -> Option<Duration> {
     let age = Duration::from_millis(since.checked_sub(read)?);
     let left = life.checked_sub(age).filter(|left| !left.is_zero())?;
-    let rested = Duration::from_millis(now.checked_sub(since)?);
-    Some((left * 5 / 12).saturating_sub(rested))
+    let quiesced = Duration::from_millis(now.checked_sub(since)?);
+    Some((left * 5 / 12).saturating_sub(quiesced))
 }
 
 /// `812K`, or the number itself under a thousand.

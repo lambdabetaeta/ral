@@ -25,7 +25,9 @@ impl RosterState {
 
 impl AgentInfo {
     fn of(view: &View<'_>) -> Self {
-        let idle = view.rest_since().map_or(Duration::ZERO, |at| at.elapsed());
+        let idle = view
+            .quiesced_since()
+            .map_or(Duration::ZERO, |at| at.elapsed());
         Self {
             name: view.who().name.to_string(),
             spawner: view

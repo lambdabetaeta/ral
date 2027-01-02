@@ -96,14 +96,14 @@ fn a_booked_wakeup_holds_it() {
 #[test]
 fn a_background_command_is_looked_at_again_before_it_holds_any_longer() {
     let (_dir, mut root) = mailbox();
-    root.rest_with(None, true);
+    root.quiesced_with(None, true);
     for _ in 0..2 {
         assert!(!dissolves(&root));
         assert!(matches!(root.next(), Next::Look));
-        root.rest_with(None, true);
+        root.quiesced_with(None, true);
     }
     let exarchate = root.address().exarchate().clone();
-    starts_the_count(&exarchate, || root.rest_with(None, false));
+    starts_the_count(&exarchate, || root.quiesced_with(None, false));
     assert!(dissolves(&root));
 }
 
@@ -124,10 +124,10 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
         .unwrap()
         .unwrap();
     drop(offered);
-    root.rest_with(Some(Instant::now()), false);
+    root.quiesced_with(Some(Instant::now()), false);
     starts_the_count(address.exarchate(), || {
-        assert!(matches!(root.next(), Next::Rested));
-        root.rest_with(None, false);
+        assert!(matches!(root.next(), Next::Wake));
+        root.quiesced_with(None, false);
     });
     assert!(dissolves(&root));
 }
@@ -136,7 +136,7 @@ fn work_that_opens_no_job_starts_the_count_as_it_is_put_down() {
 fn an_agent_that_goes_with_a_command_running_starts_the_count() {
     let (_dir, root) = mailbox();
     let helper = helper_of(&root, "task", LATER);
-    helper.rest_with(None, true);
+    helper.quiesced_with(None, true);
     starts_the_count(root.address().exarchate(), || helper.retire());
     assert!(dissolves(&root));
 }
@@ -144,17 +144,17 @@ fn an_agent_that_goes_with_a_command_running_starts_the_count() {
 #[test]
 fn a_look_that_is_asked_for_loses_to_a_message() {
     let (_dir, mut root) = mailbox();
-    root.rest_with(None, true);
+    root.quiesced_with(None, true);
     assert!(!dissolves(&root));
     root.address().say("work").unwrap();
     assert!(matches!(root.next(), Next::Take { .. }));
 }
 
 #[test]
-fn a_resting_agent_is_not_held_by_what_it_would_not_take_up() {
+fn a_quiesced_agent_is_not_held_by_what_it_would_not_take_up() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", LATER);
-    // Its task is taken, so that it rests.
+    // Its task is taken, so that it quiesces.
     let mut offered = helper.drain().unwrap();
     let _ = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap();
     drop(offered);

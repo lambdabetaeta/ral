@@ -76,7 +76,7 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted(String::new());
             }
-            if self.body.nudges.rest == IdleQuestion::Asking(0) {
+            if self.body.nudges.question == IdleQuestion::Asking(0) {
                 return Ok(Outcome::Complete);
             }
             if self.fuse() {
@@ -85,7 +85,7 @@ impl Agent {
             // The request carries this grant, so the context is weighed for its tools.
             let laid = self.take_grant().is_ok();
             // Nobody asked for more than the gists it was opened to ask for.
-            if let IdleQuestion::Asking(left) = &mut self.body.nudges.rest {
+            if let IdleQuestion::Asking(left) = &mut self.body.nudges.question {
                 *left -= 1;
             } else if !retried {
                 self.mind_context()?;
@@ -438,7 +438,7 @@ impl Agent {
             .collect()
     }
 
-    /// Whether the agent converses, and so may rest between its requests.
+    /// Whether the agent converses, and so may quiesce between its requests.
     pub(super) fn lasting(&self) -> bool {
         !self.address().who().returns()
     }

@@ -229,7 +229,7 @@ fn a_window_types_stops_recalls_and_quits() {
 
         window.post(main, "one");
         let _ = until(&mut window, |window, _| {
-            window.log().usage().input > 0 && window.log().at_rest(main)
+            window.log().usage().input > 0 && window.log().is_quiesced(main)
         });
 
         // The unfinished text, as it grows.
@@ -257,7 +257,7 @@ fn a_window_types_stops_recalls_and_quits() {
         });
         assert_eq!(backs(&events), [(main, vec!["queued".to_owned()], false)]);
         let_stop.send(()).unwrap();
-        let after = until(&mut window, |window, _| window.log().at_rest(main));
+        let after = until(&mut window, |window, _| window.log().is_quiesced(main));
         assert_eq!(backs(&after), []);
 
         window.post(main, "again");

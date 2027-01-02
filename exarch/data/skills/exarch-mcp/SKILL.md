@@ -68,7 +68,7 @@ exarch-agents `listen [
 
 `explain exarch-agents` has the fields. `mcp-list` gives a server's events with the schemas of their arguments. The server must offer the events extension of the protocol, by polling.
 
-- It starts at rest, without your bindings or conversation, on a model and under a grant settled then. What the server tells of is its mail: it wakes for it, remembers what was said, and reads at its next step what comes while it works.
+- It starts quiesced, with no work, and without your bindings or conversation, on a model and under a grant settled then. What the server tells of is its mail: it wakes for it, remembers what was said, and reads at its next step what comes while it works.
 - Nothing that it writes reaches the server by itself: it answers only with the server's tools.
 - Strangers may write what it reads: give it the least grant that does. What it hears in one place it may repeat in another, so start one for each.
 - It can call tools and set wakeups of its own (`exarch-schedules`), but it starts no agent, and no agent hears from it or writes to it.

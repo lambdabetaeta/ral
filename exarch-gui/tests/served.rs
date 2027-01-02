@@ -417,7 +417,7 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
 }
 
 #[test]
-fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_was_said() {
+fn an_app_that_goes_leaves_a_quiesced_exarchate_that_ends_by_itself_if_anything_was_said() {
     let home = Home::new();
     let (_model, _tell) = scripted(&home);
     let begin = |idle: &str| {

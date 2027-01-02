@@ -9,12 +9,12 @@
 - One count holds for every cause: a cut answer, an early stop, an empty answer, a missing reply, a round whose calls were all malformed or unknown. Only a call that ran clears it. A program that ral rejects counts as run: finding its mistake is the agent's own work.
 - A round in which no call could run needs no notice: each call's result says why.
 - An agent broken off in its work is asked to go on also while a helper or a worker runs, since it waits for neither.
-- When the count is spent the agent comes to rest with an error on the record, and a returning agent fails.
+- When the count is spent the agent quiesces with an error on the record, and a returning agent fails.
 
 ## Where
 
 - `settle_turn` answers the calls, `answer` spends a repair on a round in which none ran (`exarch/src/agent/exchange.rs`); `tools::dispatch` says whether a call ran. `Nudges::spend` is the one bound, `BUDGET`, and `Nudges::reset` clears it (`exarch/src/agent/nudge.rs`).
-- Tests: `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/exchange/tests/scripted.rs`); `an_agent_that_runs_nothing_comes_to_rest_and_says_so` (`exarch/src/agent/main_loop/tests.rs`).
+- Tests: `a_broken_answer_runs_none_of_its_calls_and_answers_each` (`exarch/src/agent/exchange/tests/scripted.rs`); `an_agent_that_runs_nothing_quiesces_and_says_so` (`exarch/src/agent/main_loop/tests.rs`).
 
 ## See also
 

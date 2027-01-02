@@ -3,8 +3,8 @@
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
 use crate::agent::engine::Engine;
-use crate::agent::gauge::judge::{REQUESTS_AT_REST, asks_in};
-use crate::agent::nudge::{IdleQuestion, ask_at_rest};
+use crate::agent::gauge::judge::{REQUESTS_WHEN_QUIESCED, asks_in};
+use crate::agent::nudge::{IdleQuestion, ask_quiesced};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
@@ -25,7 +25,7 @@ use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
 enum Work {
-    /// Ask an agent at rest for gists.
+    /// Ask a quiesced agent for gists.
     Ask,
     Exchange(Lease),
     Command(Decision, Lease),
@@ -56,7 +56,7 @@ pub(super) fn take_input(
         .take(FollowUp::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
-        body.nudges.rest = IdleQuestion::Quiet;
+        body.nudges.question = IdleQuestion::Quiet;
     }
     Ok(taken)
 }
@@ -85,7 +85,7 @@ impl Agent {
             }
             let background = !self.is_workless();
             let wake = if self.fuse() { None } else { self.asks_at() };
-            self.mailbox.rest_with(wake, background);
+            self.mailbox.quiesced_with(wake, background);
             let work = match self.mailbox.wait(&last) {
                 Next::Ended => break,
                 Next::Take {
@@ -112,7 +112,7 @@ impl Agent {
                         Err(Unavailable::Failed(_)) => break,
                     }
                 }
-                Next::Rested => Work::Ask,
+                Next::Wake => Work::Ask,
                 // The top of the loop looks.
                 Next::Look | Next::Settled => continue,
             };
@@ -132,7 +132,7 @@ impl Agent {
                         break;
                     }
                 }
-                Work::Ask => match self.ask_at_rest() {
+                Work::Ask => match self.ask_quiesced() {
                     Ok(Some(exchange)) => {
                         last = status_of(self.exchange(&exchange));
                     }
@@ -177,7 +177,7 @@ impl Agent {
     /// tool and has a cache worth keeping.
     fn asks_at(&self) -> Option<Instant> {
         let Body { nudges, client, .. } = &self.body;
-        let IdleQuestion::Due(since) = nudges.rest else {
+        let IdleQuestion::Due(since) = nudges.question else {
             return None;
         };
         if !nudges.steers || !self.lasting() {
@@ -189,33 +189,33 @@ impl Agent {
     }
 
     /// Open an exchange that asks for gists, if they are still worth asking for.
-    /// One look to a rest, unless somebody has come before it.
-    fn ask_at_rest(&mut self) -> Result<Option<Lease>, Unavailable> {
+    /// One look each time it quiesces, unless somebody has come before it.
+    fn ask_quiesced(&mut self) -> Result<Option<Lease>, Unavailable> {
         let reading = self.body.reading(&self.reader(), self.window()?);
         // The machine may have slept past the cache's life.
         if self.body.cache_lost(true, now_unix_ms())
             || self.body.client.on_hold()
             || !reading.worth_asking()
         {
-            self.body.nudges.rest = IdleQuestion::Quiet;
+            self.body.nudges.question = IdleQuestion::Quiet;
             return Ok(None);
         }
         let rate = self.body.gauges.rate();
         let context = self.body.log.context();
         let outline = context.outline(|bytes| rate.tokens(bytes), reading.target(), false);
-        let rows = ask_at_rest(reading, &outline, context);
+        let rows = ask_quiesced(reading, &outline, context);
         let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
             return Ok(None);
         };
         self.emitter().emit_or_end(Forensic::Nudge {
-            cause: "context at rest".into(),
+            cause: "context while quiesced".into(),
             spent: None,
         });
-        self.body.nudges.rest = IdleQuestion::Asking(REQUESTS_AT_REST);
+        self.body.nudges.question = IdleQuestion::Asking(REQUESTS_WHEN_QUIESCED);
         Ok(Some(exchange))
     }
 
-    /// Run `exchange` to its end, and say where that leaves the rest: a failure
+    /// Run `exchange` to its end, and say what that leaves to be asked: a failure
     /// is not followed by another request unasked, nor is exarch's own question.
     fn exchange(&mut self, exchange: &Scope) -> Result<Outcome, Cause> {
         let ended = self.carry(exchange);
@@ -228,7 +228,7 @@ impl Agent {
             // The emitter's fault tells of a failure.
             let _ = self.mailbox.retire_reset(note);
         }
-        self.body.nudges.rest = match ended {
+        self.body.nudges.question = match ended {
             Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),
             _ => IdleQuestion::Quiet,
         };
@@ -404,7 +404,7 @@ fn unrecorded(failure: &Unavailable) -> Cause {
     }
 }
 
-/// What a job that ends at rest after `ended` pays.
+/// What a job that ends in quiescence after `ended` pays.
 fn status_of(ended: Result<Outcome, Cause>) -> Status<FOValue> {
     Status::Failed(match ended {
         Ok(Outcome::Answered(value)) => return Status::Replied(value),

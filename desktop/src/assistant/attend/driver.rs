@@ -280,7 +280,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
     fn rewind(&mut self, turn: u64) {
         let refused = match &mut self.run {
             DriverPhase::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
-            DriverPhase::Live(live) if !live.window.log().at_rest(ROOT) => WORKING,
+            DriverPhase::Live(live) if !live.window.log().is_quiesced(ROOT) => WORKING,
             DriverPhase::Live(live) => {
                 return live.window.command(ROOT, AgentCommand::Rewind(turn));
             }

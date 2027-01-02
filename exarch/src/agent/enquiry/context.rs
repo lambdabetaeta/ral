@@ -102,7 +102,7 @@ impl Dispatch<'_> {
         let reading = self.reading()?;
         // exarch's own question ends with a list that suffices.
         if self.body.nudges.asking() && reading.suffices() {
-            self.body.nudges.rest = IdleQuestion::Asking(0);
+            self.body.nudges.question = IdleQuestion::Asking(0);
         }
         let mut answer = self.reckoning(&taken, reading);
         if let Some((count, span)) = under {

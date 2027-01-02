@@ -127,7 +127,7 @@ impl Host for Dispatch<'_> {
         let scope = &scope.unshielded();
         let request = decode(&req, self.owner.who())?.into_request();
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
-            return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
+            return Err(failure(&ExarchFailure::Agent(AgentFailure::Quiesced)));
         }
         match request {
             Request::Agents(AgentsRequest::Reply(value)) => self.agent_reply(value),

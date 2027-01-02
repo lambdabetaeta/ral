@@ -44,7 +44,7 @@ pub(crate) enum AgentFailure {
     #[error("your parent has asked again; end this turn, and answer that")]
     AskedAgain,
     #[error("until the next message only `exarch-context` is answered")]
-    AtRest,
+    Quiesced,
     /// Asked by an agent that listens.
     #[error(
         "strangers write what you read, so exarch answers you only for mcp-list, mcp-call, exarch-look, exarch-context and exarch-schedules"
@@ -226,7 +226,7 @@ impl AgentFailure {
             | Self::NoReturnRecipient
             | Self::AlreadyReplied
             | Self::AskedAgain
-            | Self::AtRest
+            | Self::Quiesced
             | Self::Listener
             | Self::OverFirst(_)
             | Self::Unproposed(_)

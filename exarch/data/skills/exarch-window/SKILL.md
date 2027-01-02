@@ -85,7 +85,7 @@ Esc, Ctrl-C and Ctrl-D cancel or go back.
 
 ## What is on the screen
 
-The status line, under the transcript, shows from left to right: how long the current step has taken, nothing at rest; what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage and price. Where the window is narrow, the account goes first, then the bars, the token counts and the middle of the model's name. `shell silent` means that nothing comes from a shell in a container or on another machine.
+The status line, under the transcript, shows from left to right: how long the current step has taken, nothing once the agent has quiesced (finished or stopped); what the agent is doing (while the model answers, how many characters have arrived); the account, model and effort; how full the context is; how far you have scrolled; token usage and price. Where the window is narrow, the account goes first, then the bars, the token counts and the middle of the model's name. `shell silent` means that nothing comes from a shell in a container or on another machine.
 
 `/legend` explains the marks and colours in the transcript.
 

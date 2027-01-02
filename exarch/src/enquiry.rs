@@ -261,7 +261,7 @@ pub(crate) struct Deposit {
 pub struct Summary {
     /// Other live agents in the caller's tree.
     pub live: UnsignedInt<usize>,
-    /// Direct children at rest with a reply; reading does not consume it.
+    /// Quiesced direct children with a reply; reading does not consume it.
     pub replied: UnsignedInt<usize>,
 }
 
@@ -283,7 +283,7 @@ pub enum Spawner {
     Agent(String),
 }
 
-/// Roster state derived from an agent's rest, deposit and children.
+/// Roster state derived from an agent's quiescence, deposit and children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum RosterState {
     /// Working: not parked for a message.

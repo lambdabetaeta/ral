@@ -1009,8 +1009,8 @@ impl Exarchate {
         self.notifications.load(Ordering::Relaxed)
     }
 
-    /// Bar everybody, as a change of folders in `agent`'s hand does. The agent must be at rest,
-    /// lest its own rest lift the bar.
+    /// Bar everybody, as a change of folders in `agent`'s hand does. The agent must have quiesced,
+    /// lest its own quiescing lift the bar.
     pub(crate) fn bar(self: &Arc<Self>, agent: AgentId) -> Bar {
         let mut guard = self.lock().expect("exarchate lock intact");
         guard.live_agent_mut(agent).expect("a live agent").bars = true;

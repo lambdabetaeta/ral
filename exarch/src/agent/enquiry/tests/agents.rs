@@ -455,7 +455,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         };
         stop_grandchild(
             &mut enquiries,
-            Err("it is at rest, or does what the person asked"),
+            Err("it has quiesced, or does what the person asked"),
         );
         assert!(enquiries.audit().is_none());
         let (_, exchange) = take_job(&mut grandchild.mailbox).expect("its task");
@@ -594,7 +594,7 @@ fn a_dismissed_helper_lets_go_of_its_name() {
         start_named(enquiries, "helper").unwrap();
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("one")));
         let old = fleet.exarchate.named("helper").unwrap();
-        wait_at_rest(&old);
+        wait_quiesced(&old);
         enquiries.ask(dismiss("helper")).unwrap();
         assert!(!old.is_live());
         assert!(
@@ -611,7 +611,7 @@ fn a_dismissed_helper_lets_go_of_its_name() {
         assert_eq!(offered.join().unwrap(), Some(old.id()));
         drop(offered);
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("two")));
-        wait_at_rest(&newest);
+        wait_quiesced(&newest);
         let answer = enquiries.ask(awaited("helper")).unwrap();
         assert_eq!(str_field(&answer, "reply"), Some("two"));
     });

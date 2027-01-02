@@ -114,12 +114,12 @@ fn a_cache_is_lost_with_the_selection_or_by_its_age() {
     }
 }
 
-/// By minutes: the cache's age as the rest begins, how long it has lasted, and
+/// By minutes: the cache's age as the agent quiesces, how long it has been quiesced, and
 /// the wait that remains.
 #[test]
 fn an_agent_is_asked_while_what_its_cache_had_left_still_lasts() {
     let hour = Duration::from_hours(1);
-    for (age, rested, wait) in [
+    for (age, quiesced, wait) in [
         (0, 0, Some(25 * 60)),
         (0, 20, Some(5 * 60)),
         (26, 0, Some(14 * 60 + 10)),
@@ -131,13 +131,13 @@ fn an_agent_is_asked_while_what_its_cache_had_left_still_lasts() {
     ] {
         let (read, since) = (1_000, 1_000 + age * 60_000);
         let wait = wait.map(Duration::from_secs);
-        let asks = asks_in(read, since, since + rested * 60_000, hour);
-        assert_eq!(asks, wait, "{age}, {rested}");
+        let asks = asks_in(read, since, since + quiesced * 60_000, hour);
+        assert_eq!(asks, wait, "{age}, {quiesced}");
     }
     assert_eq!(
         asks_in(1_000, 999, 999, hour),
         None,
         "a clock that went back"
     );
-    assert_eq!(asks_in(999, 1_000, 999, hour), None, "and in the rest");
+    assert_eq!(asks_in(999, 1_000, 999, hour), None, "and while quiesced");
 }

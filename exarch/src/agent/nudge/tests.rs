@@ -234,10 +234,10 @@ fn the_table_divides_a_long_run_and_stays_short() {
     }
     log.append_user("go".into(), Voice::Human).unwrap();
     let outline = |working| (log.context()).outline(|bytes| bytes as u64 / 4, 100_000, working);
-    let at_rest = table(&outline(false), 100_000);
+    let quiesced = table(&outline(false), 100_000);
     assert!(
-        at_rest.contains("\"go\"") && !at_rest.contains("in hand"),
-        "{at_rest}"
+        quiesced.contains("\"go\"") && !quiesced.contains("in hand"),
+        "{quiesced}"
     );
     let table = table(&outline(true), 100_000);
     assert!(table.len() < 4096, "{}: {table}", table.len());

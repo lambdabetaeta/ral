@@ -136,7 +136,7 @@ pub(crate) enum ReportsTo {
         parent: Arc<AgentIdentity>,
         idle: IdleLimit,
     },
-    /// Born to listen: it rests without limit and returns nothing.
+    /// Born to listen: it stays quiesced without limit and returns nothing.
     Listener(Arc<AgentIdentity>),
 }
 

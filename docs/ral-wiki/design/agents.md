@@ -6,7 +6,7 @@
 
 - A *location* makes and reaps the agent's engine, whether in-process or across a socket. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's. All engines of an exarchate live at one location; at a [[design/places|place]] a helper is born beside its parent.
 - An address admits posts and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through the agent directory.
-- A human root answers to the human, not to another agent; a helper answers to the agent that launched it; a listener has a parent too, but returns nothing and rests without limit, its events being its own mail ([[design/mcp|mcp]]). Birth assigns a spawn budget and whether the agent returns.
+- A human root answers to the human, not to another agent; a helper answers to the agent that launched it; a listener has a parent too, but returns nothing and stays quiesced (without work, though able to start again by itself) without limit, its events being its own mail ([[design/mcp|mcp]]). Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
 ## Enduring facts
@@ -27,7 +27,7 @@
 ## Replying by value
 
 - **A returning agent's value is the argument of its `reply`; prose is never scraped from a step** ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]). Helpers and the headless root return. A headless root answers its staged submission rather than owing a report to a parent.
-- **A reply is paid where it is said**, in one line with its row on the screen: the parent has it before the batch is over, and no later Stop or crash takes it back. The rest of the batch still runs, then the exchange ends and the helper rests, still addressable. A helper's later reply stands in place of the earlier, unless the parent has asked again in between; a headless run takes one. The parent awaits the value under the type it demands.
+- **A reply is paid where it is said**, in one line with its row on the screen: the parent has it before the batch is over, and no later Stop or crash takes it back. The rest of the batch still runs, then the exchange ends and the helper has quiesced, still addressable. A helper's later reply stands in place of the earlier, unless the parent has asked again in between; a headless run takes one. The parent awaits the value under the type it demands.
 - A reply is a private post to the parent as well, so it can be read again on the board; if the board fails, it is paid all the same.
 - **A post that tags the parent answers too**, if the agent's own turn made it after it took up the request ([[invariants/a-post-answers-only-a-request-its-author-had-taken|a-post-answers-only-a-request-its-author-had-taken]]). It pays when the job ends and not before, so a failure after "half done" is told as a failure; the parent has the notice at once, so that a question does not wait.
 - Only helpers owe durable reports. Debts follow parent edges, so waits descend a finite tree. A peer's post creates no debt, since peer debts could form cycles.
@@ -36,7 +36,7 @@
 
 **All agents of an exarchate share one board, where a post tells whom it tags** ([[decisions/261230_a-board-for-what-agents-say|a-board-for-what-agents-say]]).
 
-- `@name` tags an agent, `#word` a theme. Whoever is tagged gets a notice with the ID and the first two lines, as a telephone shows one, between two steps of its work or, at rest, as a job. So any agent may wake any other, and what a post says is read only by those who ask for it.
+- `@name` tags an agent, `#word` a theme. Whoever is tagged gets a notice with the ID and the first two lines, as a telephone shows one, between two steps of its work or, once it has quiesced, as a job. So any agent may wake any other, and what a post says is read only by those who ask for it.
 - A post is public, or private to those whom it tags ([[invariants/a-private-post-is-shown-only-to-whom-it-names|a-private-post-is-shown-only-to-whom-it-names]]). A parent's private post to its helper is a request, which is owed a reply; every other post is a note.
 - One looks up what tags one, a theme, or all, twenty at a time and the newest first. A post may carry a value of first-order data, which its notice names and does not show.
 - A name that nobody has refuses the post. So code that holds an `@` goes in the value, which is not searched for tags.
@@ -45,7 +45,7 @@
 ## A script waits
 
 - **One waits by name, and only for a helper of one's own.** `` `await `` gives how the helper ended last, once it owes nothing: at once if it has replied, and after a follow-up the answer to that. A handle would die with the shell; a name stands in the log, also after a restart. Every wait goes one step down the tree, so no two agents wait for each other.
-- **A worker may ask for what needs the fleet and the log alone**: `list`, `start` (`amnemon`), `stop`, `dismiss`, `await`, and the whole board. What needs the turn or the conversation stays in the foreground. So a whole workflow runs in one `spawn`, with `par`, `race` and `cancel` as its words, while the agent rests or talks.
+- **A worker may ask for what needs the fleet and the log alone**: `list`, `start` (`amnemon`), `stop`, `dismiss`, `await`, and the whole board. What needs the turn or the conversation stays in the foreground. So a whole workflow runs in one `spawn`, with `par`, `race` and `cancel` as its words, while the agent is quiesced or talks.
 - **To wait for an answer is to be told of it.** While a script waits, the notice is offered to nobody, and the script takes it; the agent hears of the script's end, as of any worker's. A wait that is cancelled leaves the notice. An agent that returns keeps its notice: its job would else look finished between two stages.
 - A helper that a worker starts lies under what the worker lies under. It outlives the script; a `/clear` closes it, and the worker of the old shell can then start nothing.
 - Esc ends a wait in the foreground, and leaves a worker's alone as it does every loose worker.
@@ -68,7 +68,7 @@
 - Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) is a row of the log, and cancels what the agent has in hand: the exchange of a job, or a command that the person asked for, which he alone stops. Helpers, schedules and loose workers survive, and the agent stays steerable ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
 - An orderly end is a durable decision; a scope cut only ends the running instance. The distinction lets a crash, host shutdown or recording failure leave a prefix from which open lives can be restored.
 - Cancellation travels on scopes, never as a message ([[invariants/a-cancellation-is-not-a-message|cancellation is not a message]], [[internals/cancellation|cancellation]]).
-- A job is a recorded busy period, not a scope: it opens when an input is accepted at rest and settles when nothing is queued and nothing is owed, or, once stopped, next of all, though helpers work on; a helper's report then opens another.
+- A job is a recorded busy period, not a scope: it opens when a quiesced agent accepts an input and settles when nothing is queued and nothing is owed, or, once stopped, next of all, though helpers work on; a helper's report then opens another.
 
 ## Schedules
 

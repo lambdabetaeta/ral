@@ -122,7 +122,7 @@ fn a_parents_stop_leaves_a_persons_command_alone() {
         panic!("expected a command")
     };
     let attempt = root.stop_descendant(&address, |_| row("stop")).unwrap();
-    assert_eq!(attempt, StopAttempt::AtRest);
+    assert_eq!(attempt, StopAttempt::Quiesced);
     assert!(!within.is_cancelled());
     assert!(address.stop_current());
     assert!(within.is_cancelled());

@@ -205,8 +205,8 @@ fn resource_rows(
             .survey(|view| {
                 let who = view.who();
                 let ends = who.parent().is_some() && !who.listens();
-                let rest = view.rest_since().filter(|_| ends)?;
-                Some(idle.saturating_sub(rest.elapsed()))
+                let since = view.quiesced_since().filter(|_| ends)?;
+                Some(idle.saturating_sub(since.elapsed()))
             })
             .into_iter()
             .min();
@@ -216,7 +216,7 @@ fn resource_rows(
             Some(idle.as_secs()),
             Policy::Reap,
             Some(
-                "agents that another started end after resting with no admissible input"
+                "agents that another started end after staying quiesced with no admissible input"
                     .to_string(),
             ),
         ));

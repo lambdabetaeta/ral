@@ -324,7 +324,7 @@ fn a_port_retained_across_host_end_keeps_final_usage_but_no_live_rows() {
 }
 
 #[test]
-fn a_due_wakeup_opens_a_job_at_rest() {
+fn a_due_wakeup_opens_a_job_once_quiesced() {
     let launch = TestLaunch::new("system");
     let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(

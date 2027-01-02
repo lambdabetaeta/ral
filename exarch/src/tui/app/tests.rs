@@ -308,13 +308,13 @@ fn recording_failure_with_independent_root(poison: bool) {
 /// A helper that has replied waits in its mailbox, not at a commit, when the
 /// shared writer fails.
 #[test]
-fn a_resting_helper_delivers_a_late_write_failure_before_its_death() {
+fn a_quiesced_helper_delivers_a_late_write_failure_before_its_death() {
     for poison in [false, true] {
-        resting_helper_outlives_its_writer(poison);
+        quiesced_helper_outlives_its_writer(poison);
     }
 }
 
-fn resting_helper_outlives_its_writer(poison: bool) {
+fn quiesced_helper_outlives_its_writer(poison: bool) {
     use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{Status as ReplyStatus, ViewEvent};
@@ -330,18 +330,18 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     testkit::launch_child(&parent, child, None);
     let host = testkit::host(parent);
     let (mut app, _served) = app_for_host(&host);
-    let rested = || {
+    let quiesced = || {
         let inspected = handle.inspect(|view| {
             let (line, status) = view.status_at()?;
-            let rests = view.mail().job().is_none() && matches!(status, ReplyStatus::Replied(_));
-            rests.then_some(line)
+            let quiesced = view.mail().job().is_none() && matches!(status, ReplyStatus::Replied(_));
+            quiesced.then_some(line)
         });
         inspected.unwrap()
     };
-    let payment = ral_core::test_helper::eventually(Duration::from_secs(5), rested);
+    let payment = ral_core::test_helper::eventually(Duration::from_secs(5), quiesced);
     handle
         .exarchate()
-        .certify(payment.expect("the helper replies and rests"))
+        .certify(payment.expect("the helper replies and quiesces"))
         .unwrap();
     until(&mut app, |app| app.tabs.in_bar(id));
     if poison {
@@ -435,7 +435,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some((_, OfferedItem::Command(_, AgentCommand::Resources)))
             ));
             drop(offered);
-            until(&mut app, |app| app.window.log().at_rest(id));
+            until(&mut app, |app| app.window.log().is_quiesced(id));
             app.key(key, &ctx());
             assert!(!app.window.taking_back(id), "no job, so no Stop");
             assert_eq!(app.prompt_state.prompt_text(), recalled);
@@ -516,13 +516,13 @@ fn escape_on_a_root_with_a_working_helper_settles_its_job_and_the_report_opens_a
 fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     let (mut app, _served, mut root) = app();
     let id = root.id();
-    root.say("waiting at rest").unwrap();
+    root.say("waiting, quiesced").unwrap();
     until(&mut app, |app| !app.window.log().recallable(id).is_empty());
     app.prompt_state.set_prompt("draft");
     press(&mut app, KeyCode::Esc);
     assert!(
         !app.window.taking_back(id),
-        "at rest there is no job to stop"
+        "once quiesced there is no job to stop"
     );
     let (_, exchange) = take_job(&mut root.mailbox).unwrap();
     press(&mut app, KeyCode::Esc);

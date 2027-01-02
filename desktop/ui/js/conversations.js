@@ -194,7 +194,7 @@ function there(place, { run, folder, model, works, unfit }) {
   const key = keyOf(place, run);
   const act = handlers.holds(key) ? actionButton("End", "row-act btn-mini close", handlers.end) : "";
   if (act) act.title = "End it. Other windows on it end too.";
-  const state = unfit !== null ? "" : works ? span("row-state open", "working") : span("row-state", "at rest");
+  const state = unfit !== null ? "" : works ? span("row-state open", "working") : span("row-state", "quiesced");
   const li = item(key, unfit === null ? leaf(folder) : run, unfit, model ?? "", state, act,
     () => handlers.open({ run, options: { runtime: "host", profile: null }, open: true }, place));
   li.title = folder;

@@ -8,7 +8,7 @@ The unclosed turn is the newest turn while the protocol is mid-turn; at `ReadyFo
 
 - The turn in hand can still grow: a call awaits its result, or steering is yet to land. A gist or a read that fixed it would fix a part.
 - A gist over it would take the work the model is doing out from under it. The invariant is stated at the turn, the coarsest address at which it is true, so earlier turns of the same prompt can be covered and read.
-- A user `/rewind` or `/clear` takes turns away and stands for none; it is admitted whenever a new turn is, and at rest nothing is unclosed.
+- A user `/rewind` or `/clear` takes turns away and stands for none; it is admitted whenever a new turn is, and once the agent has quiesced nothing is unclosed.
 
 ## Where
 

@@ -1,6 +1,6 @@
 # An exchange that nobody asked for has no powers
 
-**While exarch's own question to an agent at rest is open, the agent's commands compute and enquire of `exarch-context`, and can do nothing else.**
+**While exarch's own question to a quiesced agent (one that has finished, or was stopped) is open, the agent's commands compute and enquire of `exarch-context`, and can do nothing else.**
 
 ## Why
 
@@ -13,7 +13,7 @@ Nobody has asked for anything, and nobody is there to see what is done. A senten
 - A card (`exarch-surface`) still reaches the rail: it is words on a screen, as a reply is.
 - Whoever comes cuts the exchange (`LiveAgent::arrived`), and what they ask runs with the session's powers and names, which the runs aside have not touched.
 - The provider's own web search stays on offer: the tools stand at the head of the cached prefix, and to withdraw one would lose the cache that the question is there to use.
-- Tests: `both_carriers_run_aside_without_powers_names_or_workers` (`core/src/carrier/socket/serve/tests.rs`); `an_agent_at_rest_can_only_enquire_of_its_context` and `a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power` (`exarch/src/agent/main_loop/tests.rs`).
+- Tests: `both_carriers_run_aside_without_powers_names_or_workers` (`core/src/carrier/socket/serve/tests.rs`); `a_quiesced_agent_can_only_enquire_of_its_context` and `a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power` (`exarch/src/agent/main_loop/tests.rs`).
 
 ## See also
 

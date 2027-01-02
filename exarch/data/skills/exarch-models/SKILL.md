@@ -103,4 +103,4 @@ The provider searches the web for you with `anthropic`, `gemini`, `openai` (Resp
 - `--via TAGS`, with `--model`, pins the upstreams that serve an OpenRouter model, most preferred first. If none can serve, the request fails.
 - `EXARCH_CODEX_CLIENT_VERSION` sets the client version stated to Codex, which decides the models it lists.
 - Model lists are kept for six hours.
-- An agent at rest may make up to ten requests to shorten its context before the provider's cache of it lapses.
+- A quiesced agent (finished or stopped) may make up to ten requests to shorten its context before the provider's cache of it lapses.

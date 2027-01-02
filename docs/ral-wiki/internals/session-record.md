@@ -39,7 +39,7 @@ The first line also says if the exarchate is headless (`returns`), its place (`p
 
 | the answer | what the log gets | what follows |
 |---|---|---|
-| ends | one line: the message, whole | its calls, or rest |
+| ends | one line: the message, whole | its calls, or the agent quiesces |
 | is stopped | one line: the prose said so far as the message, without thoughts or calls; a `Notice` that it was stopped there; `Cancelled` | the next prompt |
 | is stopped before any prose | `Cancelled` | the next prompt |
 | breaks ([[internals/provider-fault-recovery|provider fault recovery]]) | nothing of it; one `Retried` for each request that fails | the request is made again while patience lasts |

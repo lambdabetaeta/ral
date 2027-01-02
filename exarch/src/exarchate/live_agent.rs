@@ -53,7 +53,7 @@ pub(super) struct LiveAgent {
     pub(super) background: bool,
     /// Its owner is to look again.
     pub(super) look: bool,
-    /// When a rest is to end by itself.
+    /// When quiescence is to end by itself.
     pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
     started: Instant,
@@ -191,7 +191,7 @@ impl<'a> View<'a> {
     pub(crate) fn active(&self) -> bool {
         self.live_agent.is_some_and(|live| live.active)
     }
-    pub(crate) fn rest_since(&self) -> Option<Instant> {
+    pub(crate) fn quiesced_since(&self) -> Option<Instant> {
         self.live_agent
             .filter(|_| self.mail().job().is_none())
             .map(|live| live.since)

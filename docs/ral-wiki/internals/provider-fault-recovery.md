@@ -68,7 +68,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. On Linux and macOS its clock stands while the machine sleeps, so a sleeping laptop spends nothing.
 - `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
 - A stop ends the wait within 50 ms.
-- When retries run out, the last failure is reported, a `Transient` with the number of attempts (a refusal waited out stays `Refused`), and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
+- When retries run out, the last failure is reported, a `Transient` with the number of attempts (a refusal waited out stays `Refused`), and the agent quiesces. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
 - Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is made anew for each attempt, for the reader that its credential makes ([[invariants/a-request-is-made-for-its-reader|a-request-is-made-for-its-reader]]).
 
 ## Liveness follows response bytes

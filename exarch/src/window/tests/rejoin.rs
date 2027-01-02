@@ -287,15 +287,15 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
     let settled = |window: &Window| {
         window.lost_link().is_none()
             && window.unsettled().is_empty()
-            && window.log().at_rest(main)
+            && window.log().is_quiesced(main)
             && window.log().written() == host.directory().reach().written
     };
-    let rested = eventually(WAIT, || {
+    let quiesced = eventually(WAIT, || {
         late.lock_ignore_poison().clear();
         hear(&mut window, &mut heard, Duration::from_millis(20));
         settled(&window).then_some(())
     });
-    assert!(rested.is_some(), "{:?}", window.unsettled());
+    assert!(quiesced.is_some(), "{:?}", window.unsettled());
 
     let (log, commits) = folded(&dir);
     let mut numbers = BTreeSet::new();

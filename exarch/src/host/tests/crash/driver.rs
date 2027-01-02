@@ -49,7 +49,7 @@ pub(super) enum Action {
     DressedBatch,
     Effects,
     Term,
-    Rest,
+    Quiesce,
     Resume,
     Tree,
     Spawn,
@@ -252,7 +252,7 @@ pub(super) fn scripted_child() {
     // Barred, a root takes no seed; set before any owner starts, the bar is
     // there first. It lasts until the child ends.
     let (host, _bar) = match action {
-        Action::Rest | Action::Resume => held(resume(&dir, matches!(action, Action::Resume))),
+        Action::Quiesce | Action::Resume => held(resume(&dir, matches!(action, Action::Resume))),
         Action::Post | Action::RetrySource => held(start(&dir, action)),
         Action::DressedBatch => (dressed_batch(&dir, MARKER), None),
         Action::Effects => {
@@ -334,7 +334,7 @@ pub(super) fn scripted_child() {
                 })
             )
         }),
-        Action::Fresh | Action::Rest | Action::Resume | Action::Tree => {}
+        Action::Fresh | Action::Quiesce | Action::Resume | Action::Tree => {}
     }
     assert_eq!(host.end(), Vec::<String>::new());
     send(&mut stream, DONE);

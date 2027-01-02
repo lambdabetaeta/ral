@@ -765,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conversing_roots_schedule_survives_settlement_and_opens_a_job_at_rest() {
+    fn a_conversing_roots_schedule_survives_settlement_and_opens_a_job_once_quiesced() {
         let mut agent = trunk(false);
         // `now` is due before the owner starts; the other stays booked.
         for (label, after) in [("now", Duration::ZERO), ("kept", SOON)] {
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(host.end(), [] as [String; 0]);
     }
 
-    fn wait_for_scheduled_rest(host: &crate::host::Host) -> JobId {
+    fn wait_for_scheduled_quiescence(host: &crate::host::Host) -> JobId {
         let root = AgentId::new(0);
         let exarchate = &host.fleet().exarchate;
         let since = exarchate.live().begun();
@@ -849,7 +849,7 @@ mod tests {
             .exarchate
             .address(host.children()[0])
             .expect("a live root");
-        let first_job = wait_for_scheduled_rest(&host);
+        let first_job = wait_for_scheduled_quiescence(&host);
         address
             .inspect(|view| {
                 assert_eq!(view.mail().job(), Some(first_job));

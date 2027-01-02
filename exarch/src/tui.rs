@@ -70,7 +70,7 @@ pub(crate) fn enter() -> Result<TerminalGuard, String> {
 /// How long a dead subagent's tab survives in the bar, so its last frame is
 /// still readable before `tabs` ages it out.
 pub(super) const LINGER: Duration = Duration::from_secs(90);
-/// How long a resting helper may sit idle before its row demotes to a
+/// How long a quiesced helper may sit idle before its row demotes to a
 /// compact slate, in place in the spawn tree.
 ///
 /// A frontend rule read off the time of the agent's last line: nothing agent-side

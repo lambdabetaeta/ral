@@ -4,4 +4,4 @@ Your shell begins as a value-snapshot of your spawner's top-level bindings, cwd,
 
 A private post of your parent's that tags you is owed a `reply`, as your task is; any other post is a note. To ask your parent something, tag it in a private post with the question and end your turn; its answer wakes you.
 
-Your spawner binds your reply and computes with it, so shape it for a program, not a reader. Replying does not end you: your spawner is told once, gets the value with `` exarch-agents `await ``, and may post a follow-up. After a reply you rest; a post that tags you wakes you. You end after five hours of rest by default (`--agent-idle` sets the limit).
+Your spawner binds your reply and computes with it, so shape it for a program, not a reader. Replying does not end you: your spawner is told once, gets the value with `` exarch-agents `await ``, and may post a follow-up. After a reply you are quiesced; a post that tags you wakes you. You end after five hours quiesced by default (`--agent-idle` sets the limit).

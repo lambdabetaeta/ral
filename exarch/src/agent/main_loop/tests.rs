@@ -145,7 +145,7 @@ fn an_interactive_root_cannot_reply_without_a_taken_seed() {
 
 /// The nudges continue the one prompt: they are notices, not new prompts.
 #[test]
-fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
+fn a_helper_without_a_reply_nudges_then_fails_once_quiesced() {
     let parent = trunk(false);
     let mut helper = parent.fresh_child().unwrap();
     let script = (0..4).fold(Script::new(), |script, _| {
@@ -171,7 +171,7 @@ fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
 /// Whatever breaks it, four times in a row is the end; the script has no fifth
 /// answer. A call that ran begins the count anew.
 #[test]
-fn an_agent_that_runs_nothing_comes_to_rest_and_says_so() {
+fn an_agent_that_runs_nothing_quiesces_and_says_so() {
     let cut = || Reply::cut(vec![ral_call("c", "1")]);
     let unknown = || {
         let mut call = ral_call("c", "1");
@@ -471,8 +471,8 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
         agent.asks_at().is_none(),
         "whoever opens an exarchate is there"
     );
-    agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms());
-    agent.mailbox.rest_with(Some(Instant::now()), false);
+    agent.body.nudges.question = IdleQuestion::Due(now_unix_ms());
+    agent.mailbox.quiesced_with(Some(Instant::now()), false);
     agent
 }
 
@@ -515,21 +515,21 @@ fn writing(to: &std::path::Path) -> String {
 const LIST: &str = "exarch-context `gist $[[[from: 1, to: 2, text: 'the x']]]";
 
 #[test]
-fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
+fn a_quiesced_agent_gives_its_list_and_makes_no_request_after_it() {
     let script = Script::new().then(Reply::tool_calls(vec![ral_call("c", LIST)]));
     let mut agent = full(|_| script);
     assert!(agent.asks_at().is_some());
-    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = agent.ask_quiesced().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     assert_eq!(requests(&agent), 1);
     assert!(agent.body.log.context().any_waiting());
-    assert!(agent.asks_at().is_none(), "once in a rest");
+    assert!(agent.asks_at().is_none(), "once while quiesced");
     let reading = agent.body.reading(&agent.reader(), Some(64_000));
     assert!(!reading.worth_asking(), "the gists suffice");
 }
 
 #[test]
-fn an_agent_at_rest_can_only_enquire_of_its_context() {
+fn a_quiesced_agent_can_only_enquire_of_its_context() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("made-by-nobody");
     let write = writing(&file);
@@ -563,7 +563,7 @@ fn an_agent_at_rest_can_only_enquire_of_its_context() {
     let calls = calls.map(|(i, command)| ral_call(&format!("c{i}"), command));
     let script = Script::new().then(Reply::tool_calls(calls.collect()));
     let mut agent = full(|_| script);
-    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = agent.ask_quiesced().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     let results = results(&agent);
     let (took, left) = results.split_at(answered.len());
@@ -582,7 +582,7 @@ fn an_agent_at_rest_can_only_enquire_of_its_context() {
 }
 
 #[test]
-fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
+fn a_quiesced_agent_reads_and_gives_lists_until_one_suffices() {
     let turns = [
         "exarch-context `read $[[from: 2, to: 2]]",
         "exarch-context `gist $[[[from: 2, to: 2, text: 'read it']]]",
@@ -594,14 +594,14 @@ fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
         script.then(Reply::tool_calls(vec![ral_call("c", command)]))
     });
     let mut agent = full(|_| script);
-    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = agent.ask_quiesced().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     assert_eq!(requests(&agent), 4);
     assert!(agent.body.reading(&agent.reader(), Some(64_000)).suffices());
 }
 
 #[test]
-fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
+fn a_stubborn_quiesced_agent_is_left_after_ten_requests() {
     let mut agent = full(|address| {
         let command = move || {
             drop(address.act(UserAction::Command(AgentCommand::Resources)));
@@ -613,7 +613,7 @@ fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     let window = agent.mailbox.narrow_window("claude-opus-5-6", 32_000);
     window.unwrap();
     agent.emitter().certify().unwrap();
-    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = agent.ask_quiesced().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     assert_eq!(requests(&agent), 10);
     let context = agent.body.log.context();
@@ -637,7 +637,7 @@ fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power() {
             .then(Reply::tool_calls(theirs.into()));
         echoes(script, 10).then(Reply::text("hello"))
     });
-    let nudged = agent.ask_at_rest().unwrap().expect("worth asking");
+    let nudged = agent.ask_quiesced().unwrap().expect("worth asking");
     let outcome = agent.exchange(&nudged);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)));
     assert_eq!(requests(&agent), 1);
@@ -652,7 +652,7 @@ fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power() {
             .all(|told| told.contains("EXIT: 0"))
     );
     assert_eq!(agent.address().queued_posts(), []);
-    assert!(agent.asks_at().is_some(), "a new rest");
+    assert!(agent.asks_at().is_some(), "quiesced anew");
 }
 
 #[test]
@@ -665,7 +665,7 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
         })
     };
     let mut agent = full(|_| Script::new().then(Reply::error(limit())));
-    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = agent.ask_quiesced().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
     let booked = |agent: &Agent| {
         let booked = agent
@@ -684,14 +684,14 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
         cause: Box::new(service_response(400, "prompt is too long")),
     };
     let mut crowded = full(|_| Script::new().then(Reply::error(overflow)));
-    let exchange = crowded.ask_at_rest().unwrap().expect("worth asking");
+    let exchange = crowded.ask_quiesced().unwrap().expect("worth asking");
     let _ = crowded.exchange(&exchange);
     assert_eq!(requests(&crowded), 1);
     let kept = crowded.body.log.context().answered_at();
     assert!(kept.is_some(), "nothing is copied for nobody");
 
     assert_eq!(
-        agent.body.nudges.rest,
+        agent.body.nudges.question,
         IdleQuestion::Quiet,
         "and nothing is asked again"
     );
@@ -716,7 +716,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     for mut agent in [trunk(true), chat_trunk(), parent.fresh_child().unwrap()] {
         set_provider(&mut agent, claude(Script::new()));
         close_exchange(&mut agent, "one", "two");
-        agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms());
+        agent.body.nudges.question = IdleQuestion::Due(now_unix_ms());
         assert!(agent.asks_at().is_none());
     }
     let mut unsaid = full(|_| Script::new());
@@ -727,17 +727,17 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     small.body.log.rewind(1).unwrap();
     close_exchange(&mut small, "one", "two");
     small.emitter().certify().unwrap();
-    assert!(small.ask_at_rest().unwrap().is_none(), "little to shorten");
+    assert!(small.ask_quiesced().unwrap().is_none(), "little to shorten");
     assert_eq!(
-        small.body.nudges.rest,
+        small.body.nudges.question,
         IdleQuestion::Quiet,
-        "one look to a rest"
+        "one look each time it quiesces"
     );
 
     let mut slept = full(|_| Script::new());
     heard(&mut slept, 61);
-    assert!(slept.ask_at_rest().unwrap().is_none(), "the cache is gone");
-    assert_eq!(slept.body.nudges.rest, IdleQuestion::Quiet);
+    assert!(slept.ask_quiesced().unwrap().is_none(), "the cache is gone");
+    assert_eq!(slept.body.nudges.question, IdleQuestion::Quiet);
 
     let mut edited = full(|_| Script::new());
     assert!(edited.asks_at().is_some());
@@ -747,7 +747,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
 
     let mut met = full(|_| Script::new());
     let _ = met.address().say("I am back").unwrap();
-    assert!(met.ask_at_rest().unwrap().is_none(), "somebody has come");
+    assert!(met.ask_quiesced().unwrap().is_none(), "somebody has come");
 }
 
 /// The provider heard this agent's last request so many minutes ago.
@@ -809,7 +809,7 @@ fn a_prompt_that_folded_and_was_stopped_unheard_is_followed_by_no_question() {
         !agent.body.log.context().any_waiting(),
         "folded for the prompt"
     );
-    assert!(matches!(agent.body.nudges.rest, IdleQuestion::Due(_)));
+    assert!(matches!(agent.body.nudges.question, IdleQuestion::Due(_)));
     assert!(agent.asks_at().is_none());
 }
 
@@ -823,7 +823,7 @@ fn a_failure_is_followed_by_no_question() {
     };
     let mut refused = full(|_| Script::new().then(failed()));
     let _ = human_exchange(&mut refused, "go");
-    assert_eq!(refused.body.nudges.rest, IdleQuestion::Quiet);
+    assert_eq!(refused.body.nudges.question, IdleQuestion::Quiet);
 
     let script = |_| Script::new().then(Reply::text("working")).then(failed());
     let mut carried = full(script);
@@ -832,7 +832,7 @@ fn a_failure_is_followed_by_no_question() {
     let _ = carried.ral(&SessionScope::default().child(), pin, 5);
     let _ = human_exchange(&mut carried, "go");
     assert_eq!(requests(&carried), 2, "the pin carries it on");
-    assert_eq!(carried.body.nudges.rest, IdleQuestion::Quiet);
+    assert_eq!(carried.body.nudges.question, IdleQuestion::Quiet);
 }
 
 /// The stopped prompt is a row of the table, and not in hand; the question that
@@ -852,8 +852,8 @@ fn the_question_after_a_stop_says_so() {
         let outcome = human_exchange(&mut agent, "drop the table");
         settle(&mut agent, outcome);
         agent.emitter().certify().unwrap();
-        agent.mailbox.rest_with(Some(Instant::now()), false);
-        let question = agent.ask_at_rest().unwrap().expect("worth asking");
+        agent.mailbox.quiesced_with(Some(Instant::now()), false);
+        let question = agent.ask_quiesced().unwrap().expect("worth asking");
         let messages = agent.rendered_messages();
         let [.., table, notice] = &messages[..] else {
             panic!("the question is two messages");
@@ -873,20 +873,24 @@ fn the_question_after_a_stop_says_so() {
         assert!(!table.contains("in hand"), "{table}");
         let outcome = agent.exchange(&question);
         assert!(matches!(outcome, Ok(Outcome::Cancelled)));
-        assert_eq!(agent.body.nudges.rest, IdleQuestion::Quiet, "one to a rest");
+        assert_eq!(
+            agent.body.nudges.question,
+            IdleQuestion::Quiet,
+            "one each time it quiesces"
+        );
     }
 }
 
 /// Through the agent's own loop, its time come: one question, and then it
-/// rests until somebody writes.
+/// stays quiesced until somebody writes.
 #[test]
-fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
+fn a_quiesced_agent_asks_once_and_then_answers_whoever_comes() {
     let script = Script::new()
         .then(Reply::tool_calls(vec![ral_call("c", LIST)]))
         .then(Reply::text("hello"));
     let mut agent = full(|_| script);
     heard(&mut agent, 25);
-    agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms() - 25 * 60_000);
+    agent.body.nudges.question = IdleQuestion::Due(now_unix_ms() - 25 * 60_000);
     let (emitter, address) = (agent.emitter().clone(), agent.address().clone());
     let asked = || {
         let commits = crate::exarchate::commits(&emitter);
@@ -894,15 +898,15 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
         let started = |r: &&Record| matches!(r, Record::Forensic(Forensic::TurnStarted { .. }));
         records.filter(started).count()
     };
-    let resting = || address.inspect(|view| view.mail().job().is_none()).unwrap();
+    let quiesced = || address.inspect(|view| view.mail().job().is_none()).unwrap();
     let settled = |times| {
-        let rested = || (asked() == times && resting()).then_some(());
-        ral_core::test_helper::eventually(Duration::from_secs(20), rested)
+        let reached = || (asked() == times && quiesced()).then_some(());
+        ral_core::test_helper::eventually(Duration::from_secs(20), reached)
     };
     let host = host(agent);
     assert!(settled(1).is_some(), "the question");
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(asked(), 1, "one to a rest");
+    assert_eq!(asked(), 1, "one each time it quiesces");
     address.say("I am back").unwrap();
     assert!(settled(2).is_some(), "their prompt");
     drop(host);

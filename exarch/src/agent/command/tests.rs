@@ -146,7 +146,7 @@ fn clear_and_dismiss_commit_each_take_with_its_effect() {
 }
 
 #[test]
-fn resources_command_runs_at_rest_once_without_opening_a_job() {
+fn resources_command_runs_while_quiesced_once_without_opening_a_job() {
     let mut first = Agent::for_test("system").unwrap();
     let session = testkit::human_child(&mut first, Memory::Amnemon, None).unwrap();
     let handle = session.address();
@@ -200,7 +200,7 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
 }
 
 #[test]
-fn the_first_agent_refuses_to_be_dismissed_behind_a_job_and_at_rest() {
+fn the_first_agent_refuses_to_be_dismissed_behind_a_job_and_once_quiesced() {
     let mut session = Agent::for_test("system").unwrap();
     let address = session.address().clone();
     let dismiss = || UserAction::Command(AgentCommand::Dismiss);

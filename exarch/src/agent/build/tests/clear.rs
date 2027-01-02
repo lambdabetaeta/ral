@@ -145,8 +145,8 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         address.post_note();
     })
     .unwrap();
-    let anew = (parent.address()).inspect(|view| view.rest_since() >= Some(begun));
-    assert!(anew.unwrap(), "its rest counts from the clear");
+    let anew = (parent.address()).inspect(|view| view.quiesced_since() >= Some(begun));
+    assert!(anew.unwrap(), "its quiescence counts from the clear");
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
     assert_eq!(parent.mailbox.helper("helper").unwrap(), None);

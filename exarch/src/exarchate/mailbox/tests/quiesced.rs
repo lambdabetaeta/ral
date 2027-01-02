@@ -89,8 +89,8 @@ fn a_workers_rows_call_for_no_sync_of_their_own() {
 
 /// An exchange of exarch's own needs what any job does.
 #[test]
-fn a_rest_ends_by_itself_only_where_a_job_may_open() {
-    let (dir, journal, mut root) = journaled("rested");
+fn quiescence_ends_by_itself_only_where_a_job_may_open() {
+    let (dir, journal, mut root) = journaled("quiesced");
     let mut log = owner_log(&dir, &journal);
     let mut open = |root: &AgentMailbox| {
         let notice = NonEmpty::one(LocalTranscript::UserPrompt {
@@ -100,11 +100,11 @@ fn a_rest_ends_by_itself_only_where_a_job_may_open() {
         });
         root.open_own(notice, log.context_mut()).unwrap().is_some()
     };
-    root.rest_with(Some(Instant::now()), false);
+    root.quiesced_with(Some(Instant::now()), false);
     let bar = root.address().exarchate().bar(root.id());
     assert!(!open(&root), "barred");
     drop(bar);
-    assert!(matches!(root.next(), Next::Rested));
+    assert!(matches!(root.next(), Next::Wake));
     assert!(open(&root));
     assert!(!open(&root), "a job is open");
 }

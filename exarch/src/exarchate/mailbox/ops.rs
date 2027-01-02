@@ -39,7 +39,7 @@ impl Guard<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopAttempt {
     Stopped,
-    AtRest,
+    Quiesced,
     Ended,
 }
 
@@ -256,7 +256,7 @@ impl Actor {
         let _ = self.stands(&guard)?;
         let attempt = match guard.living(target.id())? {
             Some(_) if guard.stoppable(target.id(), false) => StopAttempt::Stopped,
-            Some(_) => StopAttempt::AtRest,
+            Some(_) => StopAttempt::Quiesced,
             None => StopAttempt::Ended,
         };
         let shown = NonEmpty::one(LocalRow::Authored(row(attempt).into()));

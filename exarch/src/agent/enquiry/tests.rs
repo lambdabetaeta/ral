@@ -182,10 +182,10 @@ fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
     }
 }
 
-fn wait_at_rest(helper: &AgentAddress) {
-    let rests = || helper.inspect(|view| !view.working()).unwrap();
-    ral_core::test_helper::eventually(Duration::from_secs(10), || rests().then_some(()))
-        .expect("the helper rests");
+fn wait_quiesced(helper: &AgentAddress) {
+    let quiesced = || helper.inspect(|view| !view.working()).unwrap();
+    ral_core::test_helper::eventually(Duration::from_secs(10), || quiesced().then_some(()))
+        .expect("the helper quiesces");
 }
 
 /// Calls fail with this reason after the exarchate's writer fails.

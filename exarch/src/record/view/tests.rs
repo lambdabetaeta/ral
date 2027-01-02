@@ -383,7 +383,7 @@ fn a_failure_stands_until_a_record_grows_the_view_again() {
     let refused = ViewEvent::HarnessCall {
         verb: crate::record::EnquiryAction::Stop,
         subject: Some("bob".into()),
-        outcome: Err("it is at rest".into()),
+        outcome: Err("it has quiesced".into()),
     };
     let _ = step(&mut memo, 4, refused);
     assert!(!memo.failing(), "a refused act is not a failure");

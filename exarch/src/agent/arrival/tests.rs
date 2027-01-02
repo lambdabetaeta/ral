@@ -104,7 +104,7 @@ fn spawned(session: &mut Agent, source: &str) -> PostId {
     eventually(Duration::from_secs(10), posted).expect("the worker posts its completion")
 }
 
-fn at_rest(session: &Agent) -> bool {
+fn is_quiesced(session: &Agent) -> bool {
     let job = session.address().inspect(|view| view.mail().job());
     job.unwrap().is_none()
 }
@@ -134,7 +134,7 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
             }),
         ] = records.as_slice()
         else {
-            panic!("a completion opens a job at rest: {records:?}");
+            panic!("a completion opens a job once quiesced: {records:?}");
         };
         assert!(posts.iter().copied().eq([posted]));
         assert_eq!(title, "title");
@@ -159,7 +159,7 @@ fn a_claimed_worker_does_not_wake_the_model() {
         matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq([posted]))
     );
-    assert!(at_rest(&session));
+    assert!(is_quiesced(&session));
 }
 
 /// A completion no worker row stands behind wakes nobody, and a lost engine
@@ -178,7 +178,7 @@ fn a_completion_without_its_worker_is_taken_without_a_prompt() {
             .post_ending(done);
         let take = take_line(&mut session, false);
         assert_eq!(take.values().len(), 1);
-        assert!(at_rest(&session) && session.address().is_live());
+        assert!(is_quiesced(&session) && session.address().is_live());
         assert_eq!(session.disconnect_cause(), lost.then(dropped));
         assert_eq!(session.generation(), 0);
     }

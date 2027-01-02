@@ -105,7 +105,7 @@ fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> 
     }
     let outcome = |attempt| match attempt {
         StopAttempt::Stopped => Ok("its current job is cancelled; its own agents work on".into()),
-        StopAttempt::AtRest => Err("it is at rest, or does what the person asked".into()),
+        StopAttempt::Quiesced => Err("it has quiesced, or does what the person asked".into()),
         StopAttempt::Ended => Err("it had already ended".into()),
     };
     let attempt = (by.actor)

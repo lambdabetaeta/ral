@@ -31,7 +31,7 @@ pub(crate) enum Next<'a> {
         within: Lease,
     },
     /// The agent's wake deadline passed without new work.
-    Rested,
+    Wake,
     /// The exarchate asks what its shell still runs.
     Look,
     Settled,
@@ -47,10 +47,10 @@ enum Step {
         job: JobId,
         stopped: bool,
     },
-    /// A resting helper has spent its idle limit.
+    /// A quiesced helper has spent its idle limit.
     Expire,
-    /// The resting agent's wake deadline passed.
-    Rested,
+    /// The quiesced agent's wake deadline passed.
+    Wake,
     Look,
     /// The owner's last line is to be certified before it parks.
     Certify(u64),
@@ -62,7 +62,7 @@ pub(super) fn held(live: &LiveAgent, post: &Post) -> bool {
     live.held && matches!(post.sender, Sender::Server | Sender::Wakeup { .. })
 }
 
-/// Whether `me` takes `post` up: a helper at rest leaves what its shell surfaces.
+/// Whether `me` takes `post` up: a quiesced helper leaves what its shell surfaces.
 fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
     let helper = matches!(me.reports_to, ReportsTo::Parent { .. });
     !(helper && matches!(post.sender, Sender::Surface)) || mail.job().is_some()
@@ -131,12 +131,12 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
             ReportsTo::Listener(_) => false,
         };
     let mut timeout = None;
-    let mut rested = false;
+    let mut wake_due = false;
     match (mail.job(), &me.reports_to) {
         // An exchange of exarch's own needs what any job does to open.
         (None, _) if !me.returns() && idle && !waits && live.attached && !state.barred() => {
             timeout = (live.wake).map(|at| at.saturating_duration_since(Instant::now()));
-            rested = timeout.is_some_and(|left| left.is_zero());
+            wake_due = timeout.is_some_and(|left| left.is_zero());
         }
         (Some(job), _) if idle && !scheduled => {
             return Step::Settle {
@@ -164,8 +164,8 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         Step::Certify(owed)
     } else if live.look {
         Step::Look
-    } else if rested {
-        Step::Rested
+    } else if wake_due {
+        Step::Wake
     } else {
         let booked = due.map(|ms| Duration::from_millis(ms).min(WALL_CHECK));
         Step::Park([timeout, booked].into_iter().flatten().min())
@@ -195,7 +195,7 @@ impl State {
 impl Guard<'_> {
     /// Put down what the owner had in hand. Writes only what changes, so that
     /// parked owners do not wake each other for ever.
-    fn rest(&mut self, owner: AgentId) {
+    fn put_down(&mut self, owner: AgentId) {
         if self
             .live_agents
             .get(&owner)
@@ -254,7 +254,7 @@ impl AgentMailbox {
         let Ok(mut guard) = exarchate.lock() else {
             return Next::Ended;
         };
-        guard.rest(me.id);
+        guard.put_down(me.id);
         loop {
             match poll(&guard, me, guard.live_agent(me.id).ok()) {
                 Step::Ended => return Next::Ended,
@@ -283,7 +283,7 @@ impl AgentMailbox {
                         return Next::Ended;
                     }
                 }
-                Step::Rested => return Next::Rested,
+                Step::Wake => return Next::Wake,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
                     let live = guard.live_agents.get_mut(&me.id).expect("polled");
@@ -335,9 +335,9 @@ impl AgentMailbox {
         }
     }
 
-    /// As the owner comes to rest: when [`Next::Rested`] is to end that, if nothing else has, and
+    /// As the owner quiesces: when [`Next::Wake`] is to end that, if nothing else has, and
     /// whether its shell runs anything in the background.
-    pub(crate) fn rest_with(&self, wake: Option<Instant>, background: bool) {
+    pub(crate) fn quiesced_with(&self, wake: Option<Instant>, background: bool) {
         if let Ok(mut guard) = self.exarchate().lock()
             && let Some(live) = guard.live_agents.get_mut(&self.id())
         {
@@ -348,7 +348,7 @@ impl AgentMailbox {
     }
 
     /// Open a job and an exchange of exarch's own with `rows`, which ends for
-    /// whoever comes; `None` if the rest has ended otherwise, or may not end yet.
+    /// whoever comes; `None` if the quiescence has ended otherwise, or may not end yet.
     pub(crate) fn open_own(
         &self,
         rows: NonEmpty<LocalTranscript>,
@@ -356,7 +356,7 @@ impl AgentMailbox {
     ) -> Result<Option<Lease>, Unavailable> {
         let me = &self.address().who;
         let mut guard = self.exarchate().lock()?;
-        if !matches!(poll(&guard, me, guard.live_agent(me.id).ok()), Step::Rested) {
+        if !matches!(poll(&guard, me, guard.live_agent(me.id).ok()), Step::Wake) {
             return Ok(None);
         }
         let opened = NonEmpty::one(LocalControl::JobOpened);

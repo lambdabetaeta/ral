@@ -80,14 +80,14 @@ fn releases_a_staged_exarchate_and_recovers_a_published_one_after_sigkill() {
     let published = scan(&dir);
     assert_eq!(published.replay.written().commit, 1);
     assert!(dir.try_stat(SIDECAR).unwrap().is_none());
-    finish(&fixture, "published", Action::Rest);
+    finish(&fixture, "published", Action::Quiesce);
     let resumed = scan(&dir);
     assert_eq!(
         resumed.replay.written().commit,
         published.replay.written().commit + 1
     );
     assert_eq!(resumed.replay.control(ROOT).mail().life(), Life::Idle);
-    finish(&fixture, "published", Action::Rest);
+    finish(&fixture, "published", Action::Quiesce);
     assert_eq!(
         scan(&dir).replay.written(),
         resumed.replay.written(),
@@ -171,7 +171,7 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     assert_eq!(scan(&tear).replay.written(), end);
     let mut held = tear.open(RECORD).unwrap();
     for name in ["prefix", "tear"] {
-        finish(&fixture, name, Action::Rest);
+        finish(&fixture, name, Action::Quiesce);
     }
     let mut seen = Vec::new();
     held.read_to_end(&mut seen).unwrap();
@@ -225,7 +225,7 @@ fn a_seed_taken_but_not_committed_is_imported_not_dispatched_on_unseeded_resume(
             .iter()
             .any(|row| matches!(row, Record::Control(Control::Taken { .. })))
     );
-    finish(&fixture, FRESH, Action::Rest);
+    finish(&fixture, FRESH, Action::Quiesce);
     let recovered = scan(&dir);
     assert!(records(&recovered).iter().any(|row| matches!(row,
         Record::Control(Control::SessionResumed { interrupted: true, imported }) if imported == &[seed]
@@ -255,7 +255,7 @@ fn sigterm_forwarded_while_dispatch_is_parked_and_sigkill_recover_the_same_debt(
     child.finish();
     for (name, dir) in [(FRESH, &kill), ("terminated", &term)] {
         assert_eq!(scan(dir).replay.written(), certified(dir));
-        finish(&fixture, name, Action::Rest);
+        finish(&fixture, name, Action::Quiesce);
     }
     let killed = scan(&kill);
     let terminated = scan(&term);
@@ -311,7 +311,7 @@ fn a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one(
             Action::Batch
         };
         cut(&fixture, name, action, point, false);
-        finish(&fixture, name, Action::Rest);
+        finish(&fixture, name, Action::Quiesce);
         let tree = scan(&dir);
         let results = tool_results(&tree);
         assert_eq!(
@@ -657,7 +657,7 @@ fn a_folder_asked_back_is_not_shared_after_any_cut() {
             cut_at || matches!(point, Point::ActCommitted | Point::ItemsTaken),
             "the asking is certified before anything is done: {point:?}"
         );
-        finish(&fixture, name, Action::Rest);
+        finish(&fixture, name, Action::Quiesce);
         assert_eq!(asked(), cut_at, "{point:?}");
     }
 }
@@ -673,7 +673,7 @@ fn a_cut_command_is_resumed_with_the_file_it_wrote_and_the_program_it_ran() {
         Point::BatchCall2Started,
         false,
     );
-    finish(&fixture, FRESH, Action::Rest);
+    finish(&fixture, FRESH, Action::Quiesce);
     let account = &tool_results(&scan(&dir))[1].content;
     assert!(
         account.contains("wrote.txt") && account.contains("/usr/bin/env"),

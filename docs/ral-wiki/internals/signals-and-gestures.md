@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 89ecf3018
-verified_at_date: 2027-01-01
+verified_at_commit: e32be66d3
+verified_at_date: 2027-01-02
 anchors: [hear_signals, IfIgnored, Ambient, ENDING, ESCALATION, until_a_signal, Scope::until_interrupted, interruptibly, SessionScope::of_process, forward_ambient, install, reset_child_signals, terminal_cancel_cause, KeyWatcher::hear]
 ---
 
@@ -33,7 +33,7 @@ anchors: [hear_signals, IfIgnored, Ambient, ENDING, ESCALATION, until_a_signal, 
 
 - **ral (batch):** one scope covers boot and the script. A report that ended stopped cancels it too, for a key that only a program heard.
 - **ral (REPL):** each line has its own scope, made when the line is entered. So has every hook but `pre-exec`, which runs in its line's. The boot dispatch has none that counts interrupts: the loader gives each startup file, and the `--capabilities` profiles together, one of their own (`interruptibly`, `core/src/shell/load.rs`), so that a Ctrl-C ends a file that hangs and the login still gets a prompt. From the POSIX profiles until `hear_signals`, SIGINT and SIGQUIT are ignored. A line that ended interrupted cancels its scope.
-- **exarch:** the fleet's root is a root of the process. `signals::face` also forwards an interrupt to every live root's current job and the ending to the fleet's end, which wakes the owners at rest.
+- **exarch:** the fleet's root is a root of the process. `signals::face` also forwards an interrupt to every live root's current job and the ending to the fleet's end, which wakes the owners of quiesced agents (those whose work has finished or was stopped).
 - **A socket engine** takes no signal over, so a SIGTERM ends it at once. Its front end reads the end of the connection, and its keeper or guest sweeps what it started.
 - **An idle REPL** wakes its blocked read with a signal to its own thread, every 20 ms until the reader is dropped, since a strike can fall before the read. The line editor's `Wake` heeds the ending and strikes with SIGINT, the only signal that cuts rustyline's read. The minimal reader's heeds every cause and strikes with SIGURG while it waits in `select`; it then asks its line's scope, so a Ctrl-C discards the input at once ([[map/repl/frontend|frontend]]).
 

@@ -68,7 +68,7 @@ fn answers(commits: &[Commit], agent: AgentId) -> usize {
         .count()
 }
 
-/// The fold agrees with each update. At rest, open agents are the living ones.
+/// The fold agrees with each update. Once all have quiesced, open agents are the living ones.
 fn agrees(dir: &OwnDir, said: &[LineUpdate]) {
     let log = dir.read(RECORD).expect("the log reads");
     let mut lines = log.split_inclusive(|&byte| byte == b'\n');
@@ -95,7 +95,7 @@ fn agrees(dir: &OwnDir, said: &[LineUpdate]) {
         }
     }
     for (&id, of) in &said.last().expect("not empty").agents {
-        assert_eq!(of.live, log.is_open(id), "at rest, {id:?}");
+        assert_eq!(of.live, log.is_open(id), "quiesced, {id:?}");
     }
 }
 
@@ -189,13 +189,13 @@ fn the_fold_says_what_the_live_exarchate_says() {
         .find(|&id| log.parent(id) == Some(main_id))
         .expect("a helper was born");
     assert_eq!(log.name(helper), Some("aide-1"));
-    assert!(log.job(main_id).is_some() && !log.at_rest(main_id));
-    assert!(!log.at_rest(helper));
+    assert!(log.job(main_id).is_some() && !log.is_quiesced(main_id));
+    assert!(!log.is_quiesced(helper));
     assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(1));
     main_goes_on.send(()).unwrap();
     aide_answers.send(()).unwrap();
     let (log, _) = until(&host, |log, commits| {
-        answers(commits, main_id) == 4 && log.at_rest(main_id) && log.at_rest(helper)
+        answers(commits, main_id) == 4 && log.is_quiesced(main_id) && log.is_quiesced(helper)
     });
     assert_eq!(log.job(main_id), None);
     agrees(&dir, &live.said());
@@ -229,7 +229,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     );
     let_stop.send(()).unwrap();
     let (log, _) = until(&host, |log, _| {
-        log.at_rest(main_id)
+        log.is_quiesced(main_id)
             && log
                 .selected(main_id)
                 .is_some_and(|selected| selected.model == "switched-model")
@@ -241,7 +241,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     let before = answers(&folded(&dir).1, main_id);
     submit(main_id, "three");
     let (_, commits) = until(&host, |log, commits| {
-        answers(commits, main_id) > before && log.at_rest(main_id)
+        answers(commits, main_id) > before && log.is_quiesced(main_id)
     });
     let anchor = rows(&commits, main_id)
         .filter_map(|row| match row {
@@ -252,13 +252,13 @@ fn the_fold_says_what_the_live_exarchate_says() {
         .expect("a prompt was taken up");
     rewrite(&host, main_id, AgentCommand::Rewind(anchor));
     let _ = until(&host, |log, commits| {
-        log.at_rest(main_id)
+        log.is_quiesced(main_id)
             && rows(commits, main_id)
                 .any(|row| matches!(row, Record::Transcript(Transcript::Rewound { .. })))
     });
     rewrite(&host, main_id, AgentCommand::Clear);
     let (log, _) = until(&host, |log, commits| {
-        log.at_rest(main_id)
+        log.is_quiesced(main_id)
             && !log.is_open(helper)
             && rows(commits, main_id).any(|row| matches!(row, Record::Control(Control::Cleared)))
     });
@@ -276,7 +276,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
             .iter()
             .map(Commit::agent)
             .find(|&id| log.name(id) == Some("side"));
-        side.is_some() && log.at_rest(main_id)
+        side.is_some() && log.is_quiesced(main_id)
     });
     let side = side.expect("found above");
     let last = |commits: &[Commit]| {
@@ -287,7 +287,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     assert_eq!(log.parent(side), None);
     submit(side, "hi");
     let (log, commits) = until(&host, |log, commits| {
-        answers(commits, side) == 1 && log.at_rest(side)
+        answers(commits, side) == 1 && log.is_quiesced(side)
     });
     assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
     agrees(&dir, &live.said());
@@ -332,16 +332,16 @@ fn the_fold_says_what_the_live_exarchate_says() {
         .say("again")
         .unwrap();
     let (log, _) = until(&host, |log, commits| {
-        answers(commits, main_id) > before && log.at_rest(main_id)
+        answers(commits, main_id) > before && log.is_quiesced(main_id)
     });
     assert!(log.usage().input >= 5 + 11 + 13 + 17 + 19 + 23);
     agrees(&dir, &live.said());
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
-/// A helper with a booking is not at rest, though it has no job and no post.
+/// A helper with a booking has not quiesced, though it has no job and no post.
 #[test]
-fn a_booked_helper_is_not_at_rest() {
+fn a_booked_helper_is_not_quiesced() {
     let (main, child) = (AgentId::new(0), AgentId::new(1));
     let started = |name: &str| Started {
         name: name.into(),
@@ -389,23 +389,23 @@ fn a_booked_helper_is_not_at_rest() {
             .unwrap()
     };
     let _ = read(&mut log, &starting);
-    assert!(log.at_rest(main));
+    assert!(log.is_quiesced(main));
     let born = read(&mut log, &birth);
     let posted = born.iter().find(|commit| commit.agent() == child).unwrap();
-    assert!(!log.at_rest(child), "its task is pending");
+    assert!(!log.is_quiesced(child), "its task is pending");
     let taken = local(LocalControl::Taken {
         posts: NonEmpty::one(PostId::of(posted)),
     });
     let _ = read(&mut log, &taken);
-    assert!(log.at_rest(child));
-    assert!(!log.at_rest(main), "a helper owes it a reply");
+    assert!(log.is_quiesced(child));
+    assert!(!log.is_quiesced(main), "a helper owes it a reply");
     let _ = read(&mut log, &booked);
-    assert!(!log.at_rest(child));
+    assert!(!log.is_quiesced(child));
     assert_eq!(log.idle(child, 9), Duration::from_millis(9));
 }
 
 #[test]
-fn a_listener_with_a_timer_and_mail_it_keeps_is_at_rest() {
+fn a_listener_with_a_timer_and_mail_it_keeps_is_quiesced() {
     let (main, ear) = (AgentId::new(0), AgentId::new(1));
     let started = |name: &str| Started {
         name: name.into(),
@@ -458,5 +458,5 @@ fn a_listener_with_a_timer_and_mail_it_keeps_is_at_rest() {
         log.read(&[commit_line(&line), b"\n".to_vec()].concat(), |_, _| {})
             .unwrap();
     }
-    assert!(log.at_rest(ear));
+    assert!(log.is_quiesced(ear));
 }

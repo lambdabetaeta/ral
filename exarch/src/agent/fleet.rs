@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-/// How long an agent that another started rests before ending, unless told otherwise.
+/// How long an agent that another started stays quiesced before ending, unless told otherwise.
 pub const AGENT_IDLE: Duration = Duration::from_hours(5);
 
 pub(crate) struct Launch {

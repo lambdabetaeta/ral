@@ -240,19 +240,19 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
 }
 
 /// An exarchate whose writer failed before its agent starts, or whose sync fails as it
-/// comes to rest, tells the failure in `Died` and to whoever joins.
+/// quiesces, tells the failure in `Died` and to whoever joins.
 #[test]
-fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
-    for (at_rest, says) in [
+fn a_recording_failure_before_the_start_or_once_quiesced_reaches_died_and_the_join() {
+    for (quiesced, says) in [
         (false, "injected record write failure"),
-        (true, "rest sync failed"),
+        (true, "quiesced sync failed"),
     ] {
         let agent = trunk(false);
         let id = agent.id();
         let exarchate = agent.fleet.exarchate.clone();
         let recorder = agent.emitter();
         let text = "uncertified suffix".into();
-        if at_rest {
+        if quiesced {
             let _ = recorder.emit(Forensic::SystemNote { text }).unwrap();
             recorder.before_sync(move || Err(std::io::Error::other(says)));
         } else {

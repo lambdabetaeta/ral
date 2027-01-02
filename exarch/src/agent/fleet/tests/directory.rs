@@ -176,7 +176,7 @@ fn a_cut_parent_cannot_commit_a_child_birth() {
 }
 
 #[test]
-fn the_summary_counts_only_resting_replies_to_the_reader() {
+fn the_summary_counts_only_quiesced_replies_to_the_reader() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let mid = agent(&fleet, "mid", Some(&root));
@@ -233,20 +233,20 @@ fn a_second_root_is_outside_the_first_roots_tree_but_is_listed() {
     assert!(child.is_live());
 }
 
-/// Neither a queued prompt nor an offered one ends a rest: its take does.
+/// Neither a queued prompt nor an offered one ends quiescence: its take does.
 #[test]
-fn beginning_an_exchange_ends_a_rest_that_observation_does_not_renew() {
+fn beginning_an_exchange_ends_quiescence_that_observation_does_not_renew() {
     let fleet = Fleet::for_test();
     let mut root = agent(&fleet, "root", None);
-    let rest = |root: &TestAgent| {
-        let read = root.inspect(|view| (view.rest_since(), view.mail().job()));
+    let observe = |root: &TestAgent| {
+        let read = root.inspect(|view| (view.quiesced_since(), view.mail().job()));
         read.unwrap()
     };
-    let resting = rest(&root);
-    assert!(matches!(resting, (Some(_), None)));
+    let before = observe(&root);
+    assert!(matches!(before, (Some(_), None)));
     root.say("hi").unwrap();
     drop(root.mailbox.next());
-    assert_eq!(rest(&root), resting);
+    assert_eq!(observe(&root), before);
     let _job = take_job(&mut root.mailbox).expect("the prompt starts a job");
-    assert!(matches!(rest(&root), (None, Some(_))));
+    assert!(matches!(observe(&root), (None, Some(_))));
 }

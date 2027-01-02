@@ -252,7 +252,7 @@ pub struct Launch {
     ///
     /// Name another by its `record.jsonl`, or the folder that holds it. One that lives gets a
     /// window as it is, and flags that would change it are refused. One that has ended is restored,
-    /// at rest until `--continue`, `--prompt` or `--file` gives it work. It keeps its model,
+    /// quiesced until `--continue`, `--prompt` or `--file` gives it work. It keeps its model,
     /// folders and permissions, whatever its `--extend` and `--restrict` files now say, unless you
     /// give `--base`, but takes what the config files say as it now is. A chat, a place or a
     /// machine needs `--chat`, `--at` or `--vm` again.
@@ -310,7 +310,7 @@ pub struct Launch {
         help_heading = OTHER
     )]
     pub edit: EditScheme,
-    /// How long an agent that another started may rest before it ends.
+    /// How long an agent that another started may stay quiesced before it ends.
     ///
     /// `5m`, `48h`, `7d` or `never`; by default `agent-idle` in a `config.ral`, or else 5 hours.
     #[arg(long, value_name = "DURATION", help_heading = OTHER)]
