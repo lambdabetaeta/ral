@@ -502,7 +502,7 @@ Gist
 Takes a list, all of it or nothing, in any order. A gist opens into 1 to 20 turns
 and gists: over a longer stretch, give gists for its parts in the same list. An
 older gist is covered whole or left alone; its own stretch again replaces its
-words. A text has at most 2,000 bytes; aim at 1,000. Write it as #'…'#: between
+words. A text has at most 4,000 bytes; aim at 2,000. Write it as #'…'#: between
 double quotes, a !{…} out of an old result would run.
 
 A gist is recorded at once and can be opened at once. Your context shows it, and

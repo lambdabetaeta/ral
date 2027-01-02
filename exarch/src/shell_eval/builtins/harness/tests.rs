@@ -142,8 +142,8 @@ fn a_malformed_request_is_refused_where_it_is_written() {
             "turn span starts at 2 after its end 1",
         ),
         (
-            "exarch-context `gist $[[[from: 1, to: 1, text: !{repeat $[2001] 'x'}]]]",
-            "a gist's text has 2001 bytes; limit is 2000",
+            "exarch-context `gist $[[[from: 1, to: 1, text: !{repeat $[4001] 'x'}]]]",
+            "a gist's text has 4001 bytes; limit is 4000",
         ),
         ("exarch-agents `reply { echo hi }", "T0074"),
         (

@@ -481,7 +481,7 @@ impl Datum for Span {
 }
 
 /// The most bytes a gist's text has.
-const GIST_BYTES: usize = 2000;
+const GIST_BYTES: usize = 4000;
 
 impl Typed for RecordedGist {
     fn ty() -> Ty {
