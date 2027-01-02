@@ -125,7 +125,7 @@ impl State {
         }
     }
 
-    fn reach(&self) -> LogCursors {
+    fn cursors(&self) -> LogCursors {
         LogCursors {
             written: self.log.written(),
             certified: self.certified,
@@ -336,7 +336,7 @@ impl Guard<'_> {
                 {
                     let _ = live.extras.insert(PostId::of(commit), extra);
                 }
-                exarchate.live.advance(&appended.commits, state.reach());
+                exarchate.live.advance(&appended.commits, state.cursors());
                 #[cfg(test)]
                 self.note(appended.number);
                 Ok(appended)
@@ -670,7 +670,7 @@ impl Exarchate {
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
-        self.live.advance(&[], guard.reach());
+        self.live.advance(&[], guard.cursors());
         drop(guard);
         Ok(())
     }
@@ -686,7 +686,7 @@ impl Exarchate {
         let guard = self.lock()?;
         let ids = guard.log.forest().iter().map(|(id, _)| id);
         let open = ids.filter(|&id| guard.open(id)).collect();
-        Ok((guard.reach(), open))
+        Ok((guard.cursors(), open))
     }
 
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {

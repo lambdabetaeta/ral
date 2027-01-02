@@ -281,7 +281,7 @@ fn a_close_detaches_but_its_line_still_certifies() {
     );
     exarchate.certify(close.number()).unwrap();
     assert!(exarchate.releasable(id));
-    let certified = exarchate.live().look(|state| state.reach.certified);
+    let certified = exarchate.live().look(|state| state.cursors.certified);
     assert_eq!(certified.commit, close.number());
 }
 
@@ -341,7 +341,7 @@ fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
     assert!(Arc::ptr_eq(&first, &again));
     exarchate.certify(head.number()).unwrap();
     assert!(scope.child().is_cancelled());
-    let certified = exarchate.live().look(|state| state.reach.certified);
+    let certified = exarchate.live().look(|state| state.cursors.certified);
     assert_eq!(certified.commit, head.number());
     assert_eq!(writes(&exarchate, ROOT), None);
 }
@@ -375,7 +375,7 @@ fn a_partial_write_sets_the_exarchate_fault_and_poison_does_not_replace_it() {
 
 #[test]
 fn an_unattached_line_is_announced_and_its_certification_after_it() {
-    let (_dir, _scope, exarchate) = started("exarchate-reach");
+    let (_dir, _scope, exarchate) = started("exarchate-cursors");
     let starting = exarchate.written().unwrap();
     let note = Forensic::SystemNote { text: "n".into() };
     let line = exarchate
@@ -387,14 +387,14 @@ fn an_unattached_line_is_announced_and_its_certification_after_it() {
         .commit();
     let written = exarchate.written().unwrap();
     assert_eq!(written.commit, line);
-    let reach = || {
+    let cursors = || {
         exarchate
             .live()
-            .look(|state| (state.reach.written, state.reach.certified))
+            .look(|state| (state.cursors.written, state.cursors.certified))
     };
-    assert_eq!(reach(), (written, starting));
+    assert_eq!(cursors(), (written, starting));
     exarchate.certify(line).unwrap();
-    assert_eq!(reach(), (written, written));
+    assert_eq!(cursors(), (written, written));
     assert_eq!(
         writes(&exarchate, ROOT),
         None,

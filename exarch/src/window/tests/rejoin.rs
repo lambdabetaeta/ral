@@ -288,7 +288,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
         window.lost_link().is_none()
             && window.unsettled().is_empty()
             && window.log().is_quiesced(main)
-            && window.log().written() == host.directory().reach().written
+            && window.log().written() == host.directory().cursors().written
     };
     let quiesced = eventually(WAIT, || {
         late.lock_ignore_poison().clear();

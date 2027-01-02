@@ -49,7 +49,7 @@ fn until(
         let deadline = Some(Instant::now() + WAIT);
         (host.directory().live())
             .wait(deadline, |live| {
-                (live.reach.written.commit > read).then_some(())
+                (live.cursors.written.commit > read).then_some(())
             })
             .expect("the awaited line");
     }

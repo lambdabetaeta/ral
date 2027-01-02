@@ -148,8 +148,8 @@ impl<'a> Headless<'a> {
                 .wait(None, |state| {
                     let updates = state.agents.changed(&mut sent);
                     let death = state.agents.death(self.root_id);
-                    let news = state.reach.written > read || !updates.is_empty();
-                    news.then_some((state.reach.written, updates, death))
+                    let news = state.cursors.written > read || !updates.is_empty();
+                    news.then_some((state.cursors.written, updates, death))
                 })
                 .expect("a wait without a deadline ends only in a find");
             // Lines first: what streams at this look follows all of them.

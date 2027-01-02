@@ -428,7 +428,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_exarchate_was_
 fn a_late_window_hands_out_the_past_as_it_reads_it() {
     let host = testkit::host(testkit::trunk(false));
     let (directory, dir) = (host.directory(), host.dir());
-    let ([main, shut, kept, later], (reach, open)) = hub(&host).host(|dial| {
+    let ([main, shut, kept, later], (cursors, open)) = hub(&host).host(|dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
@@ -449,18 +449,18 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
     assert_eq!(open_at_the_end, BTreeSet::from([main, kept, later]));
 
     let of_main: Vec<_> = (folded(dir).1.iter())
-        .filter(|slice| slice.agent() == main && slice.number() <= reach.written.commit)
+        .filter(|slice| slice.agent() == main && slice.number() <= cursors.written.commit)
         .map(Commit::number)
         .collect();
     let read = *of_main.last().unwrap();
-    assert!(read < reach.written.commit);
+    assert!(read < cursors.written.commit);
     let record = dir.read(RECORD).unwrap();
     let lines: Vec<_> = record.split_inclusive(|&byte| byte == b'\n').collect();
     let (early, rest) = lines.split_at(usize::try_from(read).unwrap());
     let (mut said, mut rest) = (Vec::new(), rest.concat());
     let greeting = Greeting {
-        written: reach.written,
-        certified: reach.certified.commit,
+        written: cursors.written,
+        certified: cursors.certified.commit,
         open,
         ..said_greeting()
     };
@@ -1121,7 +1121,7 @@ fn a_line_cut_short_is_the_end_of_the_stream() {
 #[test]
 fn an_export_of_lines_that_the_log_has_lost_does_not_wait_for_them() {
     let host = testkit::host(testkit::trunk(false));
-    let line = host.directory().reach().written.commit + 100;
+    let line = host.directory().cursors().written.commit + 100;
     hub(&host).host(|dial| {
         let why = transcript(dial, AgentId::new(0), line, |_| Ok(())).unwrap_err();
         assert!(why.to_string().contains("lost its last lines"), "{why}");

@@ -54,13 +54,13 @@ fn every_write_wakes_a_waiter() {
     let here = |state: &State| !state.agents.changed(&mut SentStates::default()).is_empty();
     wakes(here, |live| live.born(AGENT, true));
     wakes(here, |live| live.hear(AGENT, Transient::Token("a".into())));
-    let reach = LogCursors {
+    let cursors = LogCursors {
         written: Cursor { commit: 1, end: 1 },
         certified: Cursor::start(),
     };
     wakes(
-        move |state| state.reach == reach,
-        |live| live.advance(&[], reach),
+        move |state| state.cursors == cursors,
+        |live| live.advance(&[], cursors),
     );
     wakes(
         |state| !state.troubles.is_empty(),
@@ -91,7 +91,12 @@ fn an_agent_is_told_as_born_only_once_its_birth_is_certified() {
     assert!(matches!(early, Err(Unavailable::Ended)));
     assert_eq!(told(exarchate.live()).len(), 1);
     exarchate.certify(birth.number()).unwrap();
-    assert!(exarchate.live().look(|state| state.reach.certified.commit) >= birth.number());
+    assert!(
+        exarchate
+            .live()
+            .look(|state| state.cursors.certified.commit)
+            >= birth.number()
+    );
     emitter
         .attach_for_test("helper", Some(AGENT), &home.child())
         .unwrap();
@@ -103,14 +108,14 @@ fn whoever_sees_the_exarchate_ended_sees_its_last_line() {
     let host = testkit::host(testkit::trunk(false));
     let directory = host.directory();
     directory.end();
-    let reach = directory
+    let cursors = directory
         .live()
         .wait(Some(Instant::now() + WAIT), |state| {
-            state.agents.ended().then_some(state.reach)
+            state.agents.ended().then_some(state.cursors)
         })
         .expect("the root dies");
     let log = directory.record().unwrap().metadata().unwrap().len();
-    assert_eq!(reach.written.end, log);
+    assert_eq!(cursors.written.end, log);
 }
 
 #[test]

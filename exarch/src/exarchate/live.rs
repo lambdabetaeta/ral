@@ -26,7 +26,7 @@ pub(crate) struct Live {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(crate) reach: LogCursors,
+    pub(crate) cursors: LogCursors,
     pub(crate) agents: LiveStates,
     pub(crate) troubles: Vec<String>,
 }
@@ -35,7 +35,7 @@ impl Live {
     /// Of an exarchate that begins on a log that stands, certified, at `begun`.
     pub(super) fn new(begun: Cursor) -> Self {
         let state = State {
-            reach: LogCursors {
+            cursors: LogCursors {
                 written: begun,
                 certified: begun,
             },
@@ -66,14 +66,14 @@ impl Live {
         self.change(|state| state.agents.hear(agent, transient, now_unix_ms()));
     }
 
-    /// The log stands at `reach`, with `commits` new in it. One change, so that no reader
+    /// The log stands at `cursors`, with `commits` new in it. One change, so that no reader
     /// sees a line and its unfinished copy apart.
-    pub(super) fn advance(&self, commits: &[Commit], reach: LogCursors) {
+    pub(super) fn advance(&self, commits: &[Commit], cursors: LogCursors) {
         self.change(|state| {
             for commit in commits {
                 state.agents.record(commit);
             }
-            state.reach = reach;
+            state.cursors = cursors;
         });
     }
 

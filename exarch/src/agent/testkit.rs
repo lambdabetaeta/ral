@@ -242,7 +242,7 @@ pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -
 
 /// Where `exarchate`'s log stands.
 pub(crate) fn here(exarchate: &Exarchate) -> Cursor {
-    exarchate.live().look(|state| state.reach.written)
+    exarchate.live().look(|state| state.cursors.written)
 }
 
 /// Each record of `commits`, in order.

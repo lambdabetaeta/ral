@@ -84,8 +84,8 @@ impl AgentDirectory {
     }
 
     /// How far the log is written and certified.
-    pub(crate) fn reach(&self) -> LogCursors {
-        self.live().look(|state| state.reach)
+    pub(crate) fn cursors(&self) -> LogCursors {
+        self.live().look(|state| state.cursors)
     }
 
     /// As [`Exarchate::standing`].

@@ -177,7 +177,7 @@ mod tests {
             assert_eq!(states(&mut one), [listed.clone(), listed]);
             two.ask(1, Question::Limits);
             assert!(matches!(answered(&mut two), Answer::Limits(_)));
-            let before = host.directory().reach().written;
+            let before = host.directory().cursors().written;
             let newest = Question::Board {
                 of: Posts::All,
                 page: Page::Before(None),
@@ -185,7 +185,7 @@ mod tests {
             two.ask(1, newest);
             let answer = answered(&mut two);
             assert!(matches!(answer, Answer::Board(Ok(posts)) if posts.is_empty()));
-            assert_eq!(host.directory().reach().written, before);
+            assert_eq!(host.directory().cursors().written, before);
             let question = Question::Upstreams {
                 account: "fake".into(),
                 model: "m".into(),

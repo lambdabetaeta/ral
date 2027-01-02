@@ -218,7 +218,7 @@ impl Hub {
 
     /// Before the last word, so that whatever was asked is settled.
     fn certify_last(&self) -> Option<String> {
-        let last = self.directory.reach().written.commit;
+        let last = self.directory.cursors().written.commit;
         let certified = self.directory.certify(last);
         certified.err().map(|why| why.to_string())
     }
@@ -320,7 +320,7 @@ impl Hub {
     }
 
     fn greeting(&self, troubles: usize) -> Result<Greeting, Unavailable> {
-        let (reach, open) = self.directory.standing()?;
+        let (cursors, open) = self.directory.standing()?;
         let foremost = (self.directory.live()).look(|live| live.agents.foremost());
         let session = foremost.and_then(|(agent, state, since)| {
             let model = self.directory.selected(agent)?.model;
@@ -335,8 +335,8 @@ impl Hub {
             now: now_unix_ms(),
             run_info: self.info.clone(),
             session,
-            written: reach.written,
-            certified: reach.certified.commit,
+            written: cursors.written,
+            certified: cursors.certified.commit,
             open,
             troubles,
             agreed: false,
@@ -507,8 +507,8 @@ impl Hub {
             };
             // Certification before the states: an agent has one only once its birth is certified,
             // so its tab is open by then, and before its creator's is closed.
-            if live.reach.certified.commit != told.certified {
-                words.push(ToWindow::Certified(live.reach.certified.commit));
+            if live.cursors.certified.commit != told.certified {
+                words.push(ToWindow::Certified(live.cursors.certified.commit));
             }
             let updates = live.agents.changed(&mut told.sent_states);
             words.extend(updates.into_iter().map(ToWindow::LiveUpdate));
@@ -517,8 +517,8 @@ impl Hub {
             if ended {
                 words.push(ToWindow::Ended {});
             }
-            let due = live.reach.written.end - told.has;
-            (told.has, told.certified) = (live.reach.written.end, live.reach.certified.commit);
+            let due = live.cursors.written.end - told.has;
+            (told.has, told.certified) = (live.cursors.written.end, live.cursors.certified.commit);
             told.troubles = live.troubles.len();
             (due > 0 || !words.is_empty()).then_some(Some((due, words)))
         });
@@ -731,7 +731,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(update.expect("it is told").answer.add, "");
-        assert_eq!(told.has, directory.reach().written.end);
+        assert_eq!(told.has, directory.cursors().written.end);
         let next = hub.round(1, &mut told, Duration::ZERO);
         assert!(matches!(next, Some((0, words)) if matches!(words[..], [ToWindow::Beat {}])));
     }
