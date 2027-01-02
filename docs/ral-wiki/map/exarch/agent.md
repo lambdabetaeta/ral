@@ -18,12 +18,12 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 The lock they live under is `Exarchate`, on [[map/exarch/frontend|frontend]].
 
 - `exarchate/live_agent.rs`: `LiveAgent`, the in-memory state of one living agent: its identity, whether its birth is told, its `offered_posts` and `PostDetail`s, `InHand` (what its owner has in hand), and `View`, a borrow of one agent's node, folds and live state.
-- `exarchate/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the exarchate), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`; `AgentAddress::inspect` lends a `View`.
+- `exarchate/mailbox.rs`: `AgentIdentity` (an agent’s fixed identity, including `ReportsTo`), `AgentAddress` (an identity and the exarchate), `Actor` (who acts as an agent on others: its owner, or a worker of its shell), `AgentMailbox` (the owner's end; it alone makes the `Emitter` that writes as the agent, and dropping it removes the live state, and cuts the root if the agent is still open), `PostDetail`; `AgentAddress::inspect` lends a `View`.
 - `exarchate/mailbox/next.rs`: `AgentMailbox::{wait, drain}` and `Next`, what the owner does next, `State::is_busy` (whether an agent has something to do) and `quiesced_with`.
 - `exarchate/mailbox/offered.rs`: `OfferedItems` holds the offered `OfferedItem`s; `FollowUp` specifies what to open after taking them. `exarchate/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
-- `exarchate/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `stop_current`, `hear`; on `Actor`, `post_ending`, `stop_descendant`; on `AgentMailbox`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the exarchate's guard, `fire_due`.
+- `exarchate/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `stop_current`, `hear`; on `Actor`, `post_ending`, `lost_shell`, `stop_descendant`; on `AgentMailbox`, `shell_ended`, `take_heard`, `briefed`, `schedule`, `unschedule`, `narrow_window`; on the exarchate's guard, `fire_due`.
 - `exarchate/mailbox/decision.rs`: the decisions that cross agents: on `Actor`, `birth`, `dismiss`; on `AgentMailbox`, `reply`, `close`, `clear`, `rebound`; `DismissError`. `exarchate/mailbox/board.rs`: `Actor::{post, publish}`, the one way to the board.
-- `exarchate/name.rs`: `NameReservation`, an agent's hold on its name and `Exarchate::{reserve, hold_name}`.
+- `exarchate/name.rs`: `NameReservation`, a name held while a birth is prepared, and `Exarchate::reserve` ([[invariants/a-name-is-never-freed|a-name-is-never-freed]]).
 - `exarchate/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
 
 ## Attending
@@ -41,7 +41,7 @@ The lock they live under is `Exarchate`, on [[map/exarch/frontend|frontend]].
 ## Children
 
 - `agent/build.rs`: `LaunchConfig`, `LaunchEngine::{home, remote}` (a factory, and the session each engine begins with), `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
-- `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
+- `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, end_shell, make_shell, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
 - `agent/listen.rs`: `listen`, the thread that brings a listener what its MCP server says, as mail ([[design/mcp|mcp]]).
 - `agent/recover.rs`: `preflight`, `reopenable`, `PreparedExarchate::assemble` and `Assembled::{activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].

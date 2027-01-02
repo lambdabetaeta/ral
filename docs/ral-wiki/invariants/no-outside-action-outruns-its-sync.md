@@ -7,7 +7,7 @@
 - A line is readable after append but provisional: the watermark covers only the prefix captured before the flush, and appends proceed during it. A failed sync makes a written post uncertain, not safe to resend.
 - New effects check writer health, openness, attachment, seals and scope after any blocking sync. Agent-initiated refreshes, catalog requests and meter reads need admission but no certification.
 - Drawing may show provisional lines. A front end asks for the line it needs where it releases it: printing a headless reply, saving a model choice, copying, exporting, declaring a desktop job done.
-- A close, dismiss, clear or rebind is certified before any scope it ends is cancelled; a reply's line is certified before the script goes on.
+- A close, clear or rebind is certified before any scope it ends is cancelled, while a dismissal, as a Stop, strikes what is in hand at once; a reply's line is certified before the script goes on.
 - Taking a folder back waits twice: the asking is certified before anything is done, and the line that answers it before anyone is told.
 
 ## Where

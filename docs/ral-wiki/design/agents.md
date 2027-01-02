@@ -13,7 +13,7 @@
 
 - Each agent's durable state is a projection of the log. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
 - A fresh engine takes the ceiling that the exarchate now has, and on it the narrowings recorded at the agent's birth. Replacement preserves the conversation; an epoch discards the old helpers, and `/clear` also withdraws the old context. `/new` and `/branch` start independent human roots under the launch ceiling; only `/branch` inherits conversation, not shell state ([[invariants/a-grant-is-decoded-where-it-lands|grants are decoded where they land]]).
-- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Mail, schedules, pins and the model are restored; bindings and workers are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
+- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed, a dismissed one still dismissed. Mail, schedules, pins and the model are restored; bindings and workers are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
 
 ## Launched, not called
 
@@ -53,20 +53,23 @@
 ## Harness acts are builtins
 
 - **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, posting, scheduling, pinning and replying are ral builtins that enquire of the host.
-- `exarch-agents` offers `list`, `start`, `listen`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows every living agent of the exarchate, so that one finds whom to tag; a listener is listed, and may not be tagged.
+- `exarch-agents` offers `list`, `start`, `listen`, `stop`, `dismiss`, `reply` and `await`. `stop` reaches any descendant; `dismiss` takes only one's own helper. The roster shows every living agent of the exarchate, so that one finds whom to tag; a listener is listed, and may not be tagged.
 - `exarch-board` offers `post`, `post-value`, `browse` and `read`.
 - `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]). `exarch-config` asks the person for a change of the config ([[design/exarch-config-dir|exarch-config-dir]]). `mcp-list` and `mcp-call` enquire of the host too, but act on the world ([[design/mcp|mcp]]).
 
 ## Names
 
-- **A name is an agent's only model-facing identity** ([[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]]). The model chooses it at `start` and addresses the agent by it thereafter. The first agent is `exarch`. A name ends in a letter or a digit, as a tag does.
+- **A name is an agent's only model-facing identity** ([[invariants/a-name-is-never-freed|a-name-is-never-freed]]). The model chooses it at `start` and addresses the agent by it thereafter, and no name is used twice in a session: whoever wants to go on with a helper posts to it. The first agent is `exarch`. A name ends in a letter or a digit, as a tag does.
 - Schedule labels are a separate namespace, so a call aimed at the wrong family fails loudly.
 
-## Stop is not end
+## Stop, dismiss, end
 
-- **Stop ends an exchange; end ends a life, and with it its helpers'.**
-- Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) is a row of the log, and cancels what the agent has in hand: the exchange of a job, or a command that the person asked for, which he alone stops. Helpers, schedules and loose workers survive, and the agent stays steerable ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
-- An orderly end is a durable decision; a scope cut only ends the running instance. The distinction lets a crash, host shutdown or recording failure leave a prefix from which open lives can be restored.
+- **Stop ends an exchange, dismissal all that an agent does, end its life.**
+- Stop (Esc, Ctrl-C, Synod's Stop, SIGINT, `exarch-agents stop`) is a row of the log, and cancels what the agent has in hand: the exchange of a job, or a command that the person asked for, which he alone stops. Helpers, wakeups and loose workers survive and can start it again ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]).
+- Dismissal (`/dismiss`, `exarch-agents dismiss`) takes an agent and all below it. What they do is cut, what they owe fails, their shells end with their background jobs, and none starts by itself. Each keeps its name, conversation, wakeups and pins.
+- Only a post ends a dismissal: the person's, or one of the parent's unless the person dismissed it ([[invariants/a-dismissed-agent-starts-only-by-a-post-that-may-wake-it|a-dismissed-agent-starts-only-by-a-post-that-may-wake-it]]). It leaves a quiesced agent with mail and no shell, and the next exchange makes one.
+- An orderly end is a durable decision, and for good. A helper that has had no work for its idle limit (five hours by default), quiesced or dismissed, ends so: a thread for every helper ever started would cost too much. A person's own agents and listeners have no limit.
+- A scope cut only ends the running instance, so a crash, host shutdown or recording failure leaves a prefix from which open lives can be restored.
 - Cancellation travels on scopes, never as a message ([[invariants/a-cancellation-is-not-a-message|cancellation is not a message]], [[internals/cancellation|cancellation]]).
 - A job is a recorded busy period, not a scope: it opens when a quiesced agent accepts an input and settles when nothing is queued and nothing is owed, or, once stopped, next of all, though helpers work on; a helper's report then opens another.
 
@@ -76,7 +79,7 @@
 - A trigger is a five-field cron expression in the host's timezone, naming the instants whose local reading matches (a repeated hour fires twice, a skipped one not at all), recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
 - Events of an MCP server are no booking: they reach the agent born to listen to them ([[design/mcp|mcp]]).
 - A label is required and unique among live schedules. A booking keeps its identity across fires but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
-- A conversing agent's schedules may open a later job. A returning agent's bookings can hold its job open; a helper's answer or failure, a close or `/clear` retires them; a stop leaves them, also those of a helper that owed an answer. `/resources` lists them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
+- A conversing agent's schedules may open a later job. A returning agent's bookings can hold its job open; a helper's answer or failure, a close or `/clear` retires them; a stop or a dismissal leaves them, also those of a helper that owed an answer, and a dismissed agent's do not fire. `/resources` lists them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
 
 ## Rejected
 

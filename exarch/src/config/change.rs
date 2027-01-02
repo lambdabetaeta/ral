@@ -620,7 +620,7 @@ fn told(of: ConfigFile, was: &Config, now: &Config, folder: &CwdPath) -> Vec<Str
     }));
     let idles = [
         (
-            "an agent that another started may stay quiesced",
+            "an agent that another started may stay quiesced or dismissed",
             &before.agent_idle,
             agent_idle,
         ),

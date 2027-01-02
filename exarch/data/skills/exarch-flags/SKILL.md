@@ -213,7 +213,7 @@ Other:
           [default: hash]
 
       --agent-idle <DURATION>
-          How long an agent that another started may stay quiesced before it ends.
+          How long an agent that another started may stay quiesced or dismissed before it ends.
           
           `5m`, `48h`, `7d` or `never`; by default `agent-idle` in a `config.ral`, or else 5 hours.
 

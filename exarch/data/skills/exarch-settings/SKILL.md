@@ -12,7 +12,7 @@ return [
 ]
 ```
 
-This is a whole `config.ral`: it lets agents read one more folder, and ends a helper (an agent that another started) after an hour quiesced (finished or stopped).
+This is a whole `config.ral`: it lets agents read one more folder, and ends a helper (an agent that another started) after an hour quiesced (finished or stopped) or dismissed.
 
 | word | what it says | when both files speak | detail |
 |------|--------------|-----------------------|--------|
@@ -20,7 +20,7 @@ This is a whole `config.ral`: it lets agents read one more folder, and ends a he
 | `deny` | what agents may not do | a `deny` in either beats an `allow` in either | `skill exarch-sandbox` |
 | `providers` | endpoints of the person's own | all hold; two different ones of one name, or two that would send one key to two addresses, stop the launch | `skill exarch-models` |
 | `places` | machines for `--at` | as for `providers` | `skill exarch-places` |
-| `agent-idle` | how long a helper may stay quiesced | the shorter holds | `skill exarch-running` |
+| `agent-idle` | how long a helper may stay quiesced or dismissed | the shorter holds | `skill exarch-running` |
 | `exarchate-idle` | how long an unwatched, idle exarch process lasts | the shorter holds | `skill exarch-running` |
 
 Any other word in the person's own file stops the launch; in a project's, what was approved before holds. A file is ral code that ends in the map: it may compute values, but it runs no program, and what it prints is thrown away.

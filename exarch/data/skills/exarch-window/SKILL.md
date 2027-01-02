@@ -10,6 +10,7 @@ This is the terminal window. The desktop app has buttons instead.
 | Task | What to do |
 | --- | --- |
 | Stop the agent | Esc, Ctrl-C or `/stop`. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on, and booked wakeups stay. `/resources` lists the wakeups; to remove one, ask the agent (`` exarch-schedules `remove ``). An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
+| Keep an agent from starting again | `/dismiss`: its shell and background jobs end, its helpers are dismissed with it, and nothing starts it by itself. `/focus NAME` shows its tab; write there to wake it, with a fresh shell and its whole conversation. Only you can wake what you dismissed. |
 | Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
 | Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
 | Add a picture | Ctrl-V, or Alt-V in Windows Terminal, adds the one on the clipboard to the prompt. Backspace at the very start of the prompt removes the last. More under Pictures below. |

@@ -57,7 +57,7 @@ exarch --headless --file task.md
 
 An exarchate with no window and nothing to do ends after 7 days; `--resume` restores it. Work, a waiting message, a booked wakeup, a background command and an agent that listens count as something to do.
 
-A helper (an agent that another agent started) ends after 5 hours quiesced (finished or stopped), unless it has booked a wakeup, a command still runs in its shell, or an agent below it works, listens, or has either of these. `` exarch-agents `list `` shows in which agents a command still runs. Stopping an agent leaves its wakeups, a helper's too: `/resources` lists them, and to remove one, ask the agent (`` exarch-schedules `remove ``). One that listens (`skill exarch-mcp`) stays quiesced without limit.
+A helper (an agent that another agent started) ends after 5 hours quiesced (finished or stopped) or dismissed, unless an agent below it works, listens, has a wakeup booked or a command running. A quiesced one also stays while it has either of the last two itself. `` exarch-agents `list `` shows in which agents a command still runs. Stopping an agent leaves its wakeups, a helper's too: `/resources` lists them, and to remove one, ask the agent (`` exarch-schedules `remove ``). One that listens (`skill exarch-mcp`) stays quiesced without limit.
 
 Change them with `--exarchate-idle` and `--agent-idle`, or with `exarchate-idle` and `agent-idle` in `config.ral` (`skill exarch-settings`). A flag wins. A time is a whole number with `s`, `m`, `h` or `d`, such as `'48h'`, or `never`.
 

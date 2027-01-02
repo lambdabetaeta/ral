@@ -88,7 +88,7 @@ Liveness is judged by response bytes, never by decoded model output, so a model 
 - An answer that fails for good leaves no trace of its prose.
 - An answer has ended only when the service gives a reason for its end, so `StepOut::stop_reason` always is one. A stream that ends otherwise, with an end frame or without, is `Transient`; genai ends some of these like whole ones.
 - **What an attempt used is said in one place, as it ends: stated, unknown or nothing** (`Delta::Spent`). A whole answer states it, or counts as one `Usage::unreported` where the count of the prompt or of the answer is missing. One that failed or was stopped counts so once a frame came that is no error and no sign of life, for from there it may be billed. It is committed before any `Forensic::Retried` record.
-- A request whose end is not in the log, for the agent was dismissed as it thought, a disk is full or exarch was killed, is counted by the log: `Ledger` knows the agents whose last `TurnStarted` has had no end, and counts one unreported attempt as such an agent is closed or resumed. `Ledger::spent` counts those that still ask too, for a total that is read at the end; a window's running total does not (`Ledger::usage`).
+- A request whose end is not in the log, for the agent was closed as it thought, a disk is full or exarch was killed, is counted by the log: `Ledger` knows the agents whose last `TurnStarted` has had no end, and counts one unreported attempt as such an agent is closed or resumed. `Ledger::spent` counts those that still ask too, for a total that is read at the end; a window's running total does not (`Ledger::usage`).
 
 ## A deferred refusal
 

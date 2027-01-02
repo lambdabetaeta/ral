@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 89ecf3018
-verified_at_date: 2027-01-01
+verified_at_commit: 8efb92134
+verified_at_date: 2027-01-02
 anchors: [ExarchateLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingAgent::activate, Headless::run, exarchates::list, exarchates::claim, exarchates::select, exarchates::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::launch_header, exarchates::chosen, ProviderSource::account_for]
 ---
 
@@ -49,7 +49,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - **A first message that was cut before its newline was never said**: `launch_header` ends there as at the end of the log, so the exarchate is not listed unless it lives, a later launch's sweep removes it, and it is refused as unbegun where it is named. A whole line that is damaged may hold words, though a scan would drop it as a tear at the end of the log: such a log is listed and kept.
 - **One resume waits for its lock one moment in all** (5 s): the command takes one deadline (`ExarchateLock::deadline`) and passes it on, and the lock alone says whether an exarchate is held (`ExarchateLock::by`). A process that starts another to take the exarchate waits for it itself (`exarchates::released`) and refuses then, so that the other does not wait anew. An exarchate that lives and lets a window in is attached to without a wait.
 - With the existing exarchate's lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the start line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
-- An admissible exarchate is of the launch's setting and was said something. It has an open human root, since its first agent is never closed ([[internals/agent-lifecycle|agent lifecycle]]). Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
+- An admissible exarchate is of the launch's setting and was said something. It has an open human root, since its first agent is never closed ([[internals/agent-lifecycle|agent lifecycle]]). Admission checks that every open root is reopenable (recorded grants open, a complete model selection) and the scratch binding. Headless requires exactly one open root that is not dismissed, and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
 ## Reopen or close
 
@@ -57,9 +57,10 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 
 - At a place the engines of the exarchate's last life are ended first, and the resume refuses if the place is not reached or one of them lives ([[design/places|places]]). Its scratch is a new one at another path.
 - Local scratch is first replaced at the same path by renaming the old directory away, not by emptying it. The exarchate's lock is held through scratch retirement. A lock is not evidence that prior host processes died: a surviving descriptor still reaches the retired object, while reopening the path reaches the new directory. A later start removes what was renamed away, opening each folder that keeps its owner out, as every one of Go's module cache does, while it empties it, and entering nothing that is mounted there; what it cannot remove, it names in the first window or on a headless launch's stderr, and tries again the next time.
-- *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, takes its name, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
+- *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
 - **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
 - **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
+- **A dismissed agent is reopened as the others are, and stays dismissed.** It gets an empty shell, which waits; its bookings do not fire, and what waits unread does not make it interrupted. Its opening's note says that it was dismissed.
 - A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent.
 - **A human root keeps its recorded model unless the launch names one**, which it then takes; only that change is recorded. A recorded selection equal to the named one shares its provider.
 - A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings stand, and it takes their wakeups.
@@ -71,14 +72,14 @@ The planner does no I/O. Before any shell is booted the host asks the board for 
 
 1. a line for each such post, which tells those whom it tags ([[invariants/a-post-is-durable-before-a-line-names-it|a-post-is-durable-before-a-line-names-it]]);
 2. a close for each lost helper, highest ID first;
-3. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, once the sandbox if `--base` changed it, and the folders of a machine;
+3. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires (none of a dismissed agent), an opening if one is due, then a changed system prompt, for a root a changed model, once the sandbox if `--base` changed it, and the folders of a machine;
 4. one staging line for the new seeds, if any.
 
 - Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
-- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report, answer or abandoned prompt input suffices. A stopping job does not: the person ended it. Wakeups, commands and surfaces alone do not.
+- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report, answer or abandoned prompt input suffices. A stopping job does not: the person ended it. Nor does anything of a dismissed agent. Wakeups, commands and surfaces alone do not.
 - The pictures of the messages that an opening imports follow its note's row, in the order of the messages. In the note, a message's words end in their count, as `[2 pictures]`, so that the agent can tell whose they are.
 - An opening settles the open job, fails an owed request and posts that report to the parent on the same line. A listener's unread server post is reserved, so it is still to be read. The opening imports pending user, agent, report, answer and wakeup text, and the endings of jobs, in post order into one transcript turn, behind exarch's note of what was restored, and withdraws stale commands and continuations. An import opens no job and takes no request to answer. The resulting life is idle or interrupted.
-- A supplied prompt is staged for the first open root, `--continue` for interrupted roots only. A headless continuation of an exarchate that is not interrupted is refused here, since only the fold knows.
+- A supplied prompt is staged for the first open root that is not dismissed, `--continue` for interrupted roots only. A headless continuation of an exarchate that is not interrupted is refused here, since only the fold knows.
 - **Every prefix of the batch is a valid log**, from which a later resume with the same outcomes converges on the same facts: each line consumes what caused it ([[invariants/retrying-recovery-preserves-its-decisions|retrying recovery]]). The resume notice distinguishes recovered facts (helpers, wakeups, pins) from lost shell bindings, working directory and workers.
 
 What a cut at each point leaves:
@@ -96,6 +97,8 @@ What a cut at each point leaves:
 | a Stop whose line a power loss took | interrupted, as if it was not stopped |
 | `Stopped`, not yet settled | not interrupted, unless input or a report waits; a debt is paid `Restarted` and a helper's bookings stand |
 | `/clear` written, stopped while the old engine ends | cleared, with a new shell |
+| a dismissal written, its shell not ended | dismissed, with an empty shell; at a place the old engine is ended first |
+| a post that wakes written, no shell made yet | woken and interrupted: the opening imports the message |
 
 ## Commit
 
@@ -115,7 +118,7 @@ A startup write is uncertain exactly when `record.jsonl` exists afterwards.
 
 ## Assemble and activate
 
-- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, told birth or name reservation. A name means its newest bearer.
+- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine or told birth. A name means its newest bearer.
 - Attach parents first, then release the parked owners children first. A listener's thread starts as it is made active, or ends the listening where its grants no longer reach the server ([[design/mcp|mcp]]). A staged seed is lent before a booking that is due and records a human-voiced prompt for real text or a relayed prompt for `--continue`. Imports alone start no exchange; live input, including a later wakeup, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
 - Taking a root seed licenses a root status, not a report to a parent. Headless reads the lines since the exarchate began and follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or an unreadable log can end the wait; a helper's status or death cannot.
 

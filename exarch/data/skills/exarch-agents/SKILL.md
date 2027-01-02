@@ -107,4 +107,6 @@ let review = spawn 'review' {
 }
 ```
 
+A name is never used twice in a session: a script that starts `judge` each round must number them.
+
 Start and await a helper in one branch. End in text and decode it where you use it. Dismiss a helper once you have its answer, if there are many. A helper outlives the script that started it.

@@ -82,7 +82,11 @@ exarchates, and says why one cannot be taken up here.
 ## Several agents
 
 An agent starts others for parts of its work, each with a shell and a
-conversation of its own, and hears of their answers. All agents of an exarchate
+conversation of its own, and hears of their answers. Esc or `/stop` ends what an agent does now; its
+timers and background jobs can start it again. `/dismiss` ends its shell and
+background jobs, dismisses its helpers with it, and it never starts by itself.
+`/focus NAME` shows it, and writing to it wakes it with a fresh shell and its
+whole conversation; only you can wake what you dismissed. All agents of an exarchate
 share one message board: a post tags agents with `@name` and themes with
 `#word`, and is public or private. `/board` opens it for you, private posts too,
 newest first; `/board #theme` one theme, `/board 17` one thread. It is kept beside the
@@ -143,10 +147,10 @@ wherever its grant lets it, if only to one server: keep secrets out of them.
 - **What it costs.** After 50,000 answers of the model in a day, counted from the
   first of them, it stops until you write to it or `/clear` it. Nothing else
   bounds what it spends.
-- **When it stops listening.** With `/quit`, until the exarchate is resumed; for
-  good when it is dismissed, when the agent that started it ends or is
-  cleared, when the server refuses it, or when no config file lets it call the
-  server any more.
+- **When it stops listening.** With `/quit`, until the exarchate is resumed;
+  once dismissed, until you write to it; for good when the agent that started
+  it ends or is cleared, when the server refuses it, or when no config file lets
+  it call the server any more.
 - **What a server must offer.** The events extension of the protocol, which is
   in beta, by polling. A server that has skipped events, as it may after a long
   rest, is said to have.

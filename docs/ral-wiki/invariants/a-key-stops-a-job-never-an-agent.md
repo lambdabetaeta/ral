@@ -1,12 +1,12 @@
 # A key stops a job, never an agent
 
-**Esc, Ctrl-C and `/stop` stop only what the focused tab's agent has in hand, a job or a command; no key ends an agent.**
+**Esc, Ctrl-C and `/stop` stop only what the focused tab's agent has in hand, a job or a command; no key ends or dismisses an agent.**
 
 ## Why
 
-- Interrupting work ("stop what this tab is doing") and ending an agent ("tear down this delegation tree") are different acts. A cancel key must do only the first, and only to the tab in front of the human.
+- Interrupting work ("stop what this tab is doing") and dismissing an agent ("let this delegation tree do nothing") are different acts. A cancel key must do only the first, and only to the tab in front of the human.
 - A Stop cancels what is in hand with `Interrupted`. The agent's helpers, schedules and loose workers survive, and the agent stays steerable. An agent's `stop` ends a job, never a command that the person asked for.
-- Ending an agent is explicit: `/dismiss` (never for the session's first agent, [[internals/agent-lifecycle|agent-lifecycle]]), quitting the UI, `` exarch-agents `dismiss `` for one's own helper, or the fleet's end.
+- Dismissing an agent is explicit: `/dismiss` (never the session's first, [[internals/agent-lifecycle|agent-lifecycle]]), or `` exarch-agents `dismiss `` for one's own helper.
 
 ## Where
 

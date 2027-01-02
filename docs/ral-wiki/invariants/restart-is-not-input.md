@@ -1,6 +1,6 @@
 # Restart is not input
 
-**Recovery restores an idle or interrupted life without running its old work or treating recovered mail as new input.**
+**Recovery restores an idle, interrupted or dismissed life without running its old work or treating recovered mail as new input.**
 
 ## Why
 
