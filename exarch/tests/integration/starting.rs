@@ -832,6 +832,17 @@ fn a_folder_without_a_machine_is_refused_at_once() {
     assert!(told.contains("--vm"), "{told}");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_place_is_refused_from_windows_before_a_resume_is_looked_for() {
+    let home = Home::new();
+    let args = ["--prompt=marmalade", "--at=box", "--resume"];
+    let done = home.exarch(&args).output().unwrap();
+    assert!(!done.status.success(), "{done:?}");
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("--at box is unavailable"), "{told}");
+}
+
 /// Long enough that an exarchate with `--exarchate-idle 2s` has had it.
 const PAST_IDLE: Duration = Duration::from_secs(4);
 

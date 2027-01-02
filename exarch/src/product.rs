@@ -75,14 +75,25 @@ impl Product {
     /// Where the shells of `launch` are to run.
     ///
     /// # Errors
-    /// It names a location that this product does not work in.
+    /// It names a location that this product does not work in, a machine that this computer cannot
+    /// run, or, on Windows, a place. An undeclared place, and any machine in a build without the
+    /// `vm` feature, are refused later, where the shells would start.
     pub(crate) fn location(&self, launch: &cli::Launch) -> Result<ShellLocation, String> {
         match (self.shells, launch.location()) {
             (Shells::MachineOnly, ShellLocation::At(_) | ShellLocation::Chat) => Err(format!(
                 "{} takes no --at and no --chat: it works only in its virtual machine",
                 self.name
             )),
-            (Shells::MachineOnly, _) => Ok(ShellLocation::Machine),
+            (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
+                #[cfg(feature = "vm")]
+                self.machine()?;
+                Ok(ShellLocation::Machine)
+            }
+            #[cfg(not(unix))]
+            (_, ShellLocation::At(name)) => {
+                self.account_store().place(&name)?;
+                Ok(ShellLocation::At(name))
+            }
             (_, location) => Ok(location),
         }
     }

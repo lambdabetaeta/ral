@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn options(c: &crate::cli::Cli, stage: Option<&Stage>) -> recover::ResumeOptions {
     crate::launcher::resume_options(
         &crate::product::EXARCH_PRODUCT,
-        crate::cli::Frontend::of(c),
+        crate::cli::Frontend::of(c).unwrap(),
         stage,
     )
 }
@@ -99,7 +99,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             held.write_new(app::RECORD, b"torn head", Visibility::Private)
                 .unwrap();
 
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
             let select = |target: Option<&Path>, location: &ShellLocation| {
                 select(
                     cwd,
@@ -185,7 +185,7 @@ fn a_held_exarchate_is_waited_for_once_in_all() {
             start(&dir);
             said(&dir, "hi");
             let _held = app::ExarchateLock::try_existing(&dir).unwrap();
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
             let here = &ShellLocation::Here;
 
             let began = Instant::now();
@@ -371,7 +371,7 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
             said(&dir, "words");
             dir.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = dir.read(app::RECORD).unwrap();
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
             for target in [None, Some(dir.path())] {
                 let reason = select(
                     cwd,
@@ -401,7 +401,7 @@ fn a_resume_passes_over_a_log_without_words_and_not_one_that_is_damaged() {
     with_xdg_home(
         "exarchates::tests::a_resume_passes_over_a_log_without_words_and_not_one_that_is_damaged",
         |cwd| {
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
             let here = &ShellLocation::Here;
             let project = app::EXARCH.project(cwd).unwrap();
             let [older, newer] = [0, 1].map(|second| {
@@ -637,7 +637,7 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
         "exarchates::tests::a_claim_holds_the_lock_and_a_refused_one_lets_it_go",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let c = crate::cli::Cli::try_parse_from(["exarch"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve"]).unwrap();
             let claimed = |dir: &OwnDir| {
                 claim(
                     app::EXARCH,
@@ -664,6 +664,31 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
             assert_eq!(resume.runnable(&ProviderSource::scripted([])), Ok(()));
             let stores = ProviderStores::offline_for_test(CredentialStore::default());
             resume.runnable(&ProviderSource::Live(stores)).unwrap_err();
+        },
+    );
+}
+
+#[test]
+fn a_log_without_a_profile_is_refused_only_to_an_app_that_takes_a_base() {
+    with_xdg_home(
+        "exarchates::tests::a_log_without_a_profile_is_refused_only_to_an_app_that_takes_a_base",
+        |cwd| {
+            let dir = nth(&app::EXARCH.project(cwd).unwrap(), 0);
+            start(&dir);
+            scratch(&dir);
+            said(&dir, "hi");
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
+            let (here, deadline) = (&ShellLocation::Here, app::ExarchateLock::deadline());
+            let resume = select(cwd, None, options(&c, None), here, deadline).unwrap();
+            let app = |takes_base| Product {
+                shells: Shells::MachineOnly,
+                takes_base,
+                ..EXARCH_PRODUCT
+            };
+            assert_eq!(resume.base(&EXARCH_PRODUCT), Ok(None));
+            assert_eq!(resume.base(&app(false)), Ok(None));
+            let why = resume.base(&app(true)).unwrap_err();
+            assert!(why.contains("--base"), "{why}");
         },
     );
 }
@@ -697,7 +722,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_exarchates() {
                 .unwrap()
                 .dir
             };
-            assert!(chosen(&["exarch", "--resume"], None).same_directory(&plain));
+            assert!(chosen(&["exarch", "--serve", "--resume"], None).same_directory(&plain));
             let stage = Stage::Prompt("go".into());
             let args = ["exarch", "--headless", "--resume"];
             assert!(chosen(&args, Some(&stage)).same_directory(&headless));
@@ -836,7 +861,7 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
             shut(0);
             let here = &ShellLocation::Here;
             let listed = list(app::EXARCH, &project, false, Some(here));
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--serve", "--resume"]).unwrap();
             let chosen = select(
                 cwd,
                 None,

@@ -1,5 +1,6 @@
 //! The flow of a launch, from the parsed command line until the exarchate is over.
 
+mod commands;
 mod configs;
 mod watch;
 
@@ -14,17 +15,18 @@ use crate::failure::McpFailure;
 use crate::host::{Host, Stage};
 use crate::launcher::{resume_flag, resume_options, resumes_on_reset};
 use crate::mcp::{Address, McpServers, McpToken};
+#[cfg(unix)]
+use crate::place;
 use crate::product::{self, Product, Shells};
 use crate::provider::credential::CredentialStore;
-use crate::provider::identity::Login;
 use crate::provider::models::ListingNeed;
 use crate::provider::state::{InitialChoice, State, opening};
 use crate::provider::{self, Provider, ProviderSource, ProviderStores, Tuning};
 use crate::record::{AgentId, PostId, ShellLocation, recover};
-use crate::window::{self, attach::Machine, serve::Finally};
+use crate::window::{self, serve::Finally};
 use crate::{
-    agent, app, boot, card, config, exarchates, headless, name_of, net_policy, place, policy,
-    prompt, redirect, signals, tui,
+    agent, app, boot, card, config, exarchates, headless, name_of, net_policy, policy, prompt,
+    redirect, signals,
 };
 #[cfg(feature = "vm")]
 use crate::{folders, vm};
@@ -49,128 +51,71 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Do what the command line `c`, which `matches` hold, asks of `product`.
 pub(crate) fn dispatch(
     product: &'static Product,
     matches: &ArgMatches,
-    mut c: cli::Cli,
+    c: cli::Cli,
 ) -> Result<(), String> {
-    if !product.shells.is_app() && !c.launch.vm && !c.launch.folders.is_empty() {
+    refuse_flags(product, &c.launch)?;
+    if c.serve {
+        // Before the keys that a starter hands on are read by anyone.
+        ral_core::process::seal();
+    }
+    if let Some(command) = c.command {
+        return commands::run(product, command);
+    }
+    match Frontend::of(&c) {
+        Some(mode) => launch(product, c.launch, mode, c.prompt),
+        None if c.detach => detach(product, matches, c.launch, c.prompt),
+        None => watch::windowed(matches.clone(), c.launch, c.vi),
+    }
+}
+
+/// Refuse the flags that `product` does not take, or not without others.
+fn refuse_flags(product: &Product, c: &cli::Launch) -> Result<(), String> {
+    let is_app = product.shells.is_app();
+    if !is_app && !c.vm && !c.folders.is_empty() {
         return Err("--folder needs --vm: without a machine the agent works in this folder".into());
     }
-    if !product.takes_base && c.launch.base.is_some() {
+    if !product.takes_base && c.base.is_some() {
         return Err(format!(
             "{} takes no --base: it sets its own permissions",
             product.name
         ));
     }
-    if product.shells.is_app() && (c.launch.extend.is_some() || !c.launch.restrict.is_empty()) {
+    if is_app && (c.extend.is_some() || !c.restrict.is_empty()) {
         return Err(format!(
             "{} takes no --extend and no --restrict",
             product.name
         ));
     }
-    if c.serve {
-        // Before the keys that a starter hands on are read by anyone.
-        ral_core::process::seal();
+    Ok(())
+}
+
+/// Begin or resume an exarchate that no window is on, and say its name.
+fn detach(
+    product: &Product,
+    matches: &ArgMatches,
+    mut c: cli::Launch,
+    prompt: Option<String>,
+) -> Result<(), String> {
+    let words = cli::load_seed(prompt, c.file.take())?;
+    let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let deadline = app::ExarchateLock::deadline();
+    let dir = resumed_dir(&c, &here)?;
+    let folder = (!product.shells.is_app()).then(|| exarchates::works_in(dir.as_ref(), &here));
+    if let Some(dir) = &dir {
+        exarchates::released(dir, deadline)?;
     }
-    let mode = Frontend::of(&c);
-    // Subcommands act and exit before the provider-availability check below,
-    // since `login` is how the OpenAI provider becomes available.
-    if let Some(command) = c.command.take() {
-        return match command {
-            cli::Command::Login {
-                service,
-                account,
-                device_auth,
-            } if is_address(&service) => {
-                if account.is_some() || device_auth {
-                    return Err(
-                        "an MCP server's address stands alone: its token is asked for".into(),
-                    );
-                }
-                save_token(product, &service.parse()?)
-            }
-            cli::Command::Login {
-                service,
-                account,
-                device_auth,
-            } => {
-                let service = Login::named(&service)?;
-                // A browser started here is not to have the keys.
-                let _ = CredentialStore::resolve_and_scrub(None);
-                provider::oauth::login(service, account, device_auth)
-            }
-            cli::Command::Logout {
-                account: Some(address),
-                ..
-            } if is_address(&address) => {
-                product
-                    .account_store()
-                    .forget_mcp_token(&address.parse()?)?;
-                ral_core::errln!("exarch sends no saved token to {address} from now on.");
-                Ok(())
-            }
-            cli::Command::Logout { account, all } => provider::oauth::logout(account, all),
-            cli::Command::Accounts => {
-                let accounts = provider::oauth::accounts()?;
-                for account in &accounts {
-                    ral_core::outln!("{}", provider::identity::label(account, &accounts));
-                }
-                let servers = product.account_store().mcp_servers()?;
-                for server in &servers {
-                    ral_core::outln!("{server}");
-                }
-                if accounts.is_empty() && servers.is_empty() {
-                    ral_core::errln!(
-                        "No accounts signed in and no MCP token saved. Run exarch login <service> \
-                         (openai-chatgpt, openai-codex, xai-grok), or exarch login ADDRESS for an \
-                         MCP server."
-                    );
-                }
-                Ok(())
-            }
-            cli::Command::Export {
-                exarchate,
-                agent,
-                out,
-            } => export(&exarchate, agent.as_deref(), out.as_deref()),
-            cli::Command::Place { restrict, task } => place::serve(&restrict, task),
-            cli::Command::Attach { exarchate, at, vi } => {
-                watch::attach(at, exarchate.as_deref(), vi)
-            }
-            cli::Command::List { at } => window::attach::list(at),
-            cli::Command::Dissolve { name } => {
-                let name = Machine::Here(app::EXARCH).chosen(Some(&name))?;
-                window::dissolve(app::EXARCH, &name)
-                    .map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
-            }
-            cli::Command::Window { exarchate } => window::attach::window(exarchate.as_deref()),
-        };
+    let store = product.accounts(folder.as_ref(), Some(&c))?.swept()?;
+    // One that waits for words is not to outlive a starter who goes before they are heard.
+    let mut flags = cli::again(matches, &["prompt", "file", "resume"]);
+    flags.extend(dir.as_ref().map(resume_flag));
+    if words.is_some() {
+        flags.push("--words-follow".into());
     }
-    if c.detach && !c.serve {
-        let words = cli::load_seed(c.prompt, c.launch.file.take())?;
-        let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-        let deadline = app::ExarchateLock::deadline();
-        let dir = resumed_dir(&c.launch, &here)?;
-        let folder = (!product.shells.is_app()).then(|| exarchates::works_in(dir.as_ref(), &here));
-        if let Some(dir) = &dir {
-            exarchates::released(dir, deadline)?;
-        }
-        let store = product
-            .accounts(folder.as_ref(), Some(&c.launch))?
-            .swept()?;
-        // One that waits for words is not to outlive a starter who goes before they are heard.
-        let mut flags = cli::again(matches, &["prompt", "file", "resume"]);
-        flags.extend(dir.as_ref().map(resume_flag));
-        if words.is_some() {
-            flags.push("--words-follow".into());
-        }
-        return window::start::detach(&flags, &store, words);
-    }
-    if !c.serve && !c.is_headless() {
-        return watch::windowed(matches.clone(), c.launch, c.vi);
-    }
-    launch(product, c.launch, mode, c.prompt)
+    window::start::detach(&flags, &store, words)
 }
 
 /// The exarchate that the `--resume` of a launch from `here` means.
@@ -212,103 +157,38 @@ fn to_allow(address: &Address) -> String {
     )
 }
 
-/// Whether `name` is meant as an MCP server's address, which no service or account is.
-fn is_address(name: &str) -> bool {
-    let scheme = name
-        .split_once(':')
-        .map(|(scheme, _)| scheme.to_ascii_lowercase());
-    matches!(scheme.as_deref(), Some("https" | "http"))
-}
-
 /// Its file takes no `allow`.
 fn no_servers(product: &Product) -> String {
     format!("{} calls no MCP server", product.name)
 }
 
-/// Ask for the token of the server at `address`, having said where it will go, and keep it.
-fn save_token(product: &Product, address: &Address) -> Result<(), String> {
-    if matches!(product.shells, Shells::MachineOnly) {
-        return Err(no_servers(product));
-    }
-    let account_store = product.account_store();
-    account_store.save_mcp_token(address, || {
-        ral_core::errln!(
-            "The token will be sent to {}, and is stored in {}.",
-            address.url().authority(),
-            account_store.keychain.vault()
-        );
-        cli::read_secret("Token: ")
-    })?;
-    ral_core::errln!(
-        "Saved the token for {address}. To have it used, a config file must allow the server: {}.",
-        to_allow(address)
-    );
-    Ok(())
-}
-
+/// Attend an exarchate in this process until it is over.
+///
+/// The order counts: the person is asked, then the keys leave the environment while this is the only
+/// thread, and only then is any started that stays.
 fn launch(
     product: &'static Product,
     mut c: cli::Launch,
     mode: Frontend,
     prompt: Option<String>,
 ) -> Result<(), String> {
-    let stage = if c.carry_on {
-        Some(Stage::Continue)
-    } else {
-        cli::load_seed(prompt, c.file.take())?.map(Stage::Prompt)
-    };
-    if mode.is_headless() && stage.is_none() {
-        return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue where an agent that answers to you was interrupted".into());
-    }
+    let stage = stage_of(&mut c, mode, prompt)?;
     let location = product.location(&c)?;
-    #[cfg(feature = "vm")]
-    if location == ShellLocation::Machine {
-        // First, so a host that cannot run a machine refuses before anything is set up.
-        product.machine()?;
-    }
-    #[cfg(not(unix))]
-    if let ShellLocation::At(name) = &location {
-        return product.account_store().place(name).map(drop);
-    }
-    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    // Before the accounts are looked for, and without making anything.
-    let resume = (c.resume.take())
-        .map(|target| {
-            let mut options = resume_options(product, mode, stage.as_ref());
-            if location == ShellLocation::Chat {
-                options.shells = recover::OldShellStatus::None;
-            }
-            exarchates::select(
-                cwd.as_path(),
-                target.as_deref(),
-                options,
-                &location,
-                app::ExarchateLock::deadline(),
-            )
-        })
-        .transpose()?;
-    // An app's is restored under the profile that it had, and never under a guessed one.
-    if product.shells.is_app()
-        && product.takes_base
+    let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let resume = resume_of(product, &c, mode, stage.as_ref(), &here, &location)?;
+    if let Some(resume) = &resume
         && c.base.is_none()
-        && let Some(resume) = &resume
     {
-        let profile = resume.tree.replay.profile().ok_or_else(|| {
-            format!(
-                "{} cannot be reopened: its log does not record the permissions it worked \
-                 under. Begin a new one, or name them with --base.",
-                resume.dir
-            )
-        })?;
-        c.base = Some(profile.to_string());
+        c.base = resume.base(product)?;
     }
-    // The log of an app's has none.
+    // An app's log has none. Whether it can be had again, `sandbox` says: with `--base` only its
+    // folder counts.
     let had = (resume.as_ref().filter(|_| !product.shells.is_app())).map(Resume::sandbox);
     let folder = (!product.shells.is_app()).then(|| {
         let had = had.as_ref().and_then(|had| had.as_ref().ok());
-        had.map_or(&cwd, |had| &had.cwd).clone()
+        had.map_or(&here, |had| &had.cwd).clone()
     });
-    let asks = (!matches!(mode, Frontend::Served { .. })).then_some(&c);
+    let asks = mode.is_headless().then_some(&c);
     let account_store = product.accounts(folder.as_ref(), asks)?;
     let swept = account_store.swept()?;
     // Use declared idle limits where the command line does not set them.
@@ -326,7 +206,7 @@ fn launch(
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
-    let sandbox = sandbox(&c, cwd, had, &process.stop)?;
+    let sandbox = sandbox(&c, here, had, &process.stop)?;
     match (product.shells, location) {
         #[cfg(feature = "vm")]
         (Shells::MachineOnly, _) | (_, ShellLocation::Machine) => {
@@ -342,10 +222,60 @@ fn launch(
         }
         #[cfg(unix)]
         (_, ShellLocation::At(name)) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
-        (Shells::LaunchDirectory | Shells::Folders(_), _) => {
+        // `Product::location` has refused it already.
+        #[cfg(not(unix))]
+        (_, ShellLocation::At(name)) => process.account_store.place(&name).map(drop),
+        (_, ShellLocation::Here | ShellLocation::Chat) => {
             run_local(&c, mode, &sandbox, &process, terminal, stage, resume)
         }
     }
+}
+
+/// What the launch begins with, if anything.
+///
+/// # Errors
+/// `--file` cannot be read, or a headless launch has nothing to do.
+fn stage_of(
+    c: &mut cli::Launch,
+    mode: Frontend,
+    prompt: Option<String>,
+) -> Result<Option<Stage>, String> {
+    let stage = if c.carry_on {
+        Some(Stage::Continue)
+    } else {
+        cli::load_seed(prompt, c.file.take())?.map(Stage::Prompt)
+    };
+    if mode.is_headless() && stage.is_none() {
+        return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue where an agent that answers to you was interrupted".into());
+    }
+    Ok(stage)
+}
+
+/// The exarchate that `--resume` means, claimed for this process.
+fn resume_of(
+    product: &Product,
+    c: &cli::Launch,
+    mode: Frontend,
+    stage: Option<&Stage>,
+    here: &CwdPath,
+    location: &ShellLocation,
+) -> Result<Option<Resume>, String> {
+    let Some(target) = &c.resume else {
+        return Ok(None);
+    };
+    let mut options = resume_options(product, mode, stage);
+    if *location == ShellLocation::Chat {
+        options.shells = recover::OldShellStatus::None;
+    }
+    let deadline = app::ExarchateLock::deadline();
+    exarchates::select(
+        here.as_path(),
+        target.as_deref(),
+        options,
+        location,
+        deadline,
+    )
+    .map(Some)
 }
 
 /// Reuse the recorded sandbox on resume unless `--base` overrides it.
@@ -1323,16 +1253,6 @@ fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(
     }
 }
 
-fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), String> {
-    let managed = app::ExarchateDir::named(target).map_err(|why| {
-        format!(
-            "could not open {} for export: {why}",
-            ral_core::path::shown(target)
-        )
-    })?;
-    tui::export_exarchate(&managed, agent, out)
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
@@ -1402,18 +1322,6 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn an_address_is_known_by_its_scheme_in_any_case() {
-        assert!(super::is_address("HTTPS://me:pass@host/"));
-        for name in [
-            "openai-codex",
-            "me@example.test",
-            "xai-grok:https://id.example/a",
-        ] {
-            assert!(!super::is_address(name), "{name}");
-        }
     }
 
     #[test]
@@ -1565,14 +1473,12 @@ mod tests {
         let process = process();
         let start = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
-            let c = crate::cli::Cli::try_parse_from(
-                std::iter::once("exarch").chain(args.iter().copied()),
-            )
-            .unwrap();
+            let c =
+                crate::cli::Cli::try_parse_from(["exarch", "--serve"].iter().chain(args)).unwrap();
             let sandbox = crate::policy::Sandbox::for_test("dangerous");
             let cfg = PendingLaunch {
                 c: &c.launch,
-                mode: Frontend::of(&c),
+                mode: Frontend::of(&c).unwrap(),
                 dir: &scratch.test_sibling("exarchate").unwrap(),
                 sandbox: &sandbox,
                 folder: sandbox.cwd.as_path(),

@@ -411,7 +411,7 @@ pub(crate) fn again(matches: &ArgMatches, less: &[&str]) -> Vec<OsString> {
 }
 
 /// How a launch without a window of its own is attended.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Frontend {
     Headless(OutputFormat),
     /// The starter's window is on stdin and stdout, others come by the socket.
@@ -424,14 +424,16 @@ pub(crate) enum Frontend {
 }
 
 impl Frontend {
-    pub(crate) fn of(c: &Cli) -> Self {
+    /// The one that this process is to be, or `None` for a window and for the starter of a detached
+    /// exarchate.
+    pub(crate) fn of(c: &Cli) -> Option<Self> {
         if c.is_headless() {
-            Self::Headless(c.output_format)
+            Some(Self::Headless(c.output_format))
         } else {
-            Self::Served {
+            c.serve.then_some(Self::Served {
                 detached: c.detach,
                 words_follow: c.words_follow,
-            }
+            })
         }
     }
 
@@ -632,7 +634,7 @@ mod tests {
         );
     }
 
-    use super::{Cli, Command};
+    use super::{Cli, Command, Frontend, OutputFormat};
     use crate::exarchate::IdleLimit;
     use clap::CommandFactory;
     use std::ffi::OsString;
@@ -662,6 +664,34 @@ mod tests {
                 let error = parse(&[flag, text]).unwrap_err().to_string();
                 assert!(error.contains(flag) && error.contains("never"), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn a_window_and_a_detached_start_have_no_frontend_of_their_own() {
+        let headless = Some(Frontend::Headless(OutputFormat::Text));
+        let served = |detached, words_follow| {
+            Some(Frontend::Served {
+                detached,
+                words_follow,
+            })
+        };
+        for (args, frontend) in [
+            (&[][..], None),
+            (&["--file", "task.md"], None),
+            (&["--resume", "--continue"], None),
+            (&["--detach"], None),
+            (&["--detach", "--prompt", "do it"], None),
+            (&["--headless"], headless),
+            (&["--prompt", "do it"], headless),
+            (&["--serve"], served(false, false)),
+            (&["--serve", "--detach"], served(true, false)),
+            (
+                &["--serve", "--detach", "--words-follow"],
+                served(true, true),
+            ),
+        ] {
+            assert_eq!(Frontend::of(&parse(args).unwrap()), frontend, "{args:?}");
         }
     }
 

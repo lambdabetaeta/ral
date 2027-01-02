@@ -224,6 +224,25 @@ pub(crate) fn claim(
 }
 
 impl Resume {
+    /// The profile that an app's had, to be its `--base` again. `None` for an app that takes no
+    /// `--base`, and for exarch, which restores the whole [`sandbox`](Self::sandbox).
+    ///
+    /// # Errors
+    /// Its log records none, and none is guessed.
+    pub(crate) fn base(&self, product: &Product) -> Result<Option<String>, String> {
+        if !product.shells.is_app() || !product.takes_base {
+            return Ok(None);
+        }
+        let profile = self.tree.replay.profile().ok_or_else(|| {
+            format!(
+                "{} cannot be reopened: its log does not record the permissions it worked under. \
+                 Begin a new one, or name them with --base.",
+                self.dir
+            )
+        })?;
+        Ok(Some(profile.to_string()))
+    }
+
     /// The sandbox that it had, if its folder is still there, and not through a link.
     pub(crate) fn sandbox(&self) -> Result<Sandbox, String> {
         let replay = &self.tree.replay;
