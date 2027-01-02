@@ -46,7 +46,6 @@ impl TypeErrorKind {
             Self::RecursiveRow => {
                 "infinite row: a record's field list would refer back to itself".into()
             }
-            Self::TypeTooDeep => "type nesting exceeds the supported depth".into(),
             Self::CyclicType { via } => format!(
                 "this makes a type that contains itself without going through any data: \
                  here a function {}",
@@ -185,7 +184,6 @@ impl TypeErrorKind {
                 "this delayed shape was not decided in its defining unit".into()
             }
             Self::RecursiveRow => "the type loops back into itself here".into(),
-            Self::TypeTooDeep => "the type nests too deeply here".into(),
             Self::CyclicType { .. } => "a type that contains itself".into(),
             Self::TyMismatch { types } => {
                 let [expected, actual] = shown(types);
@@ -1123,9 +1121,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         )),
         TypeErrorKind::UndecidedExport { .. } => Some(
             "a shape is decided in the unit that uses it: use it here at the type you mean, or have it give the text and decode that where the shape is used".into(),
-        ),
-        TypeErrorKind::TypeTooDeep => Some(
-            "reduce the type's nesting; composing functions that repeatedly wrap their input can exceed the supported depth".into(),
         ),
         TypeErrorKind::CommandNotFunction { .. } | TypeErrorKind::HeadBoundToValue { .. }
             if matches!(reason, Some(Reason::Head { operator: true, .. })) =>
@@ -2855,18 +2850,6 @@ mod tests {
             &CompTy::ret(grades.0, expected),
             &CompTy::ret(grades.1, actual),
         )
-    }
-
-    #[test]
-    fn type_too_deep_guidance_takes_priority_over_shape_reasons() {
-        let head = Reason::Head {
-            name: Some("d10".into()),
-            operator: false,
-        };
-        for reason in [head, argument(), Reason::LetRecSelf { name: "f".into() }] {
-            let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
-            assert!(hint.contains("reduce the type's nesting"), "{hint}");
-        }
     }
 
     /// An argument to `f`, of a type that says nothing.

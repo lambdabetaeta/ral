@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 8bf3ec042
 verified_at_date: 2027-01-01
-anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
+anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -13,7 +13,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 `Generator` owns the `Unifier` and returns `(TyId, Val)` or `(CompId, Comp)` from every rule, so the checked tree is built as types are inferred.
 
 - `apply_args` takes a call's arguments left to right. A function takes the next one, by `head ≐ param → result`; a producer is split there, by the counit `F (U C) → C` ([[design/types|types]]). What it reads is the head's type once the arguments before have told what they can: where they may decide the step, they are checked first. Among the arguments checked together, literal blocks come last, so siblings can guide their parameter types; source order is then restored.
-- `run_returned` writes the split into the checked tree as `first to h. force h V…`, an ordinary `Bind` and `App`, so no later pass or machine step knows of it.
+- `run_returned` writes the split into the checked tree as `first to h. force h V…`, nested to the right, an ordinary `Bind` and `App`, so no later pass or machine step knows of it.
 - `written_shape` is what a block's text tells: its arrows, its producers (among them the forms that are returners by their rule, `try` and `within` with the rest) and those of the blocks it returns. A recursive group is told its members' before any is checked, so a call among them splits whichever is written first.
 - `comp_in` is the one judgement. It synthesises, or checks against an `Expected` type handed through tail positions: `Bind` and `Seq` pass it to their rest, and `if`, `case`, `try`, `exits`, `guard`, `within`, `grant` and `gather` make it their join target. The parts of a `try`, an `exits` or a `?` are producers, so there the target is a returner before any part is checked; an expected function is no demand on them, and meets the form's own type.
 - Discarded statements, pipeline stages and scope bodies are checked against a ready producer, so a shape clash lands at the offending tail leaf ([[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]]).
@@ -34,7 +34,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 - Rows unify in one pass with scoped labels; leftovers over a shared tail are refused ([[design/row-types|row-types]]).
 - Kinds unite at the smaller; a deep kind (`nonunit`, `data`) constrains every reachable type and row ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
 - Producers unify payloads first and refuse an output grade against a type that excludes `Unit`. A free grade whose payload's head or kind excludes `Unit` is entailed to `p` by a grade watch ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]).
-- **Only unification carries a depth budget**, `MAX_UNIFY_DEPTH`, reported as `TypeTooDeep`. Every other walk runs on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
+- **No type is too deep to unify.** A step that recurses grows its stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 
 ## Generalise by rank
 

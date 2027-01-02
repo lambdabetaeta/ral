@@ -1,5 +1,5 @@
-# A type taller than the unifier's binding ceiling, built by repeated
-# application, is still snapshotted, shown and run.
+# A type 550 lists deep, built by repeated application, is snapshotted, shown
+# and run.
 let w = { |x| return [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[$x]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]] }
 let a0 = $[1]
 let a1 = w $a0

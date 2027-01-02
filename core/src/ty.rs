@@ -17,7 +17,7 @@ pub use graph::{
     CompIx, CompShape, Fields, GradeShape, Graph, Ix, Node, Nodes, Roots, Site, SiteCell, Tail,
     ValIx, ValShape,
 };
-pub(crate) use graph::{MAX_UNIFY_DEPTH, RawGraph, on_graph_stack};
+pub(crate) use graph::{RawGraph, on_graph_stack};
 pub(crate) use kind::Head;
 pub use kind::Kind;
 pub use scheme::{Binders, Scheme};

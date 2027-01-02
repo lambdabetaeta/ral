@@ -32,7 +32,7 @@ Inference must choose two things that change the checked program: whether a `let
 
 - **A `let` on an unconstrained parameter is left-to-right.** `{ |f| let y = !$f; if true { !$f } else { echo a } }` commits `f` to `Returns α` at `let y` and refuses the join; writing the `if` first captures. The refusal cites the committing `let`.
 - **A call on a parameter is left-to-right too.** `{ |f| f 2 3 }` takes `f` for a function of two parameters, and refuses one that returns a block after the first unless something earlier told so; `{ |a b| f $a $b }` wraps such a function.
-- **A unification step is linear in the structure it walks:** each bind and merge runs its cycle, depth and kind checks over it; `find` is near-constant by union by size and path compression.
+- **A unification step is linear in the structure it walks:** each bind and merge runs its cycle and kind checks over it; `find` is near-constant by union by size and path compression.
 
 ## Where
 

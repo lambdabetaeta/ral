@@ -15,10 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, Index};
 use std::sync::{Arc, OnceLock};
 
-/// The nesting ceiling on individual unifier bindings. A graph can exceed it
-/// by composing bindings.
-pub(crate) const MAX_UNIFY_DEPTH: u32 = 512;
-
 /// Runs `walk`, which recurses along a graph's height, on a stack grown as it
 /// needs.
 pub(crate) fn on_graph_stack<T>(walk: impl FnOnce() -> T) -> T {

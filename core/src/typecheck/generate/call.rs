@@ -126,19 +126,25 @@ impl Generator {
         (cty, self.run_returned(applied(head_node, own), returned))
     }
 
-    /// `first to h. force h V…`, once for each thunk returned.
+    /// `first to h. (force h V… to k. …)`, a force for each thunk returned.
+    /// Nested to the right, for only there does a long chain drop safely.
     fn run_returned(&mut self, first: CompKind, returned: Vec<Vec<Spanned<Val>>>) -> CompKind {
         let at = *self.span_slot();
-        returned.into_iter().fold(first, |made, args| {
+        let then = |made, next| match next {
+            None => made,
+            Some((name, rest)) => CompKind::bind(
+                Pattern::Name(name),
+                Spanned::with_span(at, made),
+                Spanned::with_span(at, rest),
+            ),
+        };
+        let next = returned.into_iter().rev().fold(None, |next, args| {
             let name = fresh_name(&mut self.synth_counter, "returned");
             let block = CompKind::Force(Val::Variable(name.clone()));
             let run = applied(Spanned::with_span(at, block), args);
-            CompKind::bind(
-                Pattern::Name(name),
-                Spanned::with_span(at, made),
-                Spanned::with_span(at, run),
-            )
-        })
+            Some((name, then(run, next)))
+        });
+        then(first, next)
     }
 
     /// `cty`, the type of a head that `name` names, applied to `args`, left to

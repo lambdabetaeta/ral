@@ -3289,7 +3289,7 @@ A recursive group is checked once, each member at one type within it, and each m
 
 ### 18.6 Recursive types
 
-A type may be infinite if it is regular and each of its cycles passes through `List`, `Map`, `Record` or `Variant`. `U`, `->`, `F` and `Handle` guard no cycle: `{ |x| $x $x }` is refused. A row is not itself recursive. A cyclic type prints as `μβ. Map β`. A type that one step of unification would give a depth over 512 is refused (T0003).
+A type may be infinite if it is regular and each of its cycles passes through `List`, `Map`, `Record` or `Variant`. `U`, `->`, `F` and `Handle` guard no cycle: `{ |x| $x $x }` is refused. A row is not itself recursive. A cyclic type prints as `μβ. Map β`. A type may be of any depth.
 
 ### 18.7 What a unit may leave open
 

@@ -24,7 +24,7 @@ pub(crate) struct UnifyError {
     pub(crate) weak: Option<super::unify::WeakSource>,
     pub(crate) committed_at: Option<Span>,
     /// Two producers' clash caused by their payloads': the payloads' own.
-    pub(crate) payload: Option<Box<Self>>,
+    pub(crate) payload: Option<TypeErrorKind>,
 }
 
 /// Boxed so `Result<_, Box<UnifyError>>` stays pointer-sized on recursive stacks.
@@ -317,8 +317,6 @@ pub enum TypeErrorKind {
         scheme: Arc<crate::ty::Scheme>,
     },
     RecursiveRow,
-    /// Nesting past the unifier's depth ceiling — a stack-overflow guard.
-    TypeTooDeep,
     /// A binding whose structure reaches its own variable along non-data
     /// edges alone: a recursive type must pass through a list, map, record or
     /// variant.
@@ -585,7 +583,6 @@ impl TypeErrorKind {
             Self::UndecidedExport { .. } => "T0082",
             Self::DelayedResidual { .. } => "T0083",
             Self::RecursiveRow => "T0002",
-            Self::TypeTooDeep => "T0003",
             Self::CyclicType { .. } => "T0073",
             Self::KindMismatch { .. } | Self::ReadAsUnit { .. } => "T0074",
             Self::TyMismatch { .. } => "T0010",

@@ -11,17 +11,15 @@
 //! A list, map, record or variant that a scheme holds and no use copies is not
 //! united: the pair is remembered for the one equation, which ends the same
 //! way, there being finitely many pairs.
-//! Binds and constructor merges
-//! walk the involved structure for cycle, depth, and kind checks. Cycles must
-//! cross data (`List`, `Map`, `Record`, `Variant`); row spines stay finite.
+//! Binds and constructor merges walk the involved structure for cycle and kind
+//! checks.  Cycles must cross data (`List`, `Map`, `Record`, `Variant`); row
+//! spines stay finite, and nothing bounds a type's depth.
 //! `unify_*` mutations roll back atomically on error.
 
 use super::error::{CycleVia, TypeErrorKind, UnifyError, UnifyResult};
 use crate::ir::is_synthetic;
 use crate::source::Span;
 use crate::syntax::Name;
-// Row and curried arrow tails count as width against the ceiling, not depth.
-use crate::ty::MAX_UNIFY_DEPTH;
 use crate::ty::{Head, Kind, Label, on_graph_stack};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -206,8 +204,7 @@ pub(crate) struct Unifier {
     shared: HashSet<AnyId>,
     /// The pairs with a `shared` side that the equation under way compares.
     agreed: HashSet<(AnyId, AnyId)>,
-    /// Untrailed per-traversal scratch for `check_depth` and `admit`.
-    height: HeightScratch,
+    /// Untrailed per-traversal scratch for `admit`.
     data_walk: DataScratch,
     /// The span in force: the witness of any kind narrowed or variable bound.
     pub(crate) at: Option<Span>,
@@ -244,7 +241,6 @@ impl Unifier {
             grade_watchers: HashMap::new(),
             shared: HashSet::new(),
             agreed: HashSet::new(),
-            height: HeightScratch::default(),
             data_walk: DataScratch::default(),
             at: None,
         }
@@ -1024,21 +1020,21 @@ impl Unifier {
     }
 
     pub(crate) fn unify_ty(&mut self, a: TyId, b: TyId) -> UnifyResult {
-        self.equation(|u| u.unify_ty_inner(a, b, 0))
+        self.equation(|u| u.unify_ty_inner(a, b))
     }
 
     pub(crate) fn unify_comp(&mut self, a: CompId, b: CompId) -> UnifyResult {
-        self.equation(|u| u.unify_comp_inner(a, b, 0))
+        self.equation(|u| u.unify_comp_inner(a, b))
     }
 
     pub(crate) fn unify_row(&mut self, a: RowId, b: RowId) -> UnifyResult {
-        self.equation(|u| u.unify_row_inner(a, b, 0))
+        self.equation(|u| u.unify_row_inner(a, b))
     }
 
-    fn unify_ty_inner(&mut self, a: TyId, b: TyId, depth: u32) -> UnifyResult {
-        on_graph_stack(|| self.unify_ty_step(a, b, depth)).map_err(|mut err| {
+    fn unify_ty_inner(&mut self, a: TyId, b: TyId) -> UnifyResult {
+        on_graph_stack(|| self.unify_ty_step(a, b)).map_err(|mut err| {
             // Of two types still being compared, a weak one had its parts from another use.
-            if err.weak.is_none() && !matches!(err.kind, TypeErrorKind::TypeTooDeep) {
+            if err.weak.is_none() {
                 err.weak = [a, b]
                     .into_iter()
                     .find_map(|ty| self.weak_source(self.root(ty).into()));
@@ -1047,7 +1043,7 @@ impl Unifier {
         })
     }
 
-    fn unify_ty_step(&mut self, a: TyId, b: TyId, depth: u32) -> UnifyResult {
+    fn unify_ty_step(&mut self, a: TyId, b: TyId) -> UnifyResult {
         let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return Ok(());
@@ -1071,8 +1067,8 @@ impl Unifier {
                 }
                 Ok(())
             }
-            (ValDesc::Free { .. }, _) => self.bind_ty(ra, rb, depth),
-            (_, ValDesc::Free { .. }) => self.bind_ty(rb, ra, depth),
+            (ValDesc::Free { .. }, _) => self.bind_ty(ra, rb),
+            (_, ValDesc::Free { .. }) => self.bind_ty(rb, ra),
             (desc_a, desc_b) if desc_a.is_leaf() && desc_a.head() == desc_b.head() => {
                 // Two classes still, each with what fixed it, but one rank.
                 let rank = self.root_slot(ra).rank.meet(&self.root_slot(rb).rank);
@@ -1081,53 +1077,46 @@ impl Unifier {
                 }
                 Ok(())
             }
-            (desc_a, desc_b) => {
-                let depth = deeper(depth)?;
-                match (desc_a, desc_b) {
-                    (ValDesc::List(a1), ValDesc::List(b1))
-                    | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
-                        if !self.agree(rb, ra) {
-                            return Ok(());
-                        }
-                        self.unify_ty_inner(a1, b1, depth)
-                    }
-                    (ValDesc::Handle(ga, ta), ValDesc::Handle(gb, tb)) => {
-                        self.unify_producers([ra, rb], (ga, ta), (gb, tb), depth, |u| {
-                            u.clash(
-                                TypeErrorKind::TyMismatch {
-                                    types: u.show_tys([ra, rb]),
-                                },
-                                [ra, rb],
-                            )
-                        })
-                    }
-                    (ValDesc::Record(r1), ValDesc::Record(r2))
-                    | (ValDesc::Variant(r1), ValDesc::Variant(r2)) => {
-                        if !self.agree(rb, ra) {
-                            return Ok(());
-                        }
-                        self.unify_row_inner(r1, r2, depth)
-                    }
-                    (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) => {
-                        self.refuse_data_free_merge(ra.into(), rb.into())?;
-                        self.merge_roots(rb, ra);
-                        self.unify_comp_inner(c1, c2, depth)
-                    }
-                    // Different heads; free classes were bound above.
-                    _ => Err(self.clash(
+            (ValDesc::List(a1), ValDesc::List(b1)) | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
+                if !self.agree(rb, ra) {
+                    return Ok(());
+                }
+                self.unify_ty_inner(a1, b1)
+            }
+            (ValDesc::Handle(ga, ta), ValDesc::Handle(gb, tb)) => {
+                self.unify_producers([ra, rb], (ga, ta), (gb, tb), |u| {
+                    u.clash(
                         TypeErrorKind::TyMismatch {
-                            types: self.show_tys([ra, rb]),
+                            types: u.show_tys([ra, rb]),
                         },
                         [ra, rb],
-                    )),
-                }
+                    )
+                })
             }
+            (ValDesc::Record(r1), ValDesc::Record(r2))
+            | (ValDesc::Variant(r1), ValDesc::Variant(r2)) => {
+                if !self.agree(rb, ra) {
+                    return Ok(());
+                }
+                self.unify_row_inner(r1, r2)
+            }
+            (ValDesc::Thunk(c1), ValDesc::Thunk(c2)) => {
+                self.refuse_data_free_merge(ra.into(), rb.into())?;
+                self.merge_roots(rb, ra);
+                self.unify_comp_inner(c1, c2)
+            }
+            // Different heads; free classes were bound above.
+            _ => Err(self.clash(
+                TypeErrorKind::TyMismatch {
+                    types: self.show_tys([ra, rb]),
+                },
+                [ra, rb],
+            )),
         }
     }
 
-    fn bind_ty(&mut self, free: TyId, structure: TyId, depth: u32) -> UnifyResult {
+    fn bind_ty(&mut self, free: TyId, structure: TyId) -> UnifyResult {
         self.refuse_data_free_cycle(free.into(), structure.into())?;
-        self.check_depth(structure.into(), depth)?;
         self.admit(free, structure)?;
         self.bind(free, structure, self.at);
         if self.excludes_unit(free) {
@@ -1138,72 +1127,69 @@ impl Unifier {
         Ok(())
     }
 
-    fn unify_comp_inner(&mut self, a: CompId, b: CompId, depth: u32) -> UnifyResult {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra == rb {
-            return Ok(());
-        }
-        match (self.root_slot(ra).desc, self.root_slot(rb).desc) {
-            (CompDesc::Free, CompDesc::Free) => {
-                self.merge_roots(rb, ra);
-                Ok(())
+    /// A curried arrow's tail is width, so the spine is a loop.
+    fn unify_comp_inner(&mut self, mut a: CompId, mut b: CompId) -> UnifyResult {
+        loop {
+            let (ra, rb) = (self.find(a), self.find(b));
+            if ra == rb {
+                return Ok(());
             }
-            (CompDesc::Free, _) => self.bind_comp(ra, rb, depth),
-            (_, CompDesc::Free) => self.bind_comp(rb, ra, depth),
-            (CompDesc::Return(ga, ta), CompDesc::Return(gb, tb)) => {
-                let depth = deeper(depth)?;
-                self.unify_producers([ra, rb], (ga, ta), (gb, tb), depth, |u| {
-                    u.comp_clash(
+            match (self.root_slot(ra).desc, self.root_slot(rb).desc) {
+                (CompDesc::Free, CompDesc::Free) => {
+                    self.merge_roots(rb, ra);
+                    return Ok(());
+                }
+                (CompDesc::Free, _) => return self.bind_comp(ra, rb),
+                (_, CompDesc::Free) => return self.bind_comp(rb, ra),
+                (CompDesc::Return(ga, ta), CompDesc::Return(gb, tb)) => {
+                    return self.unify_producers([ra, rb], (ga, ta), (gb, tb), |u| {
+                        u.comp_clash(
+                            TypeErrorKind::CompTyMismatch {
+                                types: u.show_comps([ra, rb]),
+                            },
+                            [ra, rb],
+                        )
+                    });
+                }
+                (CompDesc::Fun(p, a1, b1), CompDesc::Fun(q, a2, b2)) => {
+                    self.refuse_data_free_merge(ra.into(), rb.into())?;
+                    self.merge_roots(rb, ra);
+                    let param = self.one_param(p, q);
+                    if param != p {
+                        let root = self.root(ra);
+                        self.update(root, |root| root.desc = CompDesc::Fun(param, a1, b1));
+                    }
+                    self.unify_ty_inner(a1, a2)?;
+                    (a, b) = (b1, b2);
+                }
+                (CompDesc::Return(..), CompDesc::Fun(..))
+                | (CompDesc::Fun(..), CompDesc::Return(..)) => {
+                    return Err(self.comp_clash(
                         TypeErrorKind::CompTyMismatch {
-                            types: u.show_comps([ra, rb]),
+                            types: self.show_comps([ra, rb]),
                         },
                         [ra, rb],
-                    )
-                })
-            }
-            (CompDesc::Fun(p, a1, b1), CompDesc::Fun(q, a2, b2)) => {
-                let param_depth = deeper(depth)?;
-                self.refuse_data_free_merge(ra.into(), rb.into())?;
-                self.merge_roots(rb, ra);
-                let param = self.one_param(p, q);
-                if param != p {
-                    let root = self.root(ra);
-                    self.update(root, |root| root.desc = CompDesc::Fun(param, a1, b1));
+                    ));
                 }
-                self.unify_ty_inner(a1, a2, param_depth)?;
-                // Curried arrow tails are width, matching `dag_height`.
-                self.unify_comp_inner(b1, b2, depth)
-            }
-            (CompDesc::Return(..), CompDesc::Fun(..))
-            | (CompDesc::Fun(..), CompDesc::Return(..)) => {
-                let _ = deeper(depth)?;
-                Err(self.comp_clash(
-                    TypeErrorKind::CompTyMismatch {
-                        types: self.show_comps([ra, rb]),
-                    },
-                    [ra, rb],
-                ))
             }
         }
     }
 
-    fn bind_comp(&mut self, free: CompId, structure: CompId, depth: u32) -> UnifyResult {
+    fn bind_comp(&mut self, free: CompId, structure: CompId) -> UnifyResult {
         self.refuse_data_free_cycle(free.into(), structure.into())?;
-        self.check_depth(structure.into(), depth)?;
         self.bind(free, structure, self.at);
         Ok(())
     }
 
     /// Two `Handle`s or two `Return`s, roots `ra` and `rb`, as one producer.
-    /// A payload too deep, cyclic or of the wrong kind says so; any other
-    /// clash is `mismatch`, which shows the pair as it stood before and keeps
-    /// the payloads' own clash, if that was the cause.
+    /// A payload cyclic or of the wrong kind says so; any other clash is
+    /// `mismatch`, which shows the pair as it stood before and keeps the
+    /// payloads' own clash, if that was the cause.
     fn unify_producers<I: Sort>(
         &mut self,
         [ra, rb]: [I; 2],
         (ga, ta): (GradeId, TyId),
         (gb, tb): (GradeId, TyId),
-        depth: u32,
         mismatch: impl FnOnce(&Self) -> Box<UnifyError>,
     ) -> UnifyResult {
         self.transactional(|u| {
@@ -1213,7 +1199,7 @@ impl Unifier {
             u.refuse_data_free_merge(ra.into(), rb.into())
                 .map_err(Some)?;
             u.merge_roots(rb, ra);
-            u.unify_ty_inner(ta, tb, depth).map_err(Some)?;
+            u.unify_ty_inner(ta, tb).map_err(Some)?;
             if u.producers_clash((ga, ta), (gb, tb)) {
                 return Err(None);
             }
@@ -1224,17 +1210,15 @@ impl Unifier {
             Some(inner)
                 if matches!(
                     inner.kind,
-                    TypeErrorKind::TypeTooDeep
-                        | TypeErrorKind::CyclicType { .. }
-                        | TypeErrorKind::KindMismatch { .. }
+                    TypeErrorKind::CyclicType { .. } | TypeErrorKind::KindMismatch { .. }
                 ) =>
             {
                 inner
             }
             Some(inner) => {
                 let mut outer = mismatch(self);
-                outer.weak.clone_from(&inner.weak);
-                outer.payload = Some(inner);
+                outer.weak = inner.weak;
+                outer.payload = Some(inner.kind);
                 outer
             }
             None => mismatch(self),
@@ -1268,7 +1252,7 @@ impl Unifier {
         }
     }
 
-    // --- Validation: cycles, depth, kind & deep-data admission ---
+    // --- Validation: cycles, kind & deep-data admission ---
 
     /// Merging two non-data constructors closes a data-free cycle, once their
     /// children are unified, iff either reaches the other through non-data
@@ -1325,164 +1309,6 @@ impl Unifier {
             }
         }
         Ok(())
-    }
-
-    fn height_mark(&mut self, r: AnyId) -> Option<&mut HeightMark> {
-        match r {
-            AnyId::Ty(t) => Some(slot_mut(&mut self.height.tys, self.tys.len(), t.ix())),
-            AnyId::Comp(c) => Some(slot_mut(&mut self.height.comps, self.comps.len(), c.ix())),
-            AnyId::Row(row) => Some(slot_mut(&mut self.height.rows, self.rows.len(), row.ix())),
-            AnyId::Grade(_) => None,
-        }
-    }
-
-    fn is_height_active(&mut self, r: AnyId) -> bool {
-        let stamp = self.height.stamp;
-        self.height_mark(r).is_some_and(|m| m.active_stamp == stamp)
-    }
-
-    fn set_height_active(&mut self, r: AnyId, active: bool) {
-        let stamp = self.height.stamp;
-        if let Some(m) = self.height_mark(r) {
-            m.active_stamp = if active { stamp } else { 0 };
-        }
-    }
-
-    fn height_memo(&mut self, r: AnyId) -> Option<u32> {
-        let stamp = self.height.stamp;
-        self.height_mark(r)
-            .filter(|m| m.memo_stamp == stamp)
-            .map(|m| m.height)
-    }
-
-    fn set_height_memo(&mut self, r: AnyId, height: u32) {
-        let stamp = self.height.stamp;
-        if let Some(m) = self.height_mark(r) {
-            m.memo_stamp = stamp;
-            m.height = height;
-        }
-    }
-
-    fn check_depth(&mut self, root: AnyId, depth: u32) -> UnifyResult {
-        self.height.begin();
-        let limit = MAX_UNIFY_DEPTH.saturating_sub(depth);
-        let _ = self.dag_height(root, 0, limit).ok_or_else(too_deep)?;
-        Ok(())
-    }
-
-    fn dag_height(&mut self, id: AnyId, cur_depth: u32, limit: u32) -> Option<u32> {
-        let r = self.canonical(id);
-        if self.is_height_active(r) {
-            return Some(0);
-        }
-        if let Some(h) = self.height_memo(r) {
-            return (cur_depth.saturating_add(h) <= limit).then_some(h);
-        }
-        let h = on_graph_stack(|| match r {
-            AnyId::Ty(t) => match self.root_slot(t).desc {
-                ValDesc::List(a) | ValDesc::Map(a) | ValDesc::Handle(_, a) => {
-                    self.unary_height(r, a.into(), cur_depth, limit)
-                }
-                ValDesc::Record(row) | ValDesc::Variant(row) => {
-                    self.unary_height(r, row.into(), cur_depth, limit)
-                }
-                ValDesc::Thunk(c) => self.unary_height(r, c.into(), cur_depth, limit),
-                ValDesc::Free { .. }
-                | ValDesc::Unit
-                | ValDesc::Bool
-                | ValDesc::Int
-                | ValDesc::Float
-                | ValDesc::String
-                | ValDesc::Bytes => Some(0),
-            },
-            AnyId::Comp(c) => match self.root_slot(c).desc {
-                CompDesc::Free => Some(0),
-                CompDesc::Return(_, a) => self.unary_height(r, a.into(), cur_depth, limit),
-                CompDesc::Fun(..) => self.arrows_height(c, cur_depth, limit),
-            },
-            // A row's spine is walked iteratively: its rest counts as width.
-            AnyId::Row(row) => {
-                let mut max_h = 0u32;
-                let mut cur = row;
-                while let RowDesc::Extend(_, ty, rest) = &self.root_slot(cur).desc {
-                    let (ty, rest) = (*ty, *rest);
-                    if cur != row
-                        && let Some(h) = self.height_memo(cur.into())
-                    {
-                        if cur_depth.saturating_add(h) > limit {
-                            return None;
-                        }
-                        max_h = max_h.max(h);
-                        break;
-                    }
-                    if cur_depth >= limit {
-                        return None;
-                    }
-                    let sub = self.dag_height(ty.into(), cur_depth + 1, limit)?;
-                    max_h = max_h.max(1_u32.saturating_add(sub));
-                    cur = self.root(rest);
-                }
-                Some(max_h)
-            }
-            AnyId::Grade(_) => Some(0),
-        })?;
-        // A depth guard: back-edges count 0, so a memoised height under a cycle only under-counts.
-        self.set_height_memo(r, h);
-        Some(h)
-    }
-
-    /// A curried arrow's spine, walked iteratively: its tail counts as width.
-    fn arrows_height(&mut self, fun: CompId, cur_depth: u32, limit: u32) -> Option<u32> {
-        let mut max_h = 0u32;
-        let mut cur = fun;
-        let mut spine = Vec::new();
-        while !self.is_height_active(cur.into()) {
-            if cur != fun
-                && let Some(h) = self.height_memo(cur.into())
-            {
-                if cur_depth.saturating_add(h) > limit {
-                    return None;
-                }
-                max_h = max_h.max(h);
-                break;
-            }
-            self.set_height_active(cur.into(), true);
-            spine.push(cur);
-            let desc = self.root_slot(cur).desc;
-            let payload = match desc {
-                CompDesc::Fun(_, arg, _) | CompDesc::Return(_, arg) => arg,
-                CompDesc::Free => break,
-            };
-            if cur_depth >= limit {
-                return None;
-            }
-            let sub = self.dag_height(payload.into(), cur_depth + 1, limit)?;
-            max_h = max_h.max(1_u32.saturating_add(sub));
-            match desc {
-                CompDesc::Fun(_, _, res) => cur = self.root(res),
-                CompDesc::Return(..) | CompDesc::Free => break,
-            }
-        }
-        for s in spine {
-            self.set_height_active(s.into(), false);
-        }
-        Some(max_h)
-    }
-
-    fn unary_height(
-        &mut self,
-        root: AnyId,
-        child: AnyId,
-        cur_depth: u32,
-        limit: u32,
-    ) -> Option<u32> {
-        if cur_depth >= limit {
-            return None;
-        }
-        self.set_height_active(root, true);
-        let sub = self.dag_height(child, cur_depth + 1, limit)?;
-        self.set_height_active(root, false);
-        Some(1_u32.saturating_add(sub))
     }
 
     fn mark_data_ty(&mut self, r: TyId) -> bool {
@@ -1645,7 +1471,7 @@ impl Unifier {
         }
     }
 
-    fn unify_row_inner(&mut self, a: RowId, b: RowId, depth: u32) -> UnifyResult {
+    fn unify_row_inner(&mut self, a: RowId, b: RowId) -> UnifyResult {
         let (ra, rb) = (self.find(a), self.find(b));
         if ra == rb {
             return Ok(());
@@ -1708,15 +1534,15 @@ impl Unifier {
             };
             if let Some(v) = tail_a {
                 let row = self.leftover(&links_b, end_b, &right, rest);
-                self.equate_tail(v, row, depth)?;
+                self.equate_tail(v, row)?;
             }
             if let Some(v) = tail_b {
                 let row = self.leftover(&links_a, end_a, &left, rest);
-                self.equate_tail(v, row, depth)?;
+                self.equate_tail(v, row)?;
             }
         }
         for (i, j) in paired {
-            self.unify_ty_inner(links_a[i].2, links_b[j].2, deeper(depth)?)?;
+            self.unify_ty_inner(links_a[i].2, links_b[j].2)?;
         }
         Ok(())
     }
@@ -1751,7 +1577,7 @@ impl Unifier {
         }
     }
 
-    fn equate_tail(&mut self, tail: RowId, row: RowId, depth: u32) -> UnifyResult {
+    fn equate_tail(&mut self, tail: RowId, row: RowId) -> UnifyResult {
         let va = self.find(tail);
         let rb = self.find(row);
         if va == rb {
@@ -1777,29 +1603,12 @@ impl Unifier {
             self.union(va, rb, merged);
             return Ok(());
         }
-        self.check_depth(rb.into(), depth)?;
         self.admit_row(va, rb)?;
         // One use asked for this part of both rows.
         let asked = self.root_slot(rb).witness.or(self.at);
         self.bind(va, rb, asked);
         Ok(())
     }
-}
-
-fn too_deep() -> Box<UnifyError> {
-    Box::new(UnifyError {
-        kind: TypeErrorKind::TypeTooDeep,
-        weak: None,
-        committed_at: None,
-        payload: None,
-    })
-}
-
-fn deeper(depth: u32) -> UnifyResult<u32> {
-    if depth >= MAX_UNIFY_DEPTH {
-        return Err(too_deep());
-    }
-    Ok(depth + 1)
 }
 
 fn meet_kind(
@@ -1834,53 +1643,11 @@ fn align(
     (paired, left, right)
 }
 
-fn next_stamp(stamp: &mut u32, clear: impl FnOnce()) -> u32 {
-    if *stamp == u32::MAX {
-        clear();
-        *stamp = 1;
-    } else {
-        *stamp += 1;
-    }
-    *stamp
-}
-
-fn slot_mut<T: Copy + Default>(buf: &mut Vec<T>, arena_len: usize, ix: usize) -> &mut T {
-    if ix >= buf.len() {
-        buf.resize(arena_len, T::default());
-    }
-    &mut buf[ix]
-}
-
 fn mark_stamp(buf: &mut Vec<u32>, arena_len: usize, stamp: u32, ix: usize) -> bool {
-    let slot = slot_mut(buf, arena_len, ix);
-    let unseen = *slot != stamp;
-    *slot = stamp;
-    unseen
-}
-
-#[derive(Clone, Copy, Default)]
-struct HeightMark {
-    active_stamp: u32,
-    memo_stamp: u32,
-    height: u32,
-}
-
-#[derive(Clone, Default)]
-struct HeightScratch {
-    stamp: u32,
-    tys: Vec<HeightMark>,
-    comps: Vec<HeightMark>,
-    rows: Vec<HeightMark>,
-}
-
-impl HeightScratch {
-    fn begin(&mut self) -> u32 {
-        next_stamp(&mut self.stamp, || {
-            self.tys.clear();
-            self.comps.clear();
-            self.rows.clear();
-        })
+    if ix >= buf.len() {
+        buf.resize(arena_len, 0);
     }
+    std::mem::replace(&mut buf[ix], stamp) != stamp
 }
 
 #[derive(Clone, Default)]
@@ -1891,11 +1658,11 @@ struct DataScratch {
 }
 
 impl DataScratch {
-    fn begin(&mut self) -> u32 {
-        next_stamp(&mut self.stamp, || {
-            self.tys.clear();
-            self.rows.clear();
-        })
+    fn begin(&mut self) {
+        if self.stamp == u32::MAX {
+            *self = Self::default();
+        }
+        self.stamp += 1;
     }
 }
 
@@ -2322,40 +2089,6 @@ mod tests {
         assert_eq!(dag_site.vals().len(), 41);
     }
 
-    #[test]
-    fn depth_limit_counts_row_and_arrow_tails_as_width_and_rejects_deep_nesting() {
-        let mut u = Unifier::new();
-        // 600-field wide record succeeds.
-        let mut wide_row = u.empty_row();
-        for i in 0..600 {
-            let int = u.int();
-            wide_row = u.extend_row(field(&format!("f{i}")), int, wide_row);
-        }
-        let wide_rec = u.record(wide_row);
-        let v = u.fresh_ty();
-        u.unify_ty(v, wide_rec).unwrap();
-
-        // 600-parameter curried function succeeds.
-        let int = u.int();
-        let ret = u.pure(int);
-        let params: Vec<TyId> = (0..600).map(|_| u.int()).collect();
-        let wide_fun = u.arrows(params, ret);
-        let vc = u.fresh_comp();
-        u.unify_comp(vc, wide_fun).unwrap();
-
-        // 513-deep nested list is refused as TypeTooDeep.
-        let mut deep = u.int();
-        for _ in 0..=MAX_UNIFY_DEPTH {
-            deep = u.list(deep);
-        }
-        let vd = u.fresh_ty();
-        assert!(matches!(
-            u.unify_ty(vd, deep).map_err(|e| e.kind),
-            Err(TypeErrorKind::TypeTooDeep)
-        ));
-        assert_eq!(u.inspect_ty_head(vd), None);
-    }
-
     /// `x : U (F y)` and `y : U c`: uniting them makes `x` return itself.
     fn returns_itself_through_a_thunk(u: &mut Unifier) -> (TyId, TyId) {
         let c = u.fresh_comp();
@@ -2397,13 +2130,13 @@ mod tests {
     }
 
     #[test]
-    fn depth_guard_on_a_shared_dag_closed_into_a_list_cycle_is_linear() {
+    fn a_shared_dag_closed_into_a_list_cycle_is_admitted_as_data_in_linear_time() {
         let mut u = Unifier::new();
         let base = u.fresh_ty();
         let dag = (0..60).fold(base, |t, _| closed_record_id(&mut u, &[("a", t), ("b", t)]));
         let list = u.list(dag);
         u.unify_ty(base, list).unwrap();
-        let v = u.fresh_ty();
+        let v = u.fresh_kinded(Kind::Data);
         u.unify_ty(v, dag).unwrap();
         assert_eq!(u.inspect_ty_head(v), Some(Head::Record));
     }

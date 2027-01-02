@@ -427,10 +427,13 @@ pub(super) fn unify_comp_as(
         ) {
             (
                 &Reason::Declared(table),
-                Some(payload),
+                Some(kind),
                 CompHead::Return(_, declared),
                 CompHead::Return(_, found),
-            ) => table_clash(u, table, declared, found, payload),
+            ) => {
+                err.kind = kind;
+                table_clash(u, table, declared, found, err)
+            }
             _ => Box::new((*err, why.clone())),
         }
     })
@@ -465,17 +468,13 @@ fn refine(
 /// `err`, or where it is a handler's result with a label out of place, that
 /// label's own clash, which says more than the two types.
 fn result_label(mut err: Box<UnifyError>) -> Box<UnifyError> {
-    match err.payload.take() {
-        Some(inner)
-            if matches!(
-                inner.kind,
-                TypeErrorKind::RowExtraField { .. } | TypeErrorKind::RowMissingField { .. }
-            ) =>
-        {
-            inner
-        }
-        _ => err,
+    if let Some(
+        kind @ (TypeErrorKind::RowExtraField { .. } | TypeErrorKind::RowMissingField { .. }),
+    ) = err.payload.take()
+    {
+        err.kind = kind;
     }
+    err
 }
 
 /// `outer`, the clash of a value with a total table's type, worded by the first
