@@ -1,4 +1,4 @@
-use super::{Unfit, chosen, claim, clear_unbegun, list, released, select, sweep_unbegun, works_in};
+use super::{chosen, claim, clear_unbegun, list, released, select, sweep_unbegun, works_in};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::policy::Sandbox;
@@ -85,18 +85,6 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             .unwrap();
             let scratch_path = scratch.path().to_owned();
             drop(scratch);
-            let closed = new(1);
-            start(&closed);
-            append_line(
-                &closed,
-                &Line::Decision(Decision::Close {
-                    target: AgentId::new(0),
-                    closed: Vec::new(),
-                    taken: None,
-                    withdrawn: Vec::new(),
-                    report: None,
-                }),
-            );
             let placed = new(5);
             start_with(&placed, &at("box"), false, "test-model");
             said(&placed, "at a place");
@@ -122,7 +110,6 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 )
             };
             for (dir, message) in [
-                (&closed, "every agent in it was closed"),
                 (&chat, "resume it with --chat"),
                 (&machine, "resume it with --vm"),
                 (&unpublished, "it has no log yet"),
@@ -204,7 +191,7 @@ fn a_held_exarchate_is_waited_for_once_in_all() {
             let began = Instant::now();
             let deadline = app::ExarchateLock::deadline();
             let moment = deadline - began;
-            chosen(cwd, None, false, here, deadline).unwrap();
+            chosen(cwd, None, false, here).unwrap();
             let refused = released(&dir, deadline).unwrap_err();
             let claimed = select(cwd, None, options(&c, None), here, deadline);
             let waited = began.elapsed();
@@ -407,18 +394,57 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
     );
 }
 
+/// The newest of two, by what follows its first line: whether a resume without a target passes over
+/// it for the older, and what one that names it is refused with.
 #[test]
-fn an_exarchate_whose_first_post_was_torn_has_nothing_to_resume() {
-    let dir = OwnDir::for_test("torn-post").unwrap();
-    start(&dir);
-    dir.append(app::RECORD)
-        .unwrap()
-        .write_all(b"{\"sum\":")
-        .unwrap();
-    assert!(matches!(
-        super::resumable(&dir, &ShellLocation::Here, app::ExarchateLock::deadline()),
-        Ok(Err(Unfit::Unbegun))
-    ));
+fn a_resume_passes_over_a_log_without_words_and_not_one_that_is_damaged() {
+    with_xdg_home(
+        "exarchates::tests::a_resume_passes_over_a_log_without_words_and_not_one_that_is_damaged",
+        |cwd| {
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let here = &ShellLocation::Here;
+            let project = app::EXARCH.project(cwd).unwrap();
+            let [older, newer] = [0, 1].map(|second| {
+                let dir = nth(&project, second);
+                start(&dir);
+                scratch(&dir);
+                dir
+            });
+            let head = newer.read(app::RECORD).unwrap();
+            said(&older, "hi");
+            let log = older.read(app::RECORD).unwrap();
+            let hi = &log[head.len()..];
+            (older.append(app::RECORD).unwrap())
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .unwrap();
+
+            let (torn, damage): (&[u8], &[u8]) = (b"{\"sum\":", b"damage\n");
+            let unsaid = "nothing was ever said";
+            for (then, passed, message) in [
+                (vec![], true, unsaid),
+                (vec![torn], true, unsaid),
+                (vec![damage], false, unsaid),
+                (vec![damage, hi], false, "line 2 of"),
+                (vec![hi, damage, hi], false, "line 3 of"),
+                (vec![hi, torn], false, ""),
+            ] {
+                let log = [&head, &*then.concat()].concat();
+                newer.remove(app::RECORD).unwrap();
+                (newer.write_new(app::RECORD, &log, Visibility::Private)).unwrap();
+                let log = String::from_utf8_lossy(&log);
+
+                let (_, taken) = chosen(cwd, None, false, here).unwrap();
+                let wanted = if passed { &older } else { &newer };
+                assert!(taken.same_directory(wanted), "{log}");
+                let deadline = app::ExarchateLock::deadline();
+                let why = select(cwd, Some(newer.path()), options(&c, None), here, deadline)
+                    .err()
+                    .unwrap_or_default();
+                assert!(why.contains(message), "{log}: {why}");
+                assert_eq!(why.is_empty(), message.is_empty(), "{log}: {why}");
+            }
+        },
+    );
 }
 
 #[test]
@@ -572,8 +598,8 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 (&placed, "at a place", None, "--at 'jail'"),
                 (&toolless, "without tools", None, "resume it with --chat"),
                 (&apps, "beta", Some(vec![folder]), ""),
-                (&plain, "alpha", None, ""),
                 (&living, "", None, ""),
+                (&plain, "alpha", None, ""),
                 (&machine, "in a machine", None, "resume it with --vm"),
             ];
             for (nth, (dir, ..)) in expected.iter().enumerate() {
@@ -594,6 +620,13 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             let at_place = list(app::EXARCH, &project, false, Some(&at("jail"))).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
+
+            damaged.remove(app::RECORD).unwrap();
+            let (_, taken) = chosen(cwd, None, false, &ShellLocation::Here).unwrap();
+            assert!(
+                taken.same_directory(&plain),
+                "the one that lives has no words"
+            );
         },
     );
 }
@@ -871,6 +904,14 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
                 dir.open_write(".ral-write-0.0").unwrap();
                 name(&dir)
             };
+            // A first message that was cut short goes, and one that is whole but damaged stays.
+            let [torn, damaged] = [(7, "{\"sum\":"), (8, "damage\n")].map(|(second, line)| {
+                let dir = begun(second);
+                start(&dir);
+                let mut log = dir.append(app::RECORD).unwrap();
+                log.write_all(line.as_bytes()).unwrap();
+                name(&dir)
+            });
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::ExarchateLock::try_existing(&held).unwrap();
             more.write_new("notes", b"", Visibility::Private).unwrap();
@@ -893,10 +934,10 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            for name in [dead, unsaid, writing, unlocked] {
+            for name in [dead, unsaid, writing, torn, unlocked] {
                 assert!(!left.contains(&name), "{name}");
             }
-            for name in [name(&held), name(&more), name(&logged), young, new] {
+            for name in [name(&held), name(&more), name(&logged), damaged, young, new] {
                 assert!(left.contains(&name), "{name}");
             }
         },

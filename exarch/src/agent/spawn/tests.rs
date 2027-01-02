@@ -8,8 +8,8 @@ use crate::exarchate::{FollowUp, Next, OfferedItem, PostDetail, commits_after};
 use crate::failure::{RecordingFailure, RecordingStage, WORKER_PANIC_PREFIX};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
-    AgentCommand, AgentId, Cause, Control, Forensic, Life, Post, PostId, RECORD, Record, Sender,
-    Status, Transcript, recover,
+    AgentCommand, AgentId, Cause, Control, Forensic, Life, Memory, Post, PostId, RECORD, Record,
+    Sender, Status, Transcript, recover,
 };
 use ral_core::carrier::Transport as _;
 use ral_core::data::FOValue;
@@ -109,7 +109,7 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     let (_, child, outcome) = next_report(&mut parent);
     assert_eq!((child, outcome), (helper.id(), recovered));
     helper
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);
@@ -225,8 +225,8 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
 fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
-    let close = AgentCommand::Close;
-    child.address().act(UserAction::Command(close)).unwrap();
+    let dismiss = AgentCommand::Dismiss;
+    child.address().act(UserAction::Command(dismiss)).unwrap();
     let helper = launch_child(&parent, child, None);
     let (reason, _) = until_died(&parent.fleet.exarchate, helper.id());
     assert_eq!(reason, Cause::Ended);
@@ -275,12 +275,13 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
 
 #[test]
 fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() {
-    let agent = trunk(false);
+    let mut first = trunk(false);
+    let agent = human_child(&mut first, Memory::Amnemon, None).unwrap();
     let recorder = agent.emitter().clone();
     let id = agent.id();
     let post = agent
         .address()
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     let before = recorder.certified();
     assert_eq!(before, post.get());

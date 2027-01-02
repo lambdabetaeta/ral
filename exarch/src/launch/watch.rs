@@ -29,7 +29,7 @@ pub(super) fn windowed(
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let deadline = app::ExarchateLock::deadline();
-    let dir = super::resumed_dir(&launch, &cwd, deadline)?;
+    let dir = super::resumed_dir(&launch, &cwd)?;
     let folder = exarchates::works_in(dir.as_ref(), &cwd);
     let account_store = product::EXARCH_PRODUCT.accounts(Some(&folder), Some(&launch))?;
     let reread = || {

@@ -419,7 +419,7 @@ impl AgentMailbox {
             let mail = guard.view(&self.who)?.mail();
             let answers = self.parent().is_some() && mail.answering().is_some();
             let refused = if answers {
-                Some("Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into())
+                Some("Cannot clear while answering a parent request. Finish or stop the job, or /dismiss the agent.".into())
             } else {
                 let over = within.poll().err();
                 over.map(|over| format!("cannot clear: {}", AgentFailure::OverFirst(over.cause)))

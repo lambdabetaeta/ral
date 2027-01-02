@@ -138,7 +138,7 @@ fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
 }
 
 #[test]
-fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_dies() {
+fn a_new_root_is_born_before_its_creator_dies_and_the_first_stays() {
     let host = testkit::host(testkit::trunk(false));
     let (mut app, _served) = app_for_host(&host);
     let first = app.tabs.focused();
@@ -147,15 +147,16 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
     until(&mut app, |app| named(app, "second").is_some());
     let second = named(&app, "second").expect("second root was born");
 
+    app.tabs.set_focus(second);
     submit(&mut app, "/new");
-    submit(&mut app, "/close");
+    submit(&mut app, "/dismiss");
     let mut new_root = None;
     hear_until(&mut app, |app, event| match event {
         WindowEvent::Born(id) if app.window.log().parent(*id).is_none() => {
             new_root = Some(*id);
             false
         }
-        event if died(event, first) => {
+        event if died(event, second) => {
             assert!(
                 new_root.is_some(),
                 "the new root's birth precedes its creator's death"
@@ -167,20 +168,34 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
     let new_root = new_root.expect("/new launched a root");
     assert!(app.window.lives(new_root));
 
-    app.tabs.set_focus(second);
-    submit(&mut app, "/close");
-    hear_until(&mut app, |_, event| died(event, second));
-    assert!(app.window.lives(new_root));
-
     app.tabs.set_focus(new_root);
-    submit(&mut app, "/close");
-    let mut ended = false;
-    hear_until(&mut app, |_, event| {
-        ended |= died(event, new_root);
-        matches!(event, WindowEvent::Ended)
-    });
-    assert!(ended, "every death is told before the end");
+    submit(&mut app, "/dismiss");
+    hear_until(&mut app, |_, event| died(event, new_root));
+    assert!(app.window.lives(first));
     assert_eq!(host.end(), [] as [String; 0]);
+}
+
+#[test]
+fn stop_typed_does_what_escape_does() {
+    let (mut app, _served, mut root) = crate::tui::app::tests::app();
+    let id = root.id();
+    submit(&mut app, "/stop");
+    assert!(
+        !app.window.taking_back(id),
+        "at rest there is no job to stop"
+    );
+
+    root.say("busy").unwrap();
+    let (_, exchange) = testkit::take_job(&mut root.mailbox).unwrap();
+    until(&mut app, |app| app.window.log().job(id).is_some());
+    root.say("queued").unwrap();
+    until(&mut app, |app| {
+        app.window.log().recallable(id) == ["queued"]
+    });
+    submit(&mut app, "/stop");
+    until(&mut app, |app| !app.window.taking_back(id));
+    assert!(exchange.is_cancelled());
+    assert_eq!(app.prompt_state.prompt_text(), "queued");
 }
 
 #[test]
@@ -313,11 +328,16 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     host.directory().certify(line).expect("its line certifies");
     assert!(app.window.lives(root));
 
-    submit(&mut app, "/close");
+    submit(&mut app, "/new second");
+    let named = |app: &App| app.tabs.by_name("second", |id| app.window.lives(id));
+    until(&mut app, |app| named(app).is_some());
+    let second = named(&app).expect("second root was born");
+    app.tabs.set_focus(second);
+    submit(&mut app, "/dismiss");
     let mut closed = None;
     hear_until(&mut app, |app, event| {
         match event {
-            WindowEvent::Slice(commit) if commit.agent() == root => {
+            WindowEvent::Slice(commit) if commit.agent() == second => {
                 assert!(closed.is_none(), "no durable rows follow SessionClosed");
                 if commit
                     .records()
@@ -327,8 +347,8 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     closed = Some(commit.number());
                 }
             }
-            event if died(event, root) => {
-                assert!(app.tabs.lingering(root), "commit freezes before Gone");
+            event if died(event, second) => {
+                assert!(app.tabs.lingering(second), "commit freezes before Gone");
                 recorder.assert_synced_through(closed.expect("SessionClosed precedes Gone"));
                 return true;
             }

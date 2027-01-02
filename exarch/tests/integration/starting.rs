@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":33,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":34,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -734,19 +734,15 @@ fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
 }
 
 #[test]
-fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
+fn the_first_agent_is_not_dismissed_over_the_wire_and_takes_the_resumed_words() {
     let home = Home::new();
     let _model = model(&home);
     let mut starter = Stream::serve(&home);
     let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
-    starter.send(
-        r#"{"numbered_action":{"number":2,"agent":0,"action":{"command":{"new":{"name":"zweite"}}}}}"#,
-    );
-    starter.until("zweite");
-    starter.send(r#"{"numbered_action":{"number":3,"agent":0,"action":{"command":"close"}}}"#);
-    starter.until(r#""close":{"target":0"#);
+    starter.send(r#"{"numbered_action":{"number":2,"agent":0,"action":{"command":"dismiss"}}}"#);
+    starter.until("first agent, and stays");
     starter.send(r#"{"quit":{}}"#);
     starter.until(r#"{"ended""#);
     starter.close();

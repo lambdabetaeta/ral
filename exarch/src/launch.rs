@@ -47,7 +47,6 @@ use std::{
     io::{self, IsTerminal, PipeReader},
     path::Path,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 
 pub(crate) fn dispatch(
@@ -152,7 +151,7 @@ pub(crate) fn dispatch(
         let words = cli::load_seed(c.prompt, c.launch.file.take())?;
         let here = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
         let deadline = app::ExarchateLock::deadline();
-        let dir = resumed_dir(&c.launch, &here, deadline)?;
+        let dir = resumed_dir(&c.launch, &here)?;
         let folder = (!product.shells.is_app()).then(|| exarchates::works_in(dir.as_ref(), &here));
         if let Some(dir) = &dir {
             exarchates::released(dir, deadline)?;
@@ -175,16 +174,12 @@ pub(crate) fn dispatch(
 }
 
 /// The exarchate that the `--resume` of a launch from `here` means.
-fn resumed_dir(
-    launch: &cli::Launch,
-    here: &CwdPath,
-    deadline: Instant,
-) -> Result<Option<OwnDir>, String> {
+fn resumed_dir(launch: &cli::Launch, here: &CwdPath) -> Result<Option<OwnDir>, String> {
     let Some(target) = &launch.resume else {
         return Ok(None);
     };
     let (here, location) = (here.as_path(), launch.location());
-    let (_, dir) = exarchates::chosen(here, target.as_deref(), false, &location, deadline)?;
+    let (_, dir) = exarchates::chosen(here, target.as_deref(), false, &location)?;
     Ok(Some(dir))
 }
 

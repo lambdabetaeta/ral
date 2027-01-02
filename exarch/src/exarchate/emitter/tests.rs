@@ -258,28 +258,29 @@ fn reopening_uses_the_scanned_handles_and_cursor() {
 #[test]
 fn a_close_detaches_but_its_line_still_certifies() {
     let (_dir, scope, exarchate, _) = start("detach-at-close");
-    let root = exarchate.emitter(ROOT);
+    let (id, born) = helper(&exarchate);
+    exarchate.certify(born.number()).unwrap();
+    let child = exarchate.emitter(id);
     let home = scope.child();
-    root.attach_for_test("root", None, &home).unwrap();
-    let close = Decision::Close {
-        target: ROOT,
+    child.attach_for_test("helper", Some(ROOT), &home).unwrap();
+    let close = Decision::Dismiss {
+        actor: ROOT,
+        helper: id,
         closed: Vec::new(),
-        taken: None,
-        withdrawn: Vec::new(),
-        report: None,
+        rows: Vec::new(),
     };
     let close = exarchate.write(close, None).unwrap().commits.pop().unwrap();
-    assert_eq!(root.closed_at(), Some(close.number()));
-    assert!(matches!(root.admit(), Err(Unavailable::Ended)));
-    assert!(!exarchate.releasable(ROOT));
-    root.transient(Transient::Boundary);
+    assert_eq!(child.closed_at(), Some(close.number()));
+    assert!(matches!(child.admit(), Err(Unavailable::Ended)));
+    assert!(!exarchate.releasable(id));
+    child.transient(Transient::Boundary);
     assert_eq!(
-        writes(&exarchate, ROOT),
+        writes(&exarchate, id),
         Some(1),
         "a closed agent tells nothing"
     );
     exarchate.certify(close.number()).unwrap();
-    assert!(exarchate.releasable(ROOT));
+    assert!(exarchate.releasable(id));
     let certified = exarchate.live().look(|state| state.reach.certified);
     assert_eq!(certified.commit, close.number());
 }

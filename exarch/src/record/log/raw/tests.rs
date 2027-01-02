@@ -255,7 +255,7 @@ fn local_rows() -> Vec<LocalRow> {
         AgentCommand::Resources,
         AgentCommand::Clear,
         AgentCommand::Rewind(3),
-        AgentCommand::Close,
+        AgentCommand::Dismiss,
         AgentCommand::Model(PickByName {
             account: "openrouter".into(),
             model: "m".into(),
@@ -895,7 +895,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             decision(r#"{"retire":{}}"#),
-            r#"field "line": tag "decision": unknown tag "retire"; expected "start_33", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+            r#"field "line": tag "decision": unknown tag "retire"; expected "start_34", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
         ),
         (
             local(r#"{"record":{}}"#),

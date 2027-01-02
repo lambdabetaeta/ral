@@ -185,8 +185,7 @@ Without a window:
           Begin an exarchate without a window, and print its name.
           
           `--prompt` or `--file` is its first message, and with no model saved for this folder it
-          needs `--model`. It ends by `/quit` or `exarch dissolve`, when its last agent is closed,
-          or once idle.
+          needs `--model`. It ends by `/quit` or `exarch dissolve`, or once idle.
 
 Other:
       --chat

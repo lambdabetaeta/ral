@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 58f68d0da
-verified_at_date: 2026-12-30
+verified_at_commit: 89ecf3018
+verified_at_date: 2027-01-01
 anchors: [Board::post, Board::find, Board::read, Posting, Decision::Post, Actor::post, AgentMailbox::reply, PreState::post, ResumeEvidence]
 ---
 
@@ -29,7 +29,7 @@ Agents wrote to each other by name, one text to one agent, and only a parent cou
 - **A payment that names the post in place of its value.** Nothing would be kept twice, but every reader of a debt would span two stores, and a broken board would fail debts.
 - **A `` `reply `` that lets the end of the job pay.** The parent would hear twice, and a later Stop would take the answer back.
 - **A look at the board in place of a notice.** An agent at rest would have to be woken to look, and one at work would look too often or too late.
-- **A limit on who may wake whom.** Two agents can keep each other awake; a Stop, `/close` and the texts that they read are what ends that.
+- **A limit on who may wake whom.** Two agents can keep each other awake; a Stop, `/dismiss` and the texts that they read are what ends that.
 
 ## Consequences
 

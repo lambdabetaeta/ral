@@ -1,10 +1,9 @@
 //! Engine preflight must not alter the admitted crash prefix.
 
-use super::resume::{options, planned, scan_exarchate, started};
+use super::resume::{planned, scan_exarchate, started};
 use super::*;
 #[cfg(unix)]
 use crate::agent::recover::preflight;
-use crate::record::recover::admit;
 
 #[test]
 fn chat_preflight_refuses_before_truncating_the_torn_tail() {
@@ -71,20 +70,5 @@ fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         "{refused}"
     );
     assert_eq!(factory.dialled(), 0);
-    assert_eq!(dir.read(RECORD).unwrap(), before);
-}
-
-#[test]
-fn admission_refuses_an_orderly_closed_forest_without_appending() {
-    let dir = tmp("resume-closed");
-    let root = started(&dir, "resume-closed");
-    root.mailbox.close(Cause::Ended, None).unwrap();
-    drop(root);
-    let before = dir.read(RECORD).unwrap();
-    let mut tree = scan_exarchate(&dir);
-    let refused = admit(&mut tree, &options(), |_, _| Ok(()))
-        .err()
-        .expect("there is no live root to reopen");
-    assert_eq!(refused.kind(), io::ErrorKind::NotFound);
     assert_eq!(dir.read(RECORD).unwrap(), before);
 }

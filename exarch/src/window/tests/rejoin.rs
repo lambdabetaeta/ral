@@ -262,7 +262,7 @@ fn nothing_is_lost_or_done_twice_over_a_link_that_is_cut_again_and_again() {
             0 => window.recall(main),
             1 => window.stop(main),
             2 => window.command(main, AgentCommand::Context),
-            3 if act > ACTS / 2 => window.command(side, AgentCommand::Close),
+            3 if act > ACTS / 2 => window.command(side, AgentCommand::Dismiss),
             to => {
                 words.push(format!("<{act}>"));
                 let agent = if to == 4 { side } else { main };
@@ -520,7 +520,7 @@ fn who_ends_while_the_link_is_lost_is_heard_to_the_last_line() {
     let side = open_session(&mut other, main, "side");
     assert_eq!(born(&mut window), side);
     window.lose(&io::Error::other("cut by hand"));
-    other.command(side, AgentCommand::Close);
+    other.command(side, AgentCommand::Dismiss);
     let gone = |_: &Window, event: &WindowEvent| matches!(event, WindowEvent::Gone(who, _) if *who == side);
     let _ = until(&mut other, gone);
     let heard = until(&mut window, gone);

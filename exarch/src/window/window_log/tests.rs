@@ -265,7 +265,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     assert_eq!(log.pins(main_id).map(BTreeMap::len), Some(0));
     agrees(&dir, &live.said());
 
-    // `/new`, a prompt to it, and `/close`.
+    // `/new`, a prompt to it, and `/dismiss`.
     let open = AgentCommand::New {
         name: Some("side".into()),
     };
@@ -291,7 +291,7 @@ fn the_fold_says_what_the_live_exarchate_says() {
     });
     assert_eq!(log.idle(side, last(&commits) + 5), Duration::from_millis(5));
     agrees(&dir, &live.said());
-    rewrite(&host, side, AgentCommand::Close);
+    rewrite(&host, side, AgentCommand::Dismiss);
     let _ = until(&host, |log, _| !log.is_open(side));
     agrees(&dir, &live.said());
 

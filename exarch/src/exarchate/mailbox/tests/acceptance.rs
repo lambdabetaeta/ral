@@ -104,32 +104,7 @@ fn a_panic_under_the_exarchate_lock_ends_every_root_without_appending() {
     .unwrap();
     let mut first = attach(&exarchate.emitter(AgentId::new(0)), scope.child());
     let actor = first.address().clone();
-    let _ = actor
-        .act(UserAction::Command(AgentCommand::New { name: None }))
-        .unwrap();
-    let Next::Command { mut offered, .. } = first.next() else {
-        panic!("expected a command")
-    };
-    let id = exarchate.allocate().unwrap();
-    let reports_to = ReportsTo::Human { returns: false };
-    let who = identity(id, "second", scope.child(), reports_to);
-    let name = exarchate.hold_name(id, &who.name);
-    let (second, _) = offered
-        .take_by(|owner, command| {
-            let kind = BirthKind::New { command };
-            let called = started("second");
-            owner.birth(
-                (name, who),
-                called,
-                kind,
-                "system".into(),
-                Vec::new(),
-                &SessionScope::default(),
-            )
-        })
-        .unwrap()
-        .expect("nothing stops the birth");
-    drop(offered);
+    let second = opened(&mut first, scope.child());
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
     let before = written();
@@ -283,6 +258,36 @@ fn an_ended_exarchate_attaches_nothing_and_a_failed_one_says_why() {
     assert!(matches!(attach(), Err(Unavailable::Failed(_))));
 }
 
+/// A `/new` of `first`'s: an agent that can be closed.
+fn opened(first: &mut AgentMailbox, home: ScopeNode) -> AgentMailbox {
+    let exarchate = first.address().exarchate().clone();
+    let open = AgentCommand::New { name: None };
+    let _ = first.address().act(UserAction::Command(open)).unwrap();
+    let Next::Command { mut offered, .. } = first.next() else {
+        panic!("expected a command")
+    };
+    let id = exarchate.allocate().unwrap();
+    let reports_to = ReportsTo::Human { returns: false };
+    let who = identity(id, "second", home, reports_to);
+    let name = exarchate.hold_name(id, &who.name);
+    let (second, commit) = offered
+        .take_by(|owner, command| {
+            owner.birth(
+                (name, who),
+                started("second"),
+                BirthKind::New { command },
+                "system".into(),
+                Vec::new(),
+                &SessionScope::default(),
+            )
+        })
+        .unwrap()
+        .expect("nothing stops the birth");
+    exarchate.certify(commit.number()).unwrap();
+    journal_of(second.address()).attach().unwrap();
+    second
+}
+
 /// Ends a life above the given newborn.
 type Act = fn(&mut AgentMailbox, &mut AgentLog, &AgentAddress);
 
@@ -312,9 +317,11 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         }),
     ];
     for (label, act) in acts {
-        let (dir, journal, mut root) = journaled(label);
-        let first = &commits(&journal)[0];
-        let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), first, None);
+        let (dir, journal, mut first) = journaled(label);
+        let mut root = opened(&mut first, SessionScope::default().child());
+        let own = journal_of(root.address());
+        let birth = &commits(&own)[0];
+        let mut log = AgentLog::born(own, &dir, &started("second"), birth, None);
         let mut child = newborn(&root);
         let below = newborn(&child);
         let [above, under] = [&child, &below].map(|of| of.address().clone());

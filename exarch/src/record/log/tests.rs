@@ -464,7 +464,7 @@ struct Seeded {
 
 impl Seeded {
     /// The root over a helper and its helper, both owing their tasks; the
-    /// helper has a pending `/close`; the root a `/clear`, a `/new`, a seed, a
+    /// helper has a pending `/dismiss`; the root a `/clear`, a `/new`, a seed, a
     /// cron and a one-shot wakeup.
     fn new() -> Self {
         let dir = OwnDir::for_test("seeded").unwrap();
@@ -489,7 +489,7 @@ impl Seeded {
             });
             PostId::of(&push(local(agent, LocalRow::Control(row)))[0])
         };
-        let close = post(CHILD, LocalSender::Command(AgentCommand::Close));
+        let close = post(CHILD, LocalSender::Command(AgentCommand::Dismiss));
         let _ = post(CHILD, LocalSender::Surface);
         let surface = post(ROOT, LocalSender::Surface);
         let human = post(ROOT, LocalSender::Human);
@@ -831,6 +831,18 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     exarchate.assert_refused(local(GRAND, LocalRow::Authored(late.into())), "or closed");
 }
 
+#[test]
+fn the_first_agent_is_never_closed() {
+    let mut exarchate = Seeded::new();
+    let pre = exarchate.log.pre(AT);
+    let close = pre
+        .close(ROOT, None, Cause::Ended, "closed".into())
+        .unwrap();
+    let before = exarchate.facts();
+    exarchate.assert_refused(Line::Decision(close), "the first agent is never closed");
+    assert_eq!(exarchate.facts(), before);
+}
+
 /// A builder of `decision` that chose otherwise than today's.
 type Choose = fn(&mut Seeded) -> Decision;
 
@@ -986,7 +998,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
             false,
             true,
         ),
-        (Sender::Command(AgentCommand::Close), false, false),
+        (Sender::Command(AgentCommand::Dismiss), false, false),
         (Sender::Surface, false, false),
         (Sender::Seed(SeedKind::Continue), false, false),
     ];

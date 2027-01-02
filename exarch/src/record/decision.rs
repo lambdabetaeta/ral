@@ -175,7 +175,7 @@ impl ShellLocation {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
     // An older log is refused at its first line, since the log bears no other number.
-    #[serde(rename = "start_33")]
+    #[serde(rename = "start_34")]
     Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
@@ -768,6 +768,9 @@ impl LineEffect {
         why: Option<Cause>,
     ) -> Result<(), Refusal> {
         let (node, state) = self.touch(pre, agent)?;
+        if node.lineage == Lineage::Start {
+            return Err(pre.refuse("the first agent is never closed"));
+        }
         state.mail.close(pre.number, why);
         state.listening = None;
         state.schedules.clear();
@@ -977,13 +980,13 @@ impl LineEffect {
                     !matches!(
                         mail.post(id),
                         Some(Post {
-                            sender: Sender::Command(AgentCommand::Close),
+                            sender: Sender::Command(AgentCommand::Dismiss),
                             ..
                         })
                     )
                 }) {
                     return Err(pre.refuse(
-                        "close: field `taken` names no pending /close; only a self-close takes one",
+                        "close: field `taken` names no pending /dismiss; only a self-close takes one",
                     ));
                 }
                 pre.accounts_for(

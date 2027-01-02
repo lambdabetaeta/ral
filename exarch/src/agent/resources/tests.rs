@@ -3,8 +3,8 @@ use crate::agent::Agent;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
 use crate::exarchate::UserAction;
-use crate::record::AgentCommand;
 use crate::record::tests::listening;
+use crate::record::{AgentCommand, Memory};
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
 
@@ -30,14 +30,15 @@ fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
 fn context_card_records_a_display_commit() {
     use crate::record::{Control, Record, ViewEvent};
 
-    let mut session = Agent::for_test("system").unwrap();
+    let mut first = Agent::for_test("system").unwrap();
+    let mut session = human_child(&mut first, Memory::Amnemon, None).unwrap();
     close_exchange(&mut session, "one", "answer");
     let handle = session.address();
     let post = handle
         .act(UserAction::Command(AgentCommand::Context))
         .unwrap();
     handle
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);

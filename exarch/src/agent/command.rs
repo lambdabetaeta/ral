@@ -126,7 +126,16 @@ pub(super) fn take_front(
                 Err(text) => refuse(offered, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
-        AgentCommand::Close => {
+        AgentCommand::Dismiss => {
+            // A refusal of the line would cut the agent, so it is refused here.
+            if offered.address().id() == FIRST_ID {
+                let why = format!(
+                    "{} is the session's first agent, and stays: /clear starts it afresh, and \
+                     /quit ends the session, which `--resume` takes up again",
+                    offered.address().name()
+                );
+                return refuse(offered, &mut body.log, why).map(|()| None);
+            }
             offered.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }

@@ -6,7 +6,7 @@
 
 - A message is queued, ordered and taken at a boundary. A cancellation that rode the queue would wait behind the very work it should end.
 - A scope is read cooperatively at every poll, so a stop lands inside an exchange without the agent having to receive anything ([[internals/cancellation|cancellation]]).
-- A Stop is a row, and cancels a scope under the exarchate's lock, just before it is written; `/close` is a command taken only at an exchange boundary, not an input that cancels one.
+- A Stop is a row, and cancels a scope under the exarchate's lock, just before it is written; `/dismiss` is a command taken only at an exchange boundary, not an input that cancels one.
 
 ## Where
 

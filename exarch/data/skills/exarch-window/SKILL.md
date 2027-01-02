@@ -9,7 +9,7 @@ This is the terminal window. The desktop app has buttons instead.
 
 | Task | What to do |
 | --- | --- |
-| Stop the agent | Esc or Ctrl-C. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
+| Stop the agent | Esc, Ctrl-C or `/stop`. Queued messages go back into the prompt box. Neither one quits. Helpers and background commands go on. An open panel or search takes the key first, and a popup takes Esc. Ctrl-C with text selected in the prompt box copies it. |
 | Take back messages | `/rewind`, then choose a prompt: it and all after it leave the conversation. Files, the shell and helpers stay as they are. |
 | Start a new line | Shift-Enter or Ctrl-J. Use Ctrl-J if Shift-Enter sends. |
 | Add a picture | Ctrl-V, or Alt-V in Windows Terminal, adds the one on the clipboard to the prompt. Backspace at the very start of the prompt removes the last. More under Pictures below. |
@@ -35,6 +35,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/help`: List the available commands.
 - `/legend`: Decode the rail, bars, grain, and inks.
 - `/thinking`: Collapse or expand thinking, on screen and to come.
+- `/stop`: Stop the work in hand, as Esc does.
 - `/clear`: Begin afresh: the conversation, the shell and this agent's helpers go.
 - `/copy`: Copy the reply that the transcript ends with.
 - `/export <path>`: Write this tab's transcript to a new text file.
@@ -45,7 +46,7 @@ This is the terminal window. The desktop app has buttons instead.
 - `/board [#theme|id]`: Read the agents' message board, private posts too.
 - `/new [name]`: Start another agent, which knows nothing; Tab reaches it.
 - `/branch [name]`: Start another agent with this one's conversation and a fresh shell.
-- `/close`: End this agent and its helpers for good: --resume will not reopen them.
+- `/dismiss`: End this agent and its helpers for good. The first agent stays.
 - `/focus <name>`: Show the tab of a live agent.
 - `/context`: Survey the model context without changing it.
 - `/rewind`: Pick a prompt to go back to; descendants and the shell are untouched.

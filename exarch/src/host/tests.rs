@@ -181,7 +181,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         .exarchate
         .address(first.id())
         .unwrap()
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     let _ = testkit::until_died(&fleet.exarchate, first.id());
     assert!(!first.is_live());
@@ -655,7 +655,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         .exarchate
         .address(helper.id())
         .unwrap()
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
@@ -675,10 +675,10 @@ fn rebind_engine_on_ended_root_returns_ended() {
     let (root, told) = with_folder_host(TestLaunch::new("system"));
     let host = testkit::host(root);
     let root = root_of(&host);
-    root.act(UserAction::Command(AgentCommand::Close)).unwrap();
+    root.exarchate().end(RootCause::Cancelled);
     let deadline = Instant::now() + WAIT;
     while root.is_live() {
-        assert!(Instant::now() < deadline, "root did not finish closing");
+        assert!(Instant::now() < deadline, "root did not end");
         std::thread::sleep(Duration::from_millis(5));
     }
     let refused = testkit::withdraw(&root, Survivors::Stop);

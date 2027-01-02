@@ -1,9 +1,8 @@
 //! When the host's brief is said.
 
 use super::*;
-use crate::agent::testkit::{here, human_child, marshalled_child};
+use crate::agent::testkit::{human_child, marshalled_child};
 use crate::exarchate::UserAction;
-use crate::exarchate::all_commits;
 use crate::record::{AgentCommand, FolderChange, Memory, RecordedFolder};
 
 fn told(session: &Agent) -> Vec<String> {
@@ -126,31 +125,9 @@ fn it_is_said_again_after_a_rewind_past_it() {
 #[test]
 fn it_is_said_again_after_a_clear() {
     let mut session = briefed();
-    run_script(&mut session, Script::new().then(Reply::text("ok")));
-    let address = session.address().clone();
-    address
-        .act(UserAction::Command(AgentCommand::Clear))
-        .unwrap();
-    address.say("two").unwrap();
-    address
-        .act(UserAction::Command(AgentCommand::Close))
-        .unwrap();
-    // The agent's end must not take the log with it.
-    let fleet = session.fleet.clone();
-    let exarchate = fleet.exarchate.clone();
-    let since = here(&exarchate);
-    let joined = crate::agent::spawn::attend_test(session).unwrap().join();
-    assert_eq!(joined, [] as [String; 0]);
-    let records = all_commits(&exarchate, Some(since))
-        .into_iter()
-        .flat_map(Commit::into_records);
-    let again = records.filter(|record| {
-        matches!(
-            record.value(),
-            Record::Transcript(Transcript::Briefed { .. })
-        )
-    });
-    assert_eq!(again.count(), 1, "told once more");
+    session.clear().unwrap();
+    answered(&mut session, "two");
+    assert_eq!(told(&session), ["shared", "shared"]);
 }
 
 #[test]

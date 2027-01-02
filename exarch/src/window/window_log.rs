@@ -68,12 +68,8 @@ impl WindowLog {
         self.ledger.written()
     }
 
-    /// Whether `--resume` would open again what this has seen, once it is over.
-    pub(crate) fn resumable(&self) -> bool {
-        self.said() && self.ledger.forest().answers()
-    }
-
-    /// Whether a human has said anything to an agent.
+    /// Whether a human has said anything to an agent: then `--resume` opens again what this has
+    /// seen, once it is over.
     pub(crate) fn said(&self) -> bool {
         self.ledger.spoken() > 0
     }

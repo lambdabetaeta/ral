@@ -5,7 +5,7 @@ use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use crate::app::ExarchateDir;
-use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, recover};
+use crate::record::{AgentId, Block, RECORD, Record, Recorded, recover};
 use crate::site::{Silent, site};
 use crate::window::{Dial, transcript};
 use ral_core::own::{sync_file, write_named};
@@ -121,9 +121,9 @@ fn export_standing(
             format!("could not validate {}/{RECORD}: {error}", managed.dir),
         )
     })?;
-    let heads = tree.replay.forest().iter().map(|(id, node)| {
+    let heads = tree.replay.forest().iter().map(|(id, _)| {
         let name = tree.replay.head(id).started.name.as_str();
-        (id, node.lineage, name)
+        (id, name)
     });
     let id = select_agent(agent, tree.replay.forest().open_roots(), heads)?;
     let rendered = rendered(tree.records(id)?)?;
@@ -148,7 +148,7 @@ fn export_standing(
 fn select_agent<'a>(
     selector: Option<&str>,
     mut open_roots: impl Iterator<Item = AgentId>,
-    heads: impl Iterator<Item = (AgentId, Lineage, &'a str)> + Clone,
+    heads: impl Iterator<Item = (AgentId, &'a str)> + Clone,
 ) -> io::Result<AgentId> {
     if selector.is_none()
         && let (Some(id), None) = (open_roots.next(), open_roots.next())
@@ -162,9 +162,8 @@ fn select_agent<'a>(
             "--agent id: requires a nonnegative integer, e.g. id:3",
         ));
     }
-    let mut matching = heads.clone().filter(|&(id, lineage, name)| match selector {
-        None => lineage.parent().is_none(),
-        Some(query) => number == Some(id.get()) || explicit_id.is_none() && query == name,
+    let mut matching = heads.clone().filter(|&(id, name)| {
+        number == Some(id.get()) || explicit_id.is_none() && selector == Some(name)
     });
     let first = matching.next();
     if let Some((id, ..)) = first
@@ -173,7 +172,7 @@ fn select_agent<'a>(
         return Ok(id);
     }
     let choices = heads
-        .map(|(id, _, name)| format!("id:{id} ({name})"))
+        .map(|(id, name)| format!("id:{id} ({name})"))
         .collect::<Vec<_>>()
         .join(", ");
     let why = match (selector, first.is_some()) {

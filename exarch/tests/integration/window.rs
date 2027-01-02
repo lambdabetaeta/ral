@@ -378,10 +378,10 @@ fn an_exarchate_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     one.enter("/new other");
     there.decided("birth");
     two.shows("other");
-    one.enter("/focus exarch");
-    one.enter("/close");
+    two.enter("/focus other");
+    two.enter("/dismiss");
     there.decided("close");
-    // The session that this one looks at has been closed.
+    // The agent that this one looked at has been dismissed.
     two.enter("/quit");
     for window in [&mut one, &mut two] {
         let (well, screen) = window.ended();

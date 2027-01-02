@@ -1,9 +1,8 @@
 use super::*;
 use crate::agent::fleet::ChildThread;
 use crate::agent::testkit::{here, only_commit, seen, torn_down, until_died};
-use crate::exarchate::UserAction;
 use crate::failure::WORKER_PANIC_PREFIX;
-use crate::record::{AgentCommand, AgentId, Control, PostId, Record, Unavailable};
+use crate::record::{AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::test_helper::eventually;
 use std::sync::mpsc;
@@ -129,9 +128,7 @@ fn a_launched_root_announces_birth_input_and_death() {
     ));
     recorder.assert_synced_through(posted.number());
     crate::agent::spawn::launch_test(root).unwrap();
-    handle
-        .act(UserAction::Command(AgentCommand::Close))
-        .unwrap();
+    fleet.exarchate.end(RootCause::Cancelled);
     let (_, failures) = until_died(&fleet.exarchate, id);
     let told = || {
         (
@@ -140,12 +137,13 @@ fn a_launched_root_announces_birth_input_and_death() {
         )
     };
     let at_death = told();
-    let closed = recorder.closed_at();
-    recorder.assert_synced_through(closed.expect("the close lands before death is told"));
+    assert_eq!(
+        recorder.closed_at(),
+        None,
+        "the first agent is cut, not closed"
+    );
     assert_eq!(failures, [] as [String; 0]);
     assert_eq!(fleet.join_children(), Vec::<String>::new());
-    assert!(fleet.exarchate.all_names_free());
     assert!(fleet.exarchate.named(handle.name()).is_err());
-    assert!(fleet.exarchate.name(handle.name()).is_ok());
     assert_eq!(told(), at_death, "nothing follows the death");
 }

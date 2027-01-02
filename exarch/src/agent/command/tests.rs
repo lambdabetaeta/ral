@@ -5,19 +5,20 @@ use crate::exarchate::UserAction;
 use crate::exarchate::{Next, all_commits, commits_after};
 use crate::provider::credential::CredentialStore;
 use crate::provider::fixture::Peer;
-use crate::provider::scripted::Script;
+use crate::provider::scripted::{Reply, Script};
 use crate::provider::state;
 use crate::provider::{
     Account, Choice, EXECUTOR, Login, PickByName, ProviderSource, ProviderStores, Tuning,
     UpstreamList, unrecorded,
 };
 use crate::record::{
-    AgentCommand, Commit, Control, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
-    Transcript, ViewEvent,
+    AgentCommand, Commit, Control, FolderChange, Forensic, Memory, PostId, RECORD, Record,
+    Survivors, Transcript, ViewEvent,
 };
 use ral_core::own::OwnDir;
 use ral_core::process::{RootCause, SessionScope};
 use ral_core::sync::LockExt as _;
+use ral_core::test_helper::eventually;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,14 +93,15 @@ fn take_within(
 }
 
 #[test]
-fn clear_and_close_commit_each_take_with_its_effect() {
-    let session = Agent::for_test("system").unwrap();
+fn clear_and_dismiss_commit_each_take_with_its_effect() {
+    let mut first = Agent::for_test("system").unwrap();
+    let session = testkit::human_child(&mut first, Memory::Amnemon, None).unwrap();
     let handle = session.address();
     let clear = handle
         .act(UserAction::Command(AgentCommand::Clear))
         .unwrap();
     let close = handle
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     let id = handle.id();
     let fleet = session.fleet.clone();
@@ -145,14 +147,14 @@ fn clear_and_close_commit_each_take_with_its_effect() {
 
 #[test]
 fn resources_command_runs_at_rest_once_without_opening_a_job() {
-    let launch = TestLaunch::new("system");
-    let session = Agent::for_test_with(launch).unwrap();
+    let mut first = Agent::for_test("system").unwrap();
+    let session = testkit::human_child(&mut first, Memory::Amnemon, None).unwrap();
     let handle = session.address();
     let post = handle
         .act(UserAction::Command(AgentCommand::Resources))
         .unwrap();
     handle
-        .act(UserAction::Command(AgentCommand::Close))
+        .act(UserAction::Command(AgentCommand::Dismiss))
         .unwrap();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
@@ -195,6 +197,48 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     assert!(matches!(commit.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::SystemNote { .. }),
     ] if posts.iter().copied().eq([post])));
+}
+
+#[test]
+fn the_first_agent_refuses_to_be_dismissed_behind_a_job_and_at_rest() {
+    let mut session = Agent::for_test("system").unwrap();
+    let address = session.address().clone();
+    let dismiss = || UserAction::Command(AgentCommand::Dismiss);
+    let during = address.clone();
+    let held = Reply::text("one").meanwhile(move || {
+        during.act(dismiss()).unwrap();
+    });
+    let script = Script::new().then(held).then(Reply::text("two"));
+    set_provider(&mut session, testkit::scripted("test-model", script));
+    let fleet = session.fleet.clone();
+    let told = |found: fn(&Record) -> bool| {
+        let commits = all_commits(&fleet.exarchate, None);
+        let records = commits.into_iter().flat_map(Commit::into_records);
+        records.filter(|record| found(record.value())).count()
+    };
+    let until = |found: fn(&Record) -> bool, count| {
+        let all = || (told(found) == count).then_some(());
+        eventually(Duration::from_secs(10), all).expect("the agent goes on");
+    };
+    let refusal: fn(&Record) -> bool = |record| {
+        matches!(record, Record::Forensic(Forensic::Error { text })
+            if text.contains("first agent, and stays"))
+    };
+
+    address.say("work").unwrap();
+    session.launch();
+    until(refusal, 1);
+    until(
+        |record| matches!(record, Record::Control(Control::JobSettled { .. })),
+        1,
+    );
+    address.act(dismiss()).unwrap();
+    until(refusal, 2);
+    address.say("more").unwrap();
+    until(|record| testkit::answers(record, "two"), 1);
+    assert!(address.is_live());
+    fleet.exarchate.end(RootCause::Cancelled);
+    assert_eq!(fleet.join_children(), [] as [String; 0]);
 }
 
 /// Check that a folder change is refused for this agent.
@@ -463,7 +507,7 @@ fn a_stop_with_no_job_ends_a_new_that_waits_for_an_engine() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let frozen = Arc::new(AtomicBool::new(false));
     let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
-    let launch = crate::agent::TestLaunch::new("system");
+    let launch = TestLaunch::new("system");
     let (mut session, _scratch) = Agent::socket_for_test(launch, factory);
     let new = AgentCommand::New {
         name: Some("unopened".into()),

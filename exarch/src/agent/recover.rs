@@ -87,13 +87,11 @@ pub(crate) fn preflight(
             "resume needs a launch for where the exarchate's agents worked",
         ));
     }
-    let first_root = (replay.forest().open_roots().next())
-        .ok_or_else(|| io::Error::other("no open human root to resume"))?;
     let (fleet, first_engine) = Fleet::prepare(
         cfg,
         system,
         engine,
-        replay.head(first_root).started.grants.clone(),
+        replay.head(FIRST_ID).started.grants.clone(),
     )?;
     let recipe = fleet.launch.recipe();
     let mut first_engine = Some(first_engine);
@@ -118,7 +116,7 @@ pub(crate) fn preflight(
                     _ => fleet.launch.policy.provider_source.reopen(saved)?,
                 };
                 let grants = started.grants.clone();
-                let engine = match first_engine.take_if(|_| id == first_root) {
+                let engine = match first_engine.take_if(|_| id == FIRST_ID) {
                     Some(engine) => engine,
                     None => fleet
                         .launch

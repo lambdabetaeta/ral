@@ -446,7 +446,7 @@ pub(crate) fn list(at: Option<String>) -> Result<(), String> {
 }
 
 pub(crate) fn restored(log: &WindowLog) -> &'static str {
-    if log.resumable() {
+    if log.said() {
         "; `--resume` restores it"
     } else {
         ""

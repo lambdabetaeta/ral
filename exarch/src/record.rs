@@ -434,7 +434,7 @@ pub enum AgentCommand {
     Resources,
     Clear,
     Rewind(u64),
-    Close,
+    Dismiss,
     Folder(FolderChange),
     Model(PickByName),
 }
@@ -452,7 +452,7 @@ impl fmt::Display for AgentCommand {
             Self::Resources => f.write_str("/resources"),
             Self::Clear => f.write_str("/clear"),
             Self::Rewind(turn) => write!(f, "/rewind {turn}"),
-            Self::Close => f.write_str("/close"),
+            Self::Dismiss => f.write_str("/dismiss"),
             Self::Folder(change) => change.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
         }

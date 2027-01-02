@@ -35,7 +35,7 @@ impl Source {
                 | AgentCommand::Resources => Self::ContextRead,
                 AgentCommand::Clear
                 | AgentCommand::Rewind(_)
-                | AgentCommand::Close
+                | AgentCommand::Dismiss
                 | AgentCommand::Folder(_) => Self::ContextRewrite,
             },
         }

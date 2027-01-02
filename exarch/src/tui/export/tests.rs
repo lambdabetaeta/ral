@@ -269,18 +269,3 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     }
     assert_eq!(held.dir.read(RECORD).unwrap(), before);
 }
-
-#[test]
-fn an_export_without_a_name_takes_the_open_root() {
-    let [closed, open, helper] = [0, 1, 2].map(AgentId::new);
-    let heads = [
-        (closed, Lineage::Start, "old"),
-        (open, Lineage::New { actor: closed }, "main"),
-        (helper, Lineage::Helper { parent: open }, "aide"),
-    ];
-    let chosen = select_agent(None, [open].into_iter(), heads.into_iter());
-    assert_eq!(chosen.unwrap(), open);
-    let chosen = select_agent(None, std::iter::empty(), heads[1..].iter().copied());
-    assert_eq!(chosen.unwrap(), open, "else the one root");
-    assert!(select_agent(None, std::iter::empty(), heads.into_iter()).is_err());
-}

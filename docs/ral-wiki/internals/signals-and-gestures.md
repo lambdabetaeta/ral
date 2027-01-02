@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8455028c1
-verified_at_date: 2026-12-30
+verified_at_commit: 89ecf3018
+verified_at_date: 2027-01-01
 anchors: [hear_signals, IfIgnored, Ambient, ENDING, ESCALATION, until_a_signal, Scope::until_interrupted, interruptibly, SessionScope::of_process, forward_ambient, install, reset_child_signals, terminal_cancel_cause, KeyWatcher::hear]
 ---
 
@@ -76,7 +76,7 @@ A `Disposition` is `Ignore`, `Default` or `Absorb` (a handler that does nothing,
 
 | gesture | situation | effect |
 |---|---|---|
-| Ctrl-C, Esc | TUI, the window has seen an open job of the focused agent | asks the exarchate to stop that job and take back its queued human text, which returns to the draft; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
+| Ctrl-C, Esc, `/stop` | TUI, the window has seen an open job of the focused agent | asks the exarchate to stop that job and take back its queued human text, which returns to the draft; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
 | Ctrl-Shift-C, Cmd-C, Ctrl-Insert | TUI | copies the selection of the prompt box; with none, nothing |
 | Ctrl-C | TUI, focused tab has no open job | nothing; `/quit` ends the exarchate, and `/detach` the window alone |
 | Esc | TUI, focused tab has no open job | an edit key for the prompt |

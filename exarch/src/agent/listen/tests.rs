@@ -274,7 +274,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
 }
 
 #[test]
-fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it_and_close_it() {
+fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it_and_dismiss_it() {
     let (go, wait) = mpsc::channel::<()>();
     let held = calls(&["to-string 'x'"]).meanwhile(move || wait.recv().unwrap());
     let script = ["read"; 6]
@@ -298,7 +298,7 @@ fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it_and_close_it() {
     go.send(()).unwrap();
     until(|| (answers(&ear) > 1 && job(&ear).is_none()).then_some(()));
     assert!(ear.is_live(), "Esc ends the exchange, not the listening");
-    ear.act(UserAction::Command(AgentCommand::Close)).unwrap();
+    ear.act(UserAction::Command(AgentCommand::Dismiss)).unwrap();
     until(|| (!ear.is_live()).then_some(()));
 }
 
@@ -520,7 +520,7 @@ fn a_blown_fuse_leaves_events_and_wakeups_unread_until_a_person_speaks_or_clears
     chat.act(UserAction::Command(AgentCommand::Clear)).unwrap();
     rested(&chat, 7);
     assert_eq!(unread(&chat), Vec::<String>::new());
-    close(&chat);
+    dismiss(&chat);
 }
 
 #[test]
@@ -534,10 +534,12 @@ fn a_fuse_that_an_answer_cut_by_esc_blows_is_told_of() {
     ear.launch();
     chat.hear("EVENT".into(), Some("c1".into())).unwrap();
     until(|| (notes(&chat, "all its answers") == 1).then_some(()));
-    close(&chat);
+    dismiss(&chat);
 }
 
-fn close(agent: &AgentAddress) {
-    agent.act(UserAction::Command(AgentCommand::Close)).unwrap();
+fn dismiss(agent: &AgentAddress) {
+    agent
+        .act(UserAction::Command(AgentCommand::Dismiss))
+        .unwrap();
     until(|| (!agent.is_live()).then_some(()));
 }

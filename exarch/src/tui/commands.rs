@@ -95,6 +95,13 @@ const COMMANDS: &[Spec] = &[
         command: |_| Command::Thinking,
     },
     Spec {
+        name: "/stop",
+        aliases: &[],
+        arg: Arg::No,
+        help: "Stop the work in hand, as Esc does.",
+        command: |_| Command::Stop,
+    },
+    Spec {
         name: "/clear",
         aliases: &[],
         arg: Arg::No,
@@ -165,11 +172,11 @@ const COMMANDS: &[Spec] = &[
         command: |a| Command::Agent(AgentCommand::Branch { name: named(a) }),
     },
     Spec {
-        name: "/close",
+        name: "/dismiss",
         aliases: &[],
         arg: Arg::No,
-        help: "End this agent and its helpers for good: --resume will not reopen them.",
-        command: |_| Command::Agent(AgentCommand::Close),
+        help: "End this agent and its helpers for good. The first agent stays.",
+        command: |_| Command::Agent(AgentCommand::Dismiss),
     },
     Spec {
         name: "/focus",
@@ -228,6 +235,7 @@ pub(super) enum Command {
     Help,
     Legend,
     Thinking,
+    Stop,
     Copy,
     Export(String),
     Model,
@@ -603,6 +611,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
             | Command::Providers
             | Command::Help
             | Command::Legend
+            | Command::Stop
             | Command::Resume
             | Command::Quit
     );
@@ -613,6 +622,9 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
     match command {
         Command::Focus(name) => cmd_focus(app, &name),
         Command::Thinking => cmd_thinking(app),
+        Command::Stop => {
+            app.stop_focused();
+        }
         Command::Help => cmd_help(app),
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),

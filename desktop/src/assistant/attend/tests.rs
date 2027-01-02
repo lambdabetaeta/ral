@@ -1032,53 +1032,39 @@ fn a_message_that_waits_as_the_conversation_is_ended_stays_in_the_log() {
     assert!(out.says(r#""request":1,"outcome":{"outcome":"refused""#));
 }
 
-/// Neither settles the job that it ends.
+/// It does not settle the job that it ends.
 #[test]
-fn a_clear_or_a_close_in_a_job_from_elsewhere_ends_it() {
-    for command in [AgentCommand::Clear, AgentCommand::Close] {
-        let closes = matches!(command, AgentCommand::Close);
-        let (first, go) = gated("one");
-        let mut scenario = scenario(Script::new().then(first).then(Reply::text("two")));
-        let (to, elsewhere) = mpsc::channel::<Box<dyn FnMut(AgentCommand) + Send>>();
-        scenario.before = Box::new(move |host| {
-            let mut act = host.another_window();
-            // So that the exarchate goes on without the first session.
-            act(AgentCommand::New { name: None });
-            to.send(Box::new(act)).unwrap();
-        });
-        let (mut done, mut command, mut go) = (0, Some(command), Some(go));
-        let out =
-            scenario
-                .asking([send("go")])
-                .run("attend-elsewhere", |update, page| {
-                    match update["type"].as_str().unwrap() {
-                        "job_began" => {
-                            if let Some(command) = command.take() {
-                                elsewhere.recv().unwrap()(command);
-                                drop(go.take());
-                            }
-                        }
-                        "job_done" => {
-                            done += 1;
-                            match done {
-                                1 => ask(page, send("late")),
-                                _ => ask(page, Request::End),
-                            }
-                        }
-                        "back" if closes => ask(page, Request::End),
-                        _ => {}
+fn a_clear_in_a_job_from_elsewhere_ends_it() {
+    let (first, go) = gated("one");
+    let mut scenario = scenario(Script::new().then(first).then(Reply::text("two")));
+    let (to, elsewhere) = mpsc::channel::<Box<dyn FnMut(AgentCommand) + Send>>();
+    scenario.before = Box::new(move |host| {
+        to.send(Box::new(host.another_window())).unwrap();
+    });
+    let (mut done, mut go) = (0, Some(go));
+    let out = scenario
+        .asking([send("go")])
+        .run("attend-elsewhere", |update, page| {
+            match update["type"].as_str().unwrap() {
+                "job_began" => {
+                    if let Some(go) = go.take() {
+                        elsewhere.recv().unwrap()(AgentCommand::Clear);
+                        drop(go);
                     }
-                });
-        assert_eq!(out.of("live").last().unwrap()["now"]["state"], "ready");
-        let jobs = out.kinds(&["job_began", "job_done"]);
-        if closes {
-            assert_eq!(jobs, ["job_began", "job_done"]);
-            assert_eq!(out.backs(), [json!(["late"])]);
-            assert_eq!(out.whys(), [FINISHED]);
-        } else {
-            assert_eq!(jobs, ["job_began", "job_done", "job_began", "job_done"]);
-        }
-    }
+                }
+                "job_done" => {
+                    done += 1;
+                    match done {
+                        1 => ask(page, send("late")),
+                        _ => ask(page, Request::End),
+                    }
+                }
+                _ => {}
+            }
+        });
+    assert_eq!(out.of("live").last().unwrap()["now"]["state"], "ready");
+    let jobs = out.kinds(&["job_began", "job_done"]);
+    assert_eq!(jobs, ["job_began", "job_done", "job_began", "job_done"]);
 }
 
 #[test]

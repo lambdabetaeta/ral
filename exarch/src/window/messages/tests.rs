@@ -59,7 +59,7 @@ kinds! {
     from_window_kind: FromWindow { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: Question { Models, Upstreams, Limits, Board }
     asking: UserAction { Post, Command, Recall, Stop, Answer }
-    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Close, Folder, Model }
+    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Dismiss, Folder, Model }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
@@ -144,7 +144,7 @@ fn from_window() -> Vec<FromWindow> {
         UserAction::Answer { line: 4, yes: true },
     ];
     let reads = [AgentCommand::Context, AgentCommand::Resources].map(UserAction::Command);
-    let rewrites = [AgentCommand::Clear, AgentCommand::Close].map(UserAction::Command);
+    let rewrites = [AgentCommand::Clear, AgentCommand::Dismiss].map(UserAction::Command);
     let changes = [
         FolderChange::Share {
             folder: "/w".into(),
@@ -364,6 +364,11 @@ fn a_shape_changes_only_with_its_number() {
     let name = format!("src/window/messages/shape-{SHAPE}.jsonl");
     let stored = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&name);
     let today = today();
+    let start = format!("\"start_{SHAPE}\"");
+    assert!(
+        String::from_utf8_lossy(&today).contains(&start),
+        "an older log is refused by its first line, so that is to say {start}"
+    );
     if std::fs::read(&stored).is_ok_and(|then| then == today) {
         return;
     }

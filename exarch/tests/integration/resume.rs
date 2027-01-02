@@ -5,6 +5,7 @@ use crate::place::{EXARCH, log_in};
 use crate::scripted_home::{FAKE, ScriptedHome, quit};
 use crate::window::{Pane, said};
 use rustix::process::{Pid, Signal, kill_process};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 const DOWN: &str = "\x1b[B";
@@ -482,13 +483,15 @@ fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
 fn a_refusal_leaves_the_menu_up_for_another_choice() {
     let here = ScriptedHome::new();
     quit(here.talk("marmalade"));
-    let mut closed = here.talk("parsley");
-    closed.enter("/close");
-    let _ = closed.ended();
+    quit(here.talk("parsley"));
+    // A damaged line that is not the last, so no torn end.
+    let log = here.saying("parsley").join("record.jsonl");
+    let mut log = std::fs::File::options().append(true).open(log).unwrap();
+    log.write_all(b"damage\ndamage\n").unwrap();
 
     let window = here.menu();
     window.press("\r");
-    window.shows("closed");
+    window.shows("validate");
     here.has(3);
     window.press(DOWN);
     window.press("\r");

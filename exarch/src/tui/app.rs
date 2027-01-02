@@ -807,18 +807,7 @@ impl App {
         }
         match action {
             KeyAction::Stop | KeyAction::Cancel => {
-                let focused = self.tabs.focused();
-                let lives = self.window.lives(focused);
-                let job = lives && self.window.log().job(focused).is_some();
-                // At work with no job: a command waits, or an engine is being started.
-                let works = job
-                    || lives
-                        && (self.window.log().waits(focused, |_| true)
-                            || (self.window.live_state(focused))
-                                .is_some_and(|live| live.vitals.state.pending()));
-                if works {
-                    self.window.stop(focused);
-                }
+                let job = self.stop_focused();
                 // A Stop that saw no job may find nothing to stop, so Esc still edits.
                 if !job && action == KeyAction::Cancel && can_edit {
                     self.prompt_state.edit_input(k);
@@ -834,6 +823,24 @@ impl App {
             KeyAction::Edit => self.edit(k),
         }
         None
+    }
+
+    /// What Esc, Ctrl-C and `/stop` do: stop the focused agent, if it is at work. Whether a job
+    /// was seen.
+    pub(super) fn stop_focused(&mut self) -> bool {
+        let focused = self.tabs.focused();
+        let lives = self.window.lives(focused);
+        let job = lives && self.window.log().job(focused).is_some();
+        // At work with no job: a command waits, or an engine is being started.
+        let works = job
+            || lives
+                && (self.window.log().waits(focused, |_| true)
+                    || (self.window.live_state(focused))
+                        .is_some_and(|live| live.vitals.state.pending()));
+        if works {
+            self.window.stop(focused);
+        }
+        job
     }
 
     fn paste_picture(&mut self) {

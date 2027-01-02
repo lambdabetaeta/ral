@@ -287,13 +287,13 @@ fn a_window_types_stops_recalls_and_quits() {
         window.post(side, "busy");
         close_asked.recv_timeout(WAIT).unwrap();
         let _ = born(&mut other);
-        other.command(side, AgentCommand::Close);
+        other.command(side, AgentCommand::Dismiss);
         let _ = until(&mut other, |other, _| {
-            other.log().queued(side) == ["/close"]
+            other.log().queued(side) == ["/dismiss"]
         });
         window.post(side, "too late");
         let _ = until(&mut window, |window, _| {
-            window.log().queued(side) == ["/close", "too late"]
+            window.log().queued(side) == ["/dismiss", "too late"]
         });
         window.command(side, AgentCommand::New { name: None });
         let _ = until(&mut window, |window, _| {
@@ -379,7 +379,7 @@ fn a_late_window_hears_no_birth_of_a_closed_session_and_where_the_exarchate_was_
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
         let kept = open_session(&mut window, main, "kept");
-        window.command(shut, AgentCommand::Close);
+        window.command(shut, AgentCommand::Dismiss);
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),
@@ -433,7 +433,7 @@ fn a_late_window_hands_out_the_past_as_it_reads_it() {
         let main = born(&mut window);
         let shut = open_session(&mut window, main, "shut");
         let kept = open_session(&mut window, main, "kept");
-        window.command(shut, AgentCommand::Close);
+        window.command(shut, AgentCommand::Dismiss);
         let _ = until(
             &mut window,
             |_, event| matches!(event, WindowEvent::Gone(agent, _) if *agent == shut),

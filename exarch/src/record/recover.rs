@@ -72,7 +72,7 @@ pub(crate) struct LaunchHeader {
     pub(crate) profile: Option<Profile>,
     /// The first words said to an agent.
     pub(crate) words: Option<String>,
-    /// A line could not be read, so the words may be beyond it.
+    /// A whole line could not be read, so the words may be in it or beyond it.
     pub(crate) cut: bool,
 }
 
@@ -118,9 +118,14 @@ pub(crate) fn launch_header(dir: &OwnDir) -> io::Result<LaunchHeader> {
         cut: false,
     };
     for line in lines {
-        let Ok(line) = line else {
-            head.cut = true;
-            break;
+        let line = match line {
+            Ok(line) => line,
+            Err(fault) => {
+                // A last line without its newline was never said, and none follows it.
+                head.cut = !fault.is_tear()
+                    || io::Error::from(fault).kind() != io::ErrorKind::UnexpectedEof;
+                break;
+            }
         };
         match line.line() {
             Line::Decision(Decision::Stage(seeds)) => {
@@ -311,12 +316,6 @@ pub(crate) fn admit(
 ) -> io::Result<ResumeEvidence> {
     let replay = &tree.replay;
     let roots: Vec<_> = replay.forest().open_roots().collect();
-    if roots.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the exarchate has no open agent that answers to you",
-        ));
-    }
     if options.headless && roots.len() != 1 {
         return Err(invalid(format!(
             "a headless resume needs exactly one open agent that answers to you, not {}",

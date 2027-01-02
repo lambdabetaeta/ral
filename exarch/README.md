@@ -144,7 +144,7 @@ wherever its grant lets it, if only to one server: keep secrets out of them.
   first of them, it stops until you write to it or `/clear` it. Nothing else
   bounds what it spends.
 - **When it stops listening.** With `/quit`, until the exarchate is resumed; for
-  good when it is closed or dismissed, when the agent that started it ends or is
+  good when it is dismissed, when the agent that started it ends or is
   cleared, when the server refuses it, or when no config file lets it call the
   server any more.
 - **What a server must offer.** The events extension of the protocol, which is

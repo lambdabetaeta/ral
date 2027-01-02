@@ -267,16 +267,14 @@ impl Resume {
     }
 }
 
-/// The exarchate that `--resume` means: `target`, or the last used that is fit for the location
-/// `launched`. One that is held, damaged or not to be read is not passed over for an older one, but
-/// refused when it is opened. Without a target, an interactive launch passes over headless runs and
-/// apps'.
+/// The exarchate that `--resume` means: `target`, or the last used that its header does not rule
+/// out. It takes no lock, so one that is held or damaged is chosen, and refused when it is opened.
+/// Without a target, an interactive launch passes over headless runs and apps'.
 pub(crate) fn chosen(
     cwd: &Path,
     target: Option<&Path>,
     headless: bool,
     launched: &ShellLocation,
-    deadline: Instant,
 ) -> Result<(app::App, OwnDir), String> {
     if let Some(target) = target {
         let managed = app::ExarchateDir::named(target)?;
@@ -294,19 +292,17 @@ pub(crate) fn chosen(
             Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
             dir => dir?,
         };
-        let unfit = if entry.lives {
-            recover::launch_header(&dir).is_ok_and(|head| {
-                head.words.is_none() || declined(&head.location, launched).is_some()
-            })
-        } else {
-            matches!(resumable(&dir, launched, deadline), Ok(Err(why)) if !matches!(why, Unfit::Held))
+        let passed = match recover::launch_header(&dir) {
+            Ok(head) => head.unsaid() || declined(&head.location, launched).is_some(),
+            // It has gone since.
+            Err(why) => why.kind() == io::ErrorKind::NotFound,
         };
-        if !unfit {
+        if !passed {
             return Ok((app::EXARCH, dir));
         }
     }
     Err(format!(
-        "exarch{} --resume found no exarchate under {project} that it can resume, with an open agent that answers to you",
+        "exarch{} --resume found no exarchate under {project} that it can resume",
         launched.flag()
     ))
 }
@@ -327,7 +323,7 @@ pub(crate) fn select(
     launched: &ShellLocation,
     deadline: Instant,
 ) -> Result<Resume, String> {
-    let (app, dir) = chosen(cwd, target, options.headless, launched, deadline)?;
+    let (app, dir) = chosen(cwd, target, options.headless, launched)?;
     let shown = dir.to_string();
     claim(app, dir, options, launched, deadline).map_err(|why| cannot_resume(&shown, &why))
 }
@@ -359,12 +355,11 @@ pub(crate) fn admit_resume(
 #[derive(Debug)]
 pub(crate) enum Unfit {
     Unpublished,
-    /// Nothing was said in it.
+    /// Nothing was said in it, or only a last line that is damaged.
     Unbegun,
     Held,
     /// The launch is for another location than this, its own.
     Elsewhere(ShellLocation),
-    NoOpenRoot,
 }
 
 impl std::fmt::Display for Unfit {
@@ -383,11 +378,10 @@ impl std::fmt::Display for Unfit {
                 return write!(f, "{worked}: resume it with{with}");
             }
             Self::Unpublished => "it has no log yet",
-            Self::Unbegun => "nothing was ever said to it",
+            Self::Unbegun => "nothing was ever said to it that can still be read",
             Self::Held => {
                 "another exarch holds its lock: if `exarch list` names it, `exarch attach` opens it"
             }
-            Self::NoOpenRoot => "every agent in it was closed",
         })
     }
 }
@@ -421,11 +415,7 @@ fn resumable(
         return Ok(Err(why));
     }
     Ok(locked_scan(dir, deadline)?.and_then(|scanned| {
-        let replay = &scanned.1.replay;
-        if !replay.forest().answers() {
-            Err(Unfit::NoOpenRoot)
-        // A first post that was torn leaves a whole head and nothing said.
-        } else if replay.spoken() == 0 {
+        if scanned.1.replay.spoken() == 0 {
             Err(Unfit::Unbegun)
         } else {
             Ok(scanned)

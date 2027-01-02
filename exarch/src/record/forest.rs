@@ -39,11 +39,6 @@ impl Forest {
         self.nodes.get(&agent)
     }
 
-    /// Whether an agent of the human's is open.
-    pub(crate) fn answers(&self) -> bool {
-        self.open_roots().next().is_some()
-    }
-
     /// The open agents without a parent, ascending.
     pub(crate) fn open_roots(&self) -> impl Iterator<Item = AgentId> {
         (self.iter())

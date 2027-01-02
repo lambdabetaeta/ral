@@ -102,7 +102,7 @@ pub(super) struct ConversationDriver<P> {
     heard_out: bool,
     /// The queue as last published.
     queue: Vec<String>,
-    /// The job last said to have begun: a `/clear` or `/close` ends it without a settlement.
+    /// The job last said to have begun: a `/clear` ends it without a settlement.
     job: Option<JobId>,
     /// More window events may remain after the last batch.
     more: bool,
@@ -475,8 +475,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             && !live.window.log().only_root(ROOT)
         {
             self.fail(format!(
-                "This app shows the first session alone, and here that one is closed or has \
-                 another beside it. In a terminal, type: exarch attach {run} --at {}",
+                "This app shows the first session alone, and here it has another beside it. In a \
+                 terminal, type: exarch attach {run} --at {}",
                 quoted_any(place)
             ));
         }
@@ -605,9 +605,7 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
                     self.job = None;
                     due = Some(done((*job).into(), *stopped));
                 }
-                Record::Control(Control::Cleared | Control::SessionClosed)
-                    if let Some(job) = self.job.take() =>
-                {
+                Record::Control(Control::Cleared) if let Some(job) = self.job.take() => {
                     due = Some(done(job, false));
                 }
                 // The page shows no folders of one elsewhere.

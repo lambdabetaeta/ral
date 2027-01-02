@@ -197,7 +197,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]] — A child's death is a cancellation iff it died by the signal of a cause in force on its scope; otherwise every death is the child's own.
 - [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]] — Every parent-side wait on a launch's report polls the run's scope every slice, so a stop ends it and no silent program hangs the shell.
 - [[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]] — A handle's result is claimed atomically exactly once, by `await`, `race`, `cancel` or its gather's join; `poll`, `is-done` and `first-settled` never claim.
-- [[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]] — Esc and Ctrl-C stop only the focused tab's current job; no key ends an agent.
+- [[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]] — Esc, Ctrl-C and `/stop` stop only what the focused tab's agent has in hand, a job or a command; no key ends an agent.
 - [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]] — A session worker's ending reaches a program only through an explicit eliminator; a batch script is a gather, so it has none.
 - [[invariants/a-poll-never-consumes|a-poll-never-consumes]] — `poll` only peeks a running worker's bytes: they leave its buffers exactly once, at completion.
 - [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]] — A signal handler only raises a cause, which a scope reads at its next poll.
