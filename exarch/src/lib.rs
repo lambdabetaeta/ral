@@ -12,6 +12,13 @@
         reason = "[test] libtest captures print macros"
     )
 )]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "Apple's linker warns that so large a test binary may unwind slowly"
+    )
+)]
 pub mod account_store;
 pub(crate) mod agent;
 pub(crate) mod agent_directory;
