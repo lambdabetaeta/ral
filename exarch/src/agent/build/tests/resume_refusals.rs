@@ -1,6 +1,8 @@
 //! Engine preflight must not alter the admitted crash prefix.
 
-use super::resume::{planned, scan_exarchate, started};
+#[cfg(unix)]
+use super::resume::scan_exarchate;
+use super::resume::{planned, started};
 use super::*;
 #[cfg(unix)]
 use crate::agent::recover::preflight;
