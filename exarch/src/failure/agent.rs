@@ -22,7 +22,8 @@ pub(crate) enum AgentFailure {
     NoFuel,
     #[error("{}", describe_invalid_agent_name(.0))]
     NameMalformed(String),
-    #[error("an agent already bears the name '{}'", .0.escape_debug())]
+    /// The whole refusal: how its bearer stands, and what the asker can do.
+    #[error("{0}")]
     NameTaken(String),
     #[error("{}", no_role(name, offered))]
     UnknownProviderRole { name: String, offered: Vec<String> },
@@ -205,10 +206,6 @@ impl AgentFailure {
             Self::PersonsAgent => vec![
                 "a file can be named in your reply, so that your parent can give it".into(),
             ],
-            Self::NameTaken(_) => vec![
-                "pick another name, or wait for its owner to finish teardown; names stay reserved through teardown"
-                    .into(),
-            ],
             Self::UnknownProviderRole { offered, .. } if offered.is_empty() => vec![
                 "pass model: `inherit".into(),
                 "only the human can add a role, by launching exarch with --role NAME=MODEL".into(),
@@ -224,6 +221,7 @@ impl AgentFailure {
             Self::ReplyStopped(_) => vec!["tag it in a private post to have it go on".into()],
             Self::ReplyFailed { cause, .. } => cause.advice(),
             Self::NameMalformed(_)
+            | Self::NameTaken(_)
             | Self::NotDescendant(_)
             | Self::NoReturnRecipient
             | Self::AlreadyReplied

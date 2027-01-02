@@ -2,7 +2,6 @@
 
 use super::emitter::Emitter;
 use super::live_agent::{LiveAgent, View};
-use super::name::NameReservation;
 use super::{Exarchate, Guard, completion_display};
 use crate::record::{AgentId, Cause, Commit, LocalRow, NonEmpty, SideRow, Unavailable, ViewEvent};
 use ral_core::process::{Scope, ScopeNode};
@@ -98,10 +97,9 @@ impl Actor {
     }
 }
 
-/// Dropping the mailbox removes the agent's live state, then releases its name.
+/// The owner's end: dropping it removes the agent's live state.
 pub(crate) struct AgentMailbox {
     actor: Actor,
-    _name: NameReservation,
 }
 
 /// The owner may do all that anyone may.
@@ -211,9 +209,7 @@ impl Guard<'_> {
 impl AgentAddress {
     /// A second owner's end, never dropped, for a test whose owner is busy.
     pub(crate) fn as_owner(&self) -> std::mem::ManuallyDrop<AgentMailbox> {
-        let name =
-            NameReservation::unregistered(self.exarchate.clone(), self.id(), self.who.name.clone());
-        std::mem::ManuallyDrop::new(AgentMailbox::of(self.clone(), name))
+        std::mem::ManuallyDrop::new(AgentMailbox::of(self.clone()))
     }
 }
 
@@ -259,18 +255,17 @@ impl Exarchate {
 }
 
 impl AgentMailbox {
-    fn of(address: AgentAddress, name: NameReservation) -> Self {
+    fn of(address: AgentAddress) -> Self {
         let actor = Actor {
             address,
             shell: None,
         };
-        Self { actor, _name: name }
+        Self { actor }
     }
 
     /// The owner's end of a started or resumed agent; a birth returns its newborn's.
     pub(crate) fn new(who: Arc<AgentIdentity>, exarchate: Arc<Exarchate>) -> Self {
-        let name = exarchate.hold_name(who.id, &who.name);
-        let owner = Self::of(AgentAddress::new(who, exarchate), name);
+        let owner = Self::of(AgentAddress::new(who, exarchate));
         // A poisoned lock prevents access to the live state.
         if let Ok(mut guard) = owner.exarchate.lock() {
             guard.seat(&owner.who);

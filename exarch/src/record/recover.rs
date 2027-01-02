@@ -332,15 +332,8 @@ pub(crate) fn admit(
             "headless resume requires --prompt, --file, or an eligible --continue",
         ));
     }
-    let mut names = BTreeMap::new();
     let mut dispatches = BTreeMap::new();
     for id in replay.open() {
-        let name = &replay.head(id).started.name;
-        if let Some(previous) = names.insert(name, id) {
-            return Err(invalid(format!(
-                "agents {previous} and {id} both hold the open name {name:?}"
-            )));
-        }
         if parent_of(replay, id).is_none() {
             root(id, replay)?;
         }

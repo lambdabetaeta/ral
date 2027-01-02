@@ -185,22 +185,22 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
 /// that no ancestor can cancel. Only its live state holds that scope.
 fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     let exarchate = parent.address().exarchate();
-    let id = exarchate.allocate().unwrap();
+    let name = exarchate.unnamed();
+    let id = name.id();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(WAIT),
     };
     let home = SessionScope::default().child();
-    let who = identity(id, "newborn", home, reports_to);
+    let who = identity(id, name.as_arc(), home, reports_to);
     let kind = BirthKind::Helper {
         task: "task".into(),
         memory: crate::record::Memory::Amnemon,
     };
-    let name = exarchate.hold_name(id, &who.name);
     let (child, _) = parent
         .birth(
-            (name, who),
-            started("newborn"),
+            (name, Arc::clone(&who)),
+            started(&who.name),
             kind,
             "system".into(),
             Vec::new(),
@@ -268,10 +268,9 @@ pub(super) fn opened(first: &mut AgentMailbox, home: ScopeNode) -> AgentMailbox 
     let Next::Command { mut offered, .. } = first.next() else {
         panic!("expected a command")
     };
-    let id = exarchate.allocate().unwrap();
+    let name = exarchate.name("second").unwrap();
     let reports_to = ReportsTo::Human { returns: false };
-    let who = identity(id, "second", home, reports_to);
-    let name = exarchate.hold_name(id, &who.name);
+    let who = identity(name.id(), name.as_arc(), home, reports_to);
     let (second, commit) = offered
         .take_by(|owner, command| {
             owner.birth(

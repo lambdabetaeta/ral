@@ -133,23 +133,21 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
 /// A helper whose birth is certified and no more.
 fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
     let exarchate = parent.address().exarchate();
-    let id = exarchate.allocate().unwrap();
+    let name = exarchate.unnamed();
     let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: IdleLimit::After(idle),
     };
-    let name = format!("helper-{}", id.get());
-    let who = identity(id, &name, parent.home().child(), reports_to);
+    let who = identity(name.id(), name.as_arc(), parent.home().child(), reports_to);
     let kind = BirthKind::Helper {
         task: text.into(),
         memory: crate::record::Memory::Amnemon,
     };
     let rows = vec![row("spawn")];
-    let name = exarchate.hold_name(id, &who.name);
     let (helper, commit) = parent
         .birth(
-            (name, who),
-            started("helper"),
+            (name, Arc::clone(&who)),
+            started(&who.name),
             kind,
             "system".into(),
             rows,
@@ -164,11 +162,11 @@ fn unattached(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox
 /// A listener below `parent`, born to hear [`listening`] and attached.
 fn listener_of(parent: &AgentMailbox) -> AgentMailbox {
     let exarchate = parent.address().exarchate();
-    let id = exarchate.allocate().unwrap();
+    let name = exarchate.name("ear").unwrap();
+    let id = name.id();
     let above = ReportsTo::Listener(parent.address().who().clone());
     let who = identity(id, "ear", parent.home().child(), above);
     let kind = BirthKind::Listener(Box::new(crate::record::tests::listening("c0")));
-    let name = exarchate.hold_name(id, &who.name);
     let (listener, commit) = parent
         .birth(
             (name, who),

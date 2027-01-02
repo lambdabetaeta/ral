@@ -141,8 +141,7 @@ errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you
 exarch: agent: no spawn fuel remains at this depth. Fuel bounds how deep a chain of spawns may recurse, not how many helpers may be started at an allowed depth
 hint: you may still stop a descendant's exchange or dismiss one of your own helpers
 exarch: agent: invalid agent name "bad name": use 1–24 ASCII letters, digits, '-' or '_', the last a letter or a digit
-exarch: agent: an agent already bears the name 'hunter'
-hint: pick another name, or wait for its owner to finish teardown; names stay reserved through teardown
+exarch: agent: `hunter` is taken, by an agent that has quiesced; post to it to go on with it, or choose another name
 exarch: agent: no role 'fast': no roles are configured, so every child runs on your own model
 hint: pass model: `inherit
 hint: only the human can add a role, by launching exarch with --role NAME=MODEL

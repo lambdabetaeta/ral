@@ -304,7 +304,11 @@ fn refusals() -> String {
     let after = |failure: &F| {
         Some(match failure {
             F::NoFuel => F::NameMalformed("bad name".into()),
-            F::NameMalformed(_) => F::NameTaken(name()),
+            F::NameMalformed(_) => F::NameTaken(
+                "`hunter` is taken, by an agent that has quiesced; post to it to go on with it, \
+                 or choose another name"
+                    .into(),
+            ),
             F::NameTaken(_) => F::UnknownProviderRole {
                 name: "fast".into(),
                 offered: Vec::new(),

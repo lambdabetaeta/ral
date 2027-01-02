@@ -7,7 +7,6 @@ use super::live::Vitals;
 use super::live::{Live, LogCursors};
 use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, PostDetail};
-use super::name::NameEntry;
 use crate::app::now_unix_ms;
 use crate::board::Board;
 use crate::failure::{RecordingFailure, RecordingStage};
@@ -57,7 +56,8 @@ pub(crate) struct Exarchate {
 pub(super) struct State {
     pub(super) log: Log,
     pub(super) live_agents: BTreeMap<AgentId, LiveAgent>,
-    pub(super) names: BTreeMap<Arc<str>, NameEntry>,
+    /// The names held by births that are being prepared.
+    pub(super) preparing: BTreeSet<Arc<str>>,
     /// How many windows there are.
     windows: usize,
     /// Each window greeted in this life, and the action up to which what it sent is void.
@@ -507,7 +507,7 @@ impl Exarchate {
             state: Mutex::new(State {
                 log,
                 live_agents: BTreeMap::new(),
-                names: BTreeMap::new(),
+                preparing: BTreeSet::new(),
                 windows: 0,
                 void: BTreeMap::new(),
                 stirred: Instant::now(),
@@ -815,11 +815,11 @@ impl Exarchate {
         Ok(AgentAddress::new(who, Arc::clone(self)))
     }
 
-    /// The address of the live agent named `name`.
+    /// The address of the newest agent named `name`, while it lives.
     pub(crate) fn named(self: &Arc<Self>, name: &str) -> Result<AgentAddress, Unavailable> {
         let guard = self.lock()?;
         guard.health()?;
-        let id = guard.holder(name).ok_or(Unavailable::Ended)?;
+        let id = guard.log.bearer(name).ok_or(Unavailable::Ended)?;
         let who = Arc::clone(&guard.live_agent(id)?.who);
         drop(guard);
         Ok(AgentAddress::new(who, Arc::clone(self)))

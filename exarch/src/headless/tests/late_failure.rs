@@ -72,6 +72,8 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     set_provider(&mut root, replying(&["42"]));
     testkit::dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = root.fresh_child_named("helper").unwrap();
+    // The fleet keeps the log's folder until the log has been read.
+    let _fleet = root.fleet.clone();
     let recorder = child.emitter().clone();
     let setup = child.ral(
         &child.mailbox.home().child(),
@@ -83,7 +85,6 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     testkit::take_task(&mut child.mailbox);
     let helper = child.address().clone();
     let seed = stage(&root, "please work");
-    let fleet = root.fleet.clone();
     testkit::launch_child(&root, child, None);
     let host = testkit::host(root);
     assert_eq!(
@@ -94,7 +95,6 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     let failures = host.end();
     drop(release);
     assert!(!helper.is_live());
-    assert!(!fleet.exarchate.all_names_free(), "a cut releases no name");
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(!commits(&recorder).iter().any(|commit| {
         let failed =

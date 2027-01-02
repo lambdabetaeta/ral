@@ -182,7 +182,7 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
 }
 
 #[test]
-fn admission_refuses_two_roots_headless_and_one_name_twice() {
+fn admission_refuses_two_roots_headless() {
     let root = fresh_root();
     let exarchate = root.emitter().exarchate();
     let new = LocalControl::Posted(LocalPost {
@@ -205,16 +205,12 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
         rows: Vec::new(),
     });
     drop(exarchate.write(second, None).unwrap());
-    for (headless, reason) in [
-        (true, "exactly one open agent that answers to you, not 2"),
-        (false, "both hold the open name"),
-    ] {
-        let mut options = options(Some((SeedKind::Prompt, "go on".into())));
-        options.headless = headless;
-        let mut tree = scanned(root.context().dir());
-        let refused = admit(&mut tree, &options, |_, _| Ok(())).err().unwrap();
-        assert!(refused.to_string().contains(reason), "{refused}");
-    }
+    let mut options = options(Some((SeedKind::Prompt, "go on".into())));
+    options.headless = true;
+    let mut tree = scanned(root.context().dir());
+    let refused = admit(&mut tree, &options, |_, _| Ok(())).err().unwrap();
+    let reason = "answers to you and was not dismissed, not 2";
+    assert!(refused.to_string().contains(reason), "{refused}");
 }
 
 #[test]

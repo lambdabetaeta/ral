@@ -141,11 +141,6 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
             .iter()
             .any(settles)
     );
-    assert!(
-        parent.fleet.exarchate.name("grandchild").is_ok(),
-        "the grandchild was joined and retired"
-    );
-
     assert_eq!(next_join(&mut parent), helper.id());
     let (post, id, outcome) = next_report(&mut parent);
     let Status::Failed(Cause::Panicked(text)) = &outcome else {
@@ -219,14 +214,13 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
 }
 
 #[test]
-fn a_closed_helpers_name_is_reusable_when_died_is_published() {
+fn a_closed_helpers_end_is_certified_when_died_is_published() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
     child.mailbox.close(Cause::Ended).unwrap();
     let helper = launch_child(&parent, child, None);
     let (reason, _) = until_died(&parent.fleet.exarchate, helper.id());
     assert_eq!(reason, Cause::Ended);
-    assert!(parent.fleet.exarchate.name("helper").is_ok());
     let closed = parent.fleet.exarchate.closed_at(helper.id()).unwrap();
     parent.emitter().assert_synced_through(closed);
     assert_eq!(join_one(&parent.fleet, helper.id()), [] as [String; 0]);

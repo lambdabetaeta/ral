@@ -103,10 +103,6 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
 
     assert!(!first.is_live() && !second.is_live());
     assert!(engine.upgrade().is_none());
-    assert!(
-        !fleet.exarchate.all_names_free(),
-        "a cut does not release committed names"
-    );
     assert_eq!(Arc::strong_count(&fleet), 1);
     assert!(fleet.join_children().is_empty(), "drop consumes every join");
 }
@@ -193,10 +189,6 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         assert!(!root.is_live());
         assert!(root.say("too late").is_err());
     }
-    assert!(
-        !fleet.exarchate.all_names_free(),
-        "the cut roots are still open on disk"
-    );
     assert_eq!(Arc::strong_count(&fleet), 1);
     assert!(fleet.join_children().is_empty(), "end consumes every join");
 }

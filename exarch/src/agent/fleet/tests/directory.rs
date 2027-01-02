@@ -14,18 +14,15 @@ const STARTER: crate::record::AgentId = crate::agent::build::FIRST_ID;
 #[test]
 fn a_reserved_name_counts_construction_until_it_is_dropped() {
     let fleet = Fleet::for_test();
-    assert!(fleet.exarchate.all_names_free());
+    assert!(fleet.exarchate.nothing_reserved());
     let name = fleet.exarchate.name("building").unwrap();
     assert_eq!(name.name(), "building");
-    assert!(!fleet.exarchate.all_names_free());
+    assert!(!fleet.exarchate.nothing_reserved());
     assert_eq!(fleet.exarchate.living(), [STARTER]);
     assert!(fleet.exarchate.named("building").is_err());
-    assert_eq!(
-        fleet.exarchate.name("building").err(),
-        Some(AgentFailure::NameTaken("building".into()))
-    );
+    assert!(fleet.exarchate.name("building").is_err());
     drop(name);
-    assert!(fleet.exarchate.all_names_free());
+    assert!(fleet.exarchate.nothing_reserved());
     assert!(fleet.exarchate.name("building").is_ok());
 }
 
@@ -57,7 +54,7 @@ fn malformed_names_leave_no_reservation() {
             ),
             "invalid name {name:?} must be refused"
         );
-        assert!(fleet.exarchate.all_names_free());
+        assert!(fleet.exarchate.nothing_reserved());
     }
     let name = fleet.exarchate.name("Ab_9-abcdefghijklmnopqrs").unwrap();
     assert_eq!(name.name().len(), 24);
@@ -88,52 +85,48 @@ fn racing_reservations_have_exactly_one_owner() {
     assert_eq!(names.iter().filter(|name| name.is_ok()).count(), 1);
     assert_eq!(
         names.iter().find_map(|name| name.as_ref().err()),
-        Some(&AgentFailure::NameTaken("contended".into()))
+        Some(&AgentFailure::NameTaken(
+            "`contended` is taken, by an agent that is at work; choose another name".into()
+        ))
     );
     drop(names);
     assert!(fleet.exarchate.name("contended").is_ok());
 }
 
+/// Neither its close nor the end of its owner frees a name, and the refusal offers the asker
+/// only what the asker can do.
 #[test]
-fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
+fn a_name_is_never_freed() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
-    assert_eq!(roster::listing(&fleet).len(), 3);
+    let told = |asker: Option<&TestAgent>| {
+        let asker = asker.map(|asker| asker.id());
+        let refused = fleet.exarchate.reserve(Some("child"), asker).unwrap();
+        refused.err().expect("the name is taken").to_string()
+    };
+    let taken = "`child` is taken, by an agent that";
+    assert_eq!(
+        told(Some(&root)),
+        format!("{taken} is at work; post to it to go on with it, or choose another name")
+    );
+    assert_eq!(
+        told(None),
+        format!("{taken} is at work; `/focus child` shows it, or choose another name")
+    );
+    // After the person's dismissal not even its parent may wake it.
+    child.act(crate::exarchate::UserAction::Dismiss).unwrap();
+    assert_eq!(
+        told(Some(&root)),
+        format!("{taken} was dismissed; choose another name")
+    );
     child.mailbox.close(Cause::Ended).unwrap();
-    assert!(fleet.exarchate.emitter(child.id()).is_synced());
-    assert!(fleet.exarchate.named("child").is_err());
-    assert_eq!(roster::listing(&fleet).len(), 2);
-    assert_eq!(fleet.exarchate.living(), [STARTER, root.id()]);
-    assert!(!fleet.exarchate.all_names_free());
-    assert_eq!(
-        fleet.exarchate.name("child").err(),
-        Some(AgentFailure::NameTaken("child".into()))
-    );
     drop(child);
-    assert!(fleet.exarchate.name("child").is_ok());
-}
-
-#[test]
-fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
-    let fleet = Fleet::for_test();
-    let owner = agent(&fleet, "reused", None);
-    let retained = AgentAddress::clone(&owner);
-    owner.mailbox.close(Cause::Ended).unwrap();
-    drop(owner);
-    assert!(!retained.is_live());
-    assert!(fleet.exarchate.all_names_free());
-    let replacement = agent(&fleet, "reused", None);
-    assert_ne!(retained.id(), replacement.id());
-    drop(retained);
+    assert!(fleet.exarchate.named("child").is_err());
     assert_eq!(
-        fleet.exarchate.named("reused").unwrap().id(),
-        replacement.id()
+        told(None),
+        format!("{taken} has ended; choose another name")
     );
-    assert!(matches!(
-        fleet.exarchate.name("reused"),
-        Err(AgentFailure::NameTaken(_))
-    ));
 }
 
 #[test]

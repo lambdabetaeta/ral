@@ -274,7 +274,8 @@ impl Actor {
     /// stands. Return the child's mailbox and its slice of the line, or why it is over.
     pub(crate) fn birth(
         &self,
-        (name, child): (NameReservation, Arc<AgentIdentity>),
+        // Held until the line that bears the name is written.
+        (_name, child): (NameReservation, Arc<AgentIdentity>),
         started: Started,
         kind: BirthKind,
         system: String,
@@ -310,7 +311,7 @@ impl Actor {
             born
         };
         let address = AgentAddress::new(child, Arc::clone(self.exarchate()));
-        Ok(Ok((AgentMailbox::of(address, name), born)))
+        Ok(Ok((AgentMailbox::of(address), born)))
     }
 
     /// The newest of its helpers in this epoch that bears `name`, ended ones too.
@@ -471,7 +472,9 @@ impl AgentMailbox {
             let mail = guard.view(&self.who)?.mail();
             let answers = self.parent().is_some() && mail.answering().is_some();
             let refused = if answers {
-                Some("Cannot clear while answering a parent request. Finish or stop the job, or /dismiss the agent.".into())
+                Some(
+                    "Cannot clear while answering a parent request. Finish or stop the job.".into(),
+                )
             } else {
                 let over = within.poll().err();
                 over.map(|over| format!("cannot clear: {}", AgentFailure::OverFirst(over.cause)))

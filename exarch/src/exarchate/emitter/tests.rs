@@ -268,7 +268,6 @@ fn a_close_detaches_but_its_line_still_certifies() {
     let close = closed.commits.into_iter().next().unwrap();
     assert_eq!(child.closed_at(), Some(close.number()));
     assert!(matches!(child.admit(), Err(Unavailable::Ended)));
-    assert!(!exarchate.releasable(id));
     child.transient(Transient::Boundary);
     assert_eq!(
         writes(&exarchate, id),
@@ -276,7 +275,6 @@ fn a_close_detaches_but_its_line_still_certifies() {
         "a closed agent tells nothing"
     );
     exarchate.certify(close.number()).unwrap();
-    assert!(exarchate.releasable(id));
     let certified = exarchate.live().look(|state| state.cursors.certified);
     assert_eq!(certified.commit, close.number());
 }

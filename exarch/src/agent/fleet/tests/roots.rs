@@ -29,10 +29,6 @@ fn an_exarchate_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
     assert!(fleet.exarchate.roots().is_empty());
     drop((root, child, other));
     assert_eq!(fleet.exarchate.written().unwrap(), before);
-    assert!(
-        !fleet.exarchate.all_names_free(),
-        "teardown cannot reclaim cut names"
-    );
 }
 
 /// Adopt a root whose thread runs `body`, once it has let its owner go.

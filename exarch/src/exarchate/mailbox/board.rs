@@ -13,16 +13,16 @@ use crate::record::{
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Guard<'_> {
+    /// Whether a post of `author`'s may tag `agent`.
+    pub(in crate::exarchate) fn may_tag(&self, author: AgentId, agent: AgentId) -> bool {
+        (self.live_agent(agent)).is_ok_and(|live| live.attached && !live.who.listens())
+            && self.log.pre(now_unix_ms()).may_wake(author, agent)
+    }
+
     /// The agents that a post of `author`'s may tag, by name.
     fn taggable(&self, author: AgentId) -> BTreeMap<String, AgentId> {
-        let pre = self.log.pre(now_unix_ms());
         (self.live_agents.iter())
-            .filter(|&(&id, live)| {
-                live.attached
-                    && !live.who.listens()
-                    && self.live_agent(id).is_ok()
-                    && pre.may_wake(author, id)
-            })
+            .filter(|&(&id, _)| self.may_tag(author, id))
             .map(|(&id, live)| (live.who.name.to_string(), id))
             .collect()
     }

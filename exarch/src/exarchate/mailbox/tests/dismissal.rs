@@ -207,10 +207,10 @@ fn a_birth_that_a_dismissal_overtakes_is_not_written() {
     assert!(within.is_cancelled());
     let exarchate = address.exarchate();
     let before = exarchate.written().unwrap();
-    let id = exarchate.allocate().unwrap();
+    let name = exarchate.name("third").unwrap();
+    let id = name.id();
     let returns = ReportsTo::Human { returns: false };
     let who = identity(id, "third", SessionScope::default().child(), returns);
-    let name = exarchate.hold_name(id, &who.name);
     let born = offered.take_by(|owner, command| {
         let kind = BirthKind::New { command };
         let system = "system".into();

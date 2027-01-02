@@ -962,6 +962,12 @@ impl Log {
         self.ledger.waits(agent)
     }
 
+    /// The newest agent that was born with `name`, ended ones too.
+    pub(crate) fn bearer(&self, name: &str) -> Option<AgentId> {
+        (self.forest().iter().rev())
+            .find_map(|(id, _)| (&*self.control(id)?.name == name).then_some(id))
+    }
+
     /// The newest helper of `parent`'s epoch that bears `name`, ended ones too.
     pub(crate) fn helper_of(&self, parent: AgentId, name: &str) -> Option<AgentId> {
         let epoch = self.node(parent)?.epoch;

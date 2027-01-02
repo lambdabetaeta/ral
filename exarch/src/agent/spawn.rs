@@ -264,7 +264,7 @@ pub(crate) fn admitted(
         return Err(agent_failure(AgentFailure::NoFuel));
     }
     let provider = chosen(by, model)?;
-    let name = (by.fleet.exarchate.reserve(Some(name)))
+    let name = (by.fleet.exarchate.reserve(Some(name), Some(by.actor.id())))
         .map_err(|why| recording(&why))?
         .map_err(agent_failure)?;
     Ok((name, provider))
@@ -315,7 +315,7 @@ pub(super) fn human_child(
 ) -> Result<(), Unavailable> {
     let prepared = fleet
         .exarchate
-        .reserve(requested)?
+        .reserve(requested, None)?
         .map_err(agent_failure)
         .and_then(|name| {
             let origin = fleet.launch.recipe().fresh(RecordedGrants::default(), true);
