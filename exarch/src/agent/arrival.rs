@@ -1,7 +1,7 @@
 //! Admitting an offered input before committing what it becomes.
 
 use crate::agent::EngineState;
-use crate::exarchate::{PostDetail, completion_display};
+use crate::exarchate::PostDetail;
 use crate::record::{
     Authored, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, UserMessage, ViewEvent,
     Voice, joined,
@@ -69,11 +69,7 @@ fn admit(
         Sender::Wakeup { .. } => Voice::Wakeup,
         Sender::Command(_) => return None,
     };
-    let shown = extra.and_then(|extra| match extra {
-        PostDetail::Done(done) => Some(completion_display(done.clone())),
-        PostDetail::Ended(_) => extra.ended(),
-    });
-    Some((shown, Prompt { text, voice }))
+    Some((extra.map(PostDetail::row), Prompt { text, voice }))
 }
 
 #[cfg(test)]

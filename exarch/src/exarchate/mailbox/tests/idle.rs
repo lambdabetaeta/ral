@@ -150,20 +150,6 @@ fn a_look_that_is_asked_for_loses_to_a_message() {
     assert!(matches!(root.next(), Next::Take { .. }));
 }
 
-/// A helper as any other.
-#[test]
-fn a_quiesced_agent_is_woken_by_its_shell() {
-    let (_dir, root) = mailbox();
-    let mut helper = helper_of(&root, "task", LATER);
-    // Its task is taken, so that it quiesces.
-    let mut offered = helper.drain().unwrap();
-    let _ = offered.take(FollowUp::Nothing, Vec::new(), None).unwrap();
-    drop(offered);
-    helper.address().post_note();
-    assert!(!dissolves(&root));
-    assert!(matches!(helper.next(), Next::Take { .. }));
-}
-
 #[test]
 fn a_lost_shell_wakes_an_agent_once_and_only_where_it_may_and_jobs_ran() {
     let (_dir, mut root) = mailbox();

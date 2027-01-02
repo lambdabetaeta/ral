@@ -958,11 +958,13 @@ impl LineEffect {
                     (state.mail.step_local(pre.number, parent, &settled))
                         .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))?;
                 }
-                state.mail.pay(pre.number, parent, status.clone());
-                let replied = matches!(status, Status::Replied(_));
-                if parent.is_some() && !matches!(status, Status::Stopped) {
+                // A helper's wakeups, booked and pending, go with its debt, unless it was only stopped.
+                let retires = parent.is_some() && !matches!(status, Status::Stopped);
+                state.mail.pay(pre.number, retires, status.clone());
+                if retires {
                     state.schedules.clear();
                 }
+                let replied = matches!(status, Status::Replied(_));
                 self.posting = *posting;
                 self.report(pre, "payment", *agent, report.as_ref(), replied)
             }

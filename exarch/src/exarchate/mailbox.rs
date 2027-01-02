@@ -3,7 +3,7 @@
 use super::emitter::Emitter;
 use super::live_agent::{LiveAgent, View};
 use super::name::NameReservation;
-use super::{Exarchate, Guard};
+use super::{Exarchate, Guard, completion_display};
 use crate::record::{AgentId, Cause, Commit, LocalRow, NonEmpty, SideRow, Unavailable, ViewEvent};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
@@ -39,11 +39,11 @@ pub(crate) enum PostDetail {
 }
 
 impl PostDetail {
-    /// The row of [`Self::Ended`].
-    pub(crate) fn ended(&self) -> Option<ViewEvent> {
+    /// The row that is shown as the post is taken up.
+    pub(crate) fn row(&self) -> ViewEvent {
         match self {
-            Self::Done(_) => None,
-            Self::Ended(row) => Some(row.clone()),
+            Self::Ended(row) => row.clone(),
+            Self::Done(done) => completion_display(done.clone()),
         }
     }
 }

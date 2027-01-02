@@ -1,7 +1,7 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
 use super::mailbox::{AgentIdentity, PostDetail, waiting};
-use super::post::{Source, completion_display};
+use super::post::Source;
 use crate::provider::ModelSelection;
 use crate::record::{
     AgentId, Brief, ControlState, Listening, Log, Mail, Model, Node, Pins, PostId, Schedules,
@@ -55,7 +55,11 @@ pub(super) struct LiveAgent {
     pub(super) look: bool,
     /// When quiescence is to end by itself.
     pub(super) wake: Option<Instant>,
+    /// When it quiesced last.
     pub(super) since: Instant,
+    /// When its idle limit was last held by anything but its own work: a command in its shell, or
+    /// a helper that has closed.
+    pub(super) used: Instant,
     started: Instant,
 }
 
@@ -89,6 +93,7 @@ impl LiveAgent {
             look: false,
             wake: None,
             since: Instant::now(),
+            used: Instant::now(),
             started: Instant::now(),
         }
     }
@@ -96,9 +101,7 @@ impl LiveAgent {
     /// Move on to the next shell, which knows nothing of the IDs in the endings still to be told.
     pub(super) fn change_shell(&mut self) -> u64 {
         for extra in self.extras.values_mut() {
-            if let PostDetail::Done(done) = extra {
-                *extra = PostDetail::Ended(completion_display(done.clone()));
-            }
+            *extra = PostDetail::Ended(extra.row());
         }
         self.generation += 1;
         self.generation

@@ -256,7 +256,7 @@ impl Actor {
             return;
         }
         if let Ok(live) = guard.live_agent_mut(self.id()) {
-            (live.background, live.since) = (false, Instant::now());
+            (live.background, live.used) = (false, Instant::now());
         }
         if wakes && guard.job(self.id()).is_none() {
             let size = Some(POST_WEIGHT);

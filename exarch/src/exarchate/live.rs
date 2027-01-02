@@ -212,7 +212,9 @@ impl LiveStates {
                 }
             }
             Transient::ShellSilent(silent) => {
-                self.touch(agent, now).vitals.silent = silent.then_some(now);
+                let vitals = &mut self.touch(agent, now).vitals;
+                // A silent link that then ends has been silent all along.
+                vitals.silent = silent.then(|| vitals.silent.unwrap_or(now));
             }
             Transient::Boundary => self.touch(agent, now).cut(),
             Transient::Died {

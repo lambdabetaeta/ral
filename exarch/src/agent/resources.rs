@@ -11,15 +11,14 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::{Body, EngineState};
+use crate::app::now_unix_ms;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::clock::hms;
 use crate::exarchate::AgentAddress;
 use crate::exarchate::IdleLimit;
 use crate::record::Schedule;
-use crate::schedule::unix_ms;
 use crate::shell_eval;
-use jiff::Timestamp;
 use ral_core::carrier::WaitError;
 use ral_core::process::Scope;
 use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
@@ -148,7 +147,7 @@ fn resource_rows(
         ));
     }
 
-    let now = unix_ms(Timestamp::now());
+    let now = now_unix_ms();
     let timer = |(label, schedule): (&str, &Schedule)| {
         let next = hms(schedule.next_unix_ms.saturating_sub(now) / 1000);
         format!("`{label}`: {}, next in {next}", schedule.trigger)

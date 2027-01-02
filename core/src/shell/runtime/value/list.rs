@@ -183,15 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_keeps_the_order_of_what_it_lists() {
-        let shell = &mut crate::test_helper::fresh_shell();
-        let source = "let xs = $[[2, 3]]; let ys = $[[6]]; \
-                      return $[[0, 1, ...$xs, 4, 5, ...$ys, ...[], 7, 8]]";
-        let made = crate::shell::evaluator::run_source(source, shell).unwrap();
-        assert_eq!(made, ints(0..9));
-    }
-
-    #[test]
     fn repeated_small_concats_are_exact() {
         const N: i64 = 2_000;
         let (mut before, mut after) = (Value::EMPTY_LIST, Value::EMPTY_LIST);

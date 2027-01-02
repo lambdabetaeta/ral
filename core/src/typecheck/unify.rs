@@ -822,6 +822,10 @@ impl Unifier {
         let CompHead::Return(_, payload) = self.inspect_comp(comp) else {
             return None;
         };
+        // Without a walk of it, for a call may run a long chain of blocks.
+        if let Some(body) = self.inspect_thunk(payload) {
+            return Some(body);
+        }
         let body = self.fresh_comp();
         let thunk = self.thunk(body);
         self.unify_ty(payload, thunk).is_ok().then_some(body)

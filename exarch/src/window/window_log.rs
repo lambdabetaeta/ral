@@ -150,8 +150,8 @@ impl WindowLog {
         })
     }
 
-    /// No open job, nothing pending but changes of folders, no reply awaited, and no helper's
-    /// booking. What a listener is yet to read or be woken by is no work of its own.
+    /// No open job, nothing pending but changes of folders, and no reply awaited. What a listener
+    /// is yet to read is no work of its own.
     #[must_use]
     pub fn is_quiesced(&self, agent: AgentId) -> bool {
         let node = self.ledger.forest().get(agent);
@@ -165,7 +165,6 @@ impl WindowLog {
                     _ => false,
                 })
                 && !self.ledger.waits(agent)
-                && (listens || self.parent(agent).is_none() || control.schedules().is_empty())
         })
     }
 

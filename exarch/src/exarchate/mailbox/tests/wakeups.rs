@@ -264,34 +264,16 @@ fn a_booking_holds_a_helpers_job_open() {
     assert_eq!(job(), opened, "in the same job");
 }
 
+/// It has no answer to wait for.
 #[test]
-fn a_stopped_helpers_timer_fires() {
+fn a_timer_that_a_stop_has_left_holds_no_later_job_open() {
     let (_dir, parent) = mailbox();
-    let mut helper = helper_of(&parent, "owed", Duration::ZERO);
+    let mut helper = helper_of(&parent, "owed", WAIT);
     drop(take_with(&mut helper, FollowUp::Job));
-    let later = crate::schedule::unix_ms(Timestamp::now()) + 7_200_000;
-    book(&helper, "tick", schedule(later, None));
+    book(&helper, "tick", schedule(u64::MAX, None));
     assert!(helper.address().stop_current());
     settled(&mut helper, true);
-    helper.fire_at(ms(later)).unwrap();
-    let ((post, _), _exchange) = take(&mut helper);
-    assert!(matches!(post.sender, Sender::Wakeup { .. }));
-}
-
-#[test]
-fn a_wakeup_says_it_was_missed_only_past_a_minute() {
-    let (_dir, root) = mailbox();
-    let address = root.address().clone();
-    for (label, late) in [("prompt", 5_000), ("slept", 61_000)] {
-        book(&root, label, schedule(1_000, None));
-        root.fire_at(ms(1_000 + late)).unwrap();
-    }
-    let texts: Vec<String> = address
-        .inspect(|view| {
-            let posts = view.mail().pending();
-            posts.map(|(_, post)| post.text.clone()).collect()
-        })
-        .unwrap();
-    assert!(!texts[0].contains("missed at"), "{texts:?}");
-    assert!(texts[1].contains("missed at"), "{texts:?}");
+    helper.address().say("a word").unwrap();
+    drop(take_with(&mut helper, FollowUp::Job));
+    assert_eq!(helper.address().park_for(), None, "it settles");
 }

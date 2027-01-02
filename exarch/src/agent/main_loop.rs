@@ -266,13 +266,12 @@ impl Agent {
             if matches!(self.state, EngineState::Lost(_)) || self.body.nudges.asking() {
                 return outcome.map_err(|error| error.to_cause());
             }
-            let returns = self.address().who().returns();
             let answered = matches!(outcome, Ok(Outcome::Answered(_)));
             let Ok((must_reply, schedules, waits, has_input, pinned)) =
                 self.address().inspect(|view| {
                     (
                         view.owes() && !answered,
-                        returns && !view.schedules().is_empty(),
+                        view.owes() && !view.schedules().is_empty(),
                         view.waits(),
                         view.has_input(),
                         pinned_digest(view.pins()),

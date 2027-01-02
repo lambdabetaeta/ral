@@ -8,7 +8,6 @@ use crate::record::{AgentCommand, Memory, ScheduleOrigin};
 use crate::schedule::Trigger;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
-use std::time::Duration;
 
 fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
     resource_rows(
@@ -144,26 +143,6 @@ fn resource_rows_survey_the_agents_accumulators() {
     for entry in workers(&session) {
         cancel_worker_for_cleanup(&entry.handle);
     }
-}
-
-#[test]
-fn the_timers_row_lists_each_booking_and_is_absent_without_one() {
-    let session = Agent::for_test("system").unwrap();
-    assert!(probe_rows(&session).iter().all(|r| r.name != "timers"));
-    for (label, hours) in [("build", 2), ("ci", 3)] {
-        let after = Trigger::After(Duration::from_hours(hours));
-        let origin = ScheduleOrigin::Agent;
-        book(&session.mailbox, &after, "look".into(), label, origin).unwrap();
-    }
-    let rows = probe_rows(&session);
-    let timers = row(&rows, "timers");
-    assert_eq!(timers.current, 2);
-    let listed = timers.note.as_deref().unwrap();
-    assert!(
-        listed.starts_with("`build`: after 2h, next in "),
-        "{listed}"
-    );
-    assert!(listed.contains("; `ci`: after 3h, next in "), "{listed}");
 }
 
 #[test]

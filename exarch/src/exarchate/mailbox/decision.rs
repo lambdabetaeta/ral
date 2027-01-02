@@ -68,7 +68,7 @@ impl Guard<'_> {
         let mail = self.log.control(id).expect("a live agent").mail();
         let (posts, rows): (Vec<_>, Vec<_>) = (mail.pending())
             .filter(|(at, post)| takes && post.sender == report && !live.offered_posts.contains(at))
-            .map(|(at, _)| (at, live.extras.get(&at).and_then(PostDetail::ended)))
+            .map(|(at, _)| (at, live.extras.get(&at).map(PostDetail::row)))
             .unzip();
         if let Some(posts) = NonEmpty::collect(posts) {
             let taken = NonEmpty::one(LocalControl::Taken { posts });
@@ -399,7 +399,15 @@ impl AgentMailbox {
 
     /// End this agent and its open descendants.
     pub(crate) fn close(&self, cause: Cause, take: Option<PostId>) -> Result<(), Unavailable> {
-        let closed = self.exarchate().lock()?.write_close(self, cause, take)?;
+        let mut guard = self.exarchate().lock()?;
+        let closed = guard.write_close(self, cause, take)?;
+        // It may have held its parent's clock until now, as one that expires has not.
+        if let Some(parent) = self.who.parent_id()
+            && let Some(live) = guard.live_agents.get_mut(&parent)
+        {
+            live.used = Instant::now();
+        }
+        drop(guard);
         self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
     }
 

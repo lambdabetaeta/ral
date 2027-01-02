@@ -116,13 +116,8 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     }
     // Nothing is queued behind a bar, and no helper is owed.
     let idle = !queued && !state.log.waits(me.id);
-    // Schedules hold a returning agent's job open.
-    let scheduled = !control.schedules().is_empty()
-        && match me.reports_to {
-            ReportsTo::Human { returns, .. } => returns && mail.answering().is_some(),
-            ReportsTo::Parent { .. } => true,
-            ReportsTo::Listener(_) => false,
-        };
+    // Schedules hold the job open of a returning agent that owes its answer.
+    let scheduled = me.returns() && mail.answering().is_some() && !control.schedules().is_empty();
     let mut timeout = None;
     let mut wake_due = false;
     match (mail.job(), &me.reports_to) {
@@ -189,16 +184,16 @@ impl State {
     }
 
     /// Since when nobody in the tree of `live` is engaged or has anything to take up; `None` while
-    /// somebody is, or while an agent below it has a command running in the background.
+    /// somebody is, or while an agent below it has anything in hand or a command running in the
+    /// background.
     fn unused_since(&self, live: &LiveAgent) -> Option<Instant> {
         let tree = self.log.subtree(live.who.id).into_iter();
         tree.filter_map(|id| Some((self.log.control(id)?, self.live_agents.get(&id)?)))
             .try_fold(live.since, |latest, (control, one)| {
                 let busy = is_engaged(control)
-                    || one.active
                     || waiting(control.mail(), one).next().is_some()
-                    || one.background && one.who.id != live.who.id;
-                (!busy).then(|| latest.max(one.since))
+                    || one.who.id != live.who.id && (one.active || one.background);
+                (!busy).then(|| latest.max(one.since).max(one.used))
             })
     }
 
@@ -210,11 +205,13 @@ impl State {
 }
 
 impl Exarchate {
-    /// Since when the helper whose clock has run the longest has been unused.
+    /// Since when the helper whose clock has run the longest has been unused, of those whose own
+    /// shell runs nothing in the background.
     pub(crate) fn unused_longest(&self) -> Option<Instant> {
         let guard = self.lock().ok()?;
-        let helpers = (guard.live_agents.values())
-            .filter(|live| matches!(live.who.reports_to, ReportsTo::Parent { .. }));
+        let helpers = (guard.live_agents.values()).filter(|live| {
+            !live.background && matches!(live.who.reports_to, ReportsTo::Parent { .. })
+        });
         let longest = helpers.filter_map(|live| guard.unused_since(live)).min();
         drop(guard);
         longest
@@ -374,7 +371,7 @@ impl AgentMailbox {
             live.look = false;
             // What ran until now held the clock until now.
             if std::mem::replace(&mut live.background, background) || background {
-                live.since = Instant::now();
+                live.used = Instant::now();
             }
         }
     }

@@ -339,9 +339,9 @@ fn the_fold_says_what_the_live_exarchate_says() {
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
-/// A helper with a booking has not quiesced, though it has no job and no post.
+/// As one is left by a stop.
 #[test]
-fn a_booked_helper_is_not_quiesced() {
+fn a_helper_with_a_timer_and_no_job_is_quiesced() {
     let (main, child) = (AgentId::new(0), AgentId::new(1));
     let started = |name: &str| Started {
         name: name.into(),
@@ -400,7 +400,7 @@ fn a_booked_helper_is_not_quiesced() {
     assert!(log.is_quiesced(child));
     assert!(!log.is_quiesced(main), "a helper owes it a reply");
     let _ = read(&mut log, &booked);
-    assert!(!log.is_quiesced(child));
+    assert!(log.is_quiesced(child));
     assert_eq!(log.idle(child, 9), Duration::from_millis(9));
 }
 

@@ -178,6 +178,11 @@ impl Generator {
             while !self.is_spent(name, applied.cty)
                 && let Some(body) = self.u.counit(applied.cty)
             {
+                if self.scope.is_cancelled() {
+                    // `typecheck` refuses the unit.
+                    applied.cty = self.u.fresh_comp();
+                    break;
+                }
                 applied.cty = body;
                 applied.returned.push(Vec::new());
                 call = Call {

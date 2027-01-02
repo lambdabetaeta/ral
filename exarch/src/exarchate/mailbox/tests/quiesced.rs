@@ -170,12 +170,17 @@ fn a_helper_stays_while_one_below_it_has_a_timer() {
     assert!(matches!(helper.next(), Next::Ended));
 }
 
+/// And its limit counts from the listener's end.
 #[test]
 fn a_helper_stays_while_one_below_it_listens() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", LIMIT);
     drop(drain(&mut helper));
-    let _ear = listener_of(&helper);
+    let ear = listener_of(&helper);
     std::thread::sleep(LIMIT);
     assert_eq!(helper.address().park_for(), Some(Duration::MAX));
+    let over = Instant::now();
+    ear.close(Cause::Ended, None).unwrap();
+    assert!(matches!(helper.next(), Next::Ended));
+    assert!(over.elapsed() >= LIMIT);
 }

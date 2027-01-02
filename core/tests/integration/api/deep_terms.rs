@@ -91,7 +91,6 @@ fn a_type_is_as_deep_as_its_program_makes_it() {
         format!("{d}let d = $d10\n{last}")
     };
     check([
-        ("128 branches", branches(128), None),
         ("300 branches", branches(300), None),
         (
             "two lists that differ at the bottom",

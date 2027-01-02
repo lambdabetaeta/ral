@@ -106,6 +106,8 @@ fn a_watcher_hears_that_a_link_ends_but_nothing_of_a_dropped_transport() {
         [(); 2].map(|()| told.recv_timeout(WAIT)),
         [Ok(Hearing::Heard), Ok(Hearing::Ended)]
     );
+    let late = watched(&transport);
+    assert_eq!(late.iter().collect::<Vec<_>>(), [Hearing::Ended]);
     let (transport, _peer) = quiet();
     let told = watched(&transport);
     drop(transport);

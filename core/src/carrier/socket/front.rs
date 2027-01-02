@@ -205,6 +205,10 @@ impl SocketTransport {
     pub fn watch(&self, watch: impl Fn(Hearing) + Send + Sync + 'static) {
         let mut watching = self.line.watch.lock_ignore_poison();
         assert!(watching.is_none(), "a connection has one watcher");
+        // Latched before its reader asks for the watcher.
+        if self.disconnect_cause().is_some() {
+            return watch(Hearing::Ended);
+        }
         watch(Hearing::of(self.line.silence().is_some()));
         *watching = Some(Box::new(watch));
     }
