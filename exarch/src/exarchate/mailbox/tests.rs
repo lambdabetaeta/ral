@@ -20,6 +20,7 @@ use std::time::Duration;
 
 mod acceptance;
 mod admission;
+mod dismissal;
 mod folders;
 mod idle;
 mod jobs;

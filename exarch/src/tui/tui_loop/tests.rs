@@ -138,44 +138,6 @@ fn an_answer_goes_to_whoever_asked_and_to_no_later_picker() {
 }
 
 #[test]
-fn a_new_root_is_born_before_its_creator_dies_and_the_first_stays() {
-    let host = testkit::host(testkit::trunk(false));
-    let (mut app, _served) = app_for_host(&host);
-    let first = app.tabs.focused();
-    submit(&mut app, "/new second");
-    let named = |app: &App, name: &str| app.tabs.by_name(name, |id| app.window.lives(id));
-    until(&mut app, |app| named(app, "second").is_some());
-    let second = named(&app, "second").expect("second root was born");
-
-    app.tabs.set_focus(second);
-    submit(&mut app, "/new");
-    submit(&mut app, "/dismiss");
-    let mut new_root = None;
-    hear_until(&mut app, |app, event| match event {
-        WindowEvent::Born(id) if app.window.log().parent(*id).is_none() => {
-            new_root = Some(*id);
-            false
-        }
-        event if died(event, second) => {
-            assert!(
-                new_root.is_some(),
-                "the new root's birth precedes its creator's death"
-            );
-            true
-        }
-        _ => false,
-    });
-    let new_root = new_root.expect("/new launched a root");
-    assert!(app.window.lives(new_root));
-
-    app.tabs.set_focus(new_root);
-    submit(&mut app, "/dismiss");
-    hear_until(&mut app, |_, event| died(event, new_root));
-    assert!(app.window.lives(first));
-    assert_eq!(host.end(), [] as [String; 0]);
-}
-
-#[test]
 fn stop_typed_does_what_escape_does() {
     let (mut app, _served, mut root) = crate::tui::app::tests::app();
     let id = root.id();
@@ -333,7 +295,8 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     until(&mut app, |app| named(app).is_some());
     let second = named(&app).expect("second root was born");
     app.tabs.set_focus(second);
-    submit(&mut app, "/dismiss");
+    let second_root = host.fleet().exarchate.address(second).unwrap();
+    second_root.close_for_test();
     let mut closed = None;
     hear_until(&mut app, |app, event| {
         match event {

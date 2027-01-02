@@ -274,7 +274,7 @@ fn a_listener_reaches_no_other_agent_nor_is_it_reached() {
 }
 
 #[test]
-fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it_and_dismiss_it() {
+fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it() {
     let (go, wait) = mpsc::channel::<()>();
     let held = calls(&["to-string 'x'"]).meanwhile(move || wait.recv().unwrap());
     let script = ["read"; 6]
@@ -298,8 +298,6 @@ fn a_flood_leaves_one_lot_unread_and_a_person_can_stop_it_and_dismiss_it() {
     go.send(()).unwrap();
     until(|| (answers(&ear) > 1 && job(&ear).is_none()).then_some(()));
     assert!(ear.is_live(), "Esc ends the exchange, not the listening");
-    ear.act(UserAction::Command(AgentCommand::Dismiss)).unwrap();
-    until(|| (!ear.is_live()).then_some(()));
 }
 
 #[test]
@@ -334,12 +332,11 @@ fn a_persons_pictures_and_the_events_beside_them_are_read_apart() {
 }
 
 #[test]
-fn a_dismissal_drops_a_look_that_the_server_holds() {
-    let (mut root, mut peer, ear) = chat(Script::new());
+fn a_listeners_end_drops_a_look_that_the_server_holds() {
+    let (_root, mut peer, ear) = chat(Script::new());
     peer.stay();
     requests(&mut peer, 1);
-    run(&mut root, "exarch-agents `dismiss 'chat'");
-    until(|| (!ear.is_live()).then_some(()));
+    close(&ear);
     // The server is free again only once the listener has closed its connection.
     let address = peer.url.trim_start_matches("http://").to_owned();
     let mut next = std::net::TcpStream::connect(address).unwrap();
@@ -520,7 +517,7 @@ fn a_blown_fuse_leaves_events_and_wakeups_unread_until_a_person_speaks_or_clears
     chat.act(UserAction::Command(AgentCommand::Clear)).unwrap();
     quiesced(&chat, 7);
     assert_eq!(unread(&chat), Vec::<String>::new());
-    dismiss(&chat);
+    close(&chat);
 }
 
 #[test]
@@ -534,12 +531,10 @@ fn a_fuse_that_an_answer_cut_by_esc_blows_is_told_of() {
     ear.launch();
     chat.hear("EVENT".into(), Some("c1".into())).unwrap();
     until(|| (notes(&chat, "all its answers") == 1).then_some(()));
-    dismiss(&chat);
+    close(&chat);
 }
 
-fn dismiss(agent: &AgentAddress) {
-    agent
-        .act(UserAction::Command(AgentCommand::Dismiss))
-        .unwrap();
+fn close(agent: &AgentAddress) {
+    agent.close_for_test();
     until(|| (!agent.is_live()).then_some(()));
 }

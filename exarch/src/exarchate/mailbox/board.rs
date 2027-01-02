@@ -13,11 +13,15 @@ use crate::record::{
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Guard<'_> {
-    /// The agents that a post may tag, by name.
-    fn taggable(&self) -> BTreeMap<String, AgentId> {
+    /// The agents that a post of `author`'s may tag, by name.
+    fn taggable(&self, author: AgentId) -> BTreeMap<String, AgentId> {
+        let pre = self.log.pre(now_unix_ms());
         (self.live_agents.iter())
             .filter(|&(&id, live)| {
-                live.attached && !live.who.listens() && self.live_agent(id).is_ok()
+                live.attached
+                    && !live.who.listens()
+                    && self.live_agent(id).is_ok()
+                    && pre.may_wake(author, id)
             })
             .map(|(&id, live)| (live.who.name.to_string(), id))
             .collect()
@@ -32,7 +36,7 @@ impl Actor {
         let (mentions, answers) = {
             let guard = self.exarchate().lock()?;
             let _ = self.stands(&guard)?;
-            let taggable = guard.taggable();
+            let taggable = guard.taggable(self.id());
             let mentions: BTreeMap<_, _> = (names.into_iter())
                 .map(|name| match taggable.get(&name) {
                     Some(&id) => Ok((name, id)),

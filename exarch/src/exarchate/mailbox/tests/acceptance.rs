@@ -40,7 +40,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     for round in 0..4 {
         address.say(&format!("first {round}")).unwrap();
         address
-            .act(UserAction::Command(AgentCommand::Resources))
+            .act(UserAction::Command(AgentCommand::Status))
             .unwrap();
         address
             .act(UserAction::Command(AgentCommand::Model(pick.clone())))
@@ -137,13 +137,15 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
     let child = helper_of(&parent, "pending", WAIT);
     let helper = child.address();
     journal.before_sync(|| Err(std::io::Error::other("dismissal sync failed")));
-    let result = parent.dismiss(helper.id(), |_| row("dismiss"));
+    let within = SessionScope::default();
+    let result = parent.dismiss(helper.id(), |_| row("dismiss"), &within);
     assert!(matches!(
         result,
         Err(DismissError::Uncertified(Unavailable::Failed(_)))
     ));
     assert!(!helper.is_live());
-    assert!(journal_of(helper).closed_at().is_some());
+    let dismissed = helper.inspect(|view| view.mail().is_dismissed());
+    assert!(dismissed.unwrap());
     assert!(actor.inspect(|_| ()).is_ok());
 }
 
@@ -259,7 +261,7 @@ fn an_ended_exarchate_attaches_nothing_and_a_failed_one_says_why() {
 }
 
 /// A `/new` of `first`'s: an agent that can be closed.
-fn opened(first: &mut AgentMailbox, home: ScopeNode) -> AgentMailbox {
+pub(super) fn opened(first: &mut AgentMailbox, home: ScopeNode) -> AgentMailbox {
     let exarchate = first.address().exarchate().clone();
     let open = AgentCommand::New { name: None };
     let _ = first.address().act(UserAction::Command(open)).unwrap();
@@ -289,20 +291,17 @@ fn opened(first: &mut AgentMailbox, home: ScopeNode) -> AgentMailbox {
 }
 
 /// Ends a life above the given newborn.
-type Act = fn(&mut AgentMailbox, &mut AgentLog, &AgentAddress);
+type Act = fn(&mut AgentMailbox, &mut AgentLog);
 
 /// The newborn is closed on the ending's line, which is certified before any
 /// scope it ends is cancelled.
 #[test]
 fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
-    let acts: [(&str, Act); 4] = [
-        ("close", |root, _, _| {
-            root.close(Cause::Ended, None).unwrap();
+    let acts: [(&str, Act); 3] = [
+        ("close", |root, _| {
+            root.close(Cause::Ended).unwrap();
         }),
-        ("dismiss", |root, _, child| {
-            assert!(root.dismiss(child.id(), |_| row("dismiss")).unwrap());
-        }),
-        ("clear", |root, log, _| {
+        ("clear", |root, log| {
             let rewrite = AgentCommand::Clear;
             let _ = root.address().act(UserAction::Command(rewrite)).unwrap();
             let Next::Command { mut offered, .. } = root.next() else {
@@ -312,7 +311,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
                 .take_by(|owner, command| owner.clear(command, log, &SessionScope::default()));
             assert!(cleared.unwrap().is_some());
         }),
-        ("rebind", |root, log, _| {
+        ("rebind", |root, log| {
             let _ = root.rebound("rebound".into(), log).unwrap();
         }),
     ];
@@ -343,7 +342,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         } else {
             journal.before_sync(early);
         }
-        act(&mut root, &mut log, &above);
+        act(&mut root, &mut log);
         let line = closed(&above);
         assert!(line.is_some(), "{label}");
         assert_eq!(closed(&under), line, "{label} closes both on one line");

@@ -126,10 +126,7 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
 fn a_window_attached_later_counts_who_had_ended() {
     let (_first, served, root, fleet) = app_in_fleet();
     let child = test_agent(&fleet, "kid", Some(&root.mailbox)).unwrap();
-    child
-        .mailbox
-        .close(crate::record::Cause::Ended, None)
-        .unwrap();
+    child.mailbox.close(crate::record::Cause::Ended).unwrap();
     assert_eq!(open(&served).ended(), 1);
 }
 
@@ -396,7 +393,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let job = app.window.log().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
-                .act(UserAction::Command(AgentCommand::Resources))
+                .act(UserAction::Command(AgentCommand::Status))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.log().recallable(id).len() == 2);
@@ -411,7 +408,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 root_handle.is_live() && child_handle.is_live(),
                 "Stop ends no lives"
             );
-            assert_eq!(focused.queued(), ["/resources"]);
+            assert_eq!(focused.queued(), ["/status"]);
             let recalled = app.prompt_state.prompt_text();
             ["one", "two\n界", "unfinished draft"]
                 .iter()
@@ -432,7 +429,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             };
             assert!(matches!(
                 offered.take(FollowUp::Nothing, vec![], None).unwrap(),
-                Some((_, OfferedItem::Command(_, AgentCommand::Resources)))
+                Some((_, OfferedItem::Command(_, AgentCommand::Status)))
             ));
             drop(offered);
             until(&mut app, |app| app.window.log().is_quiesced(id));
@@ -876,9 +873,7 @@ fn up_takes_back_a_prompt_that_the_window_has_not_yet_seen_queued() {
 fn a_tab_takes_input_until_it_has_heard_of_its_close() {
     let (mut app, _served, root) = app();
     let id = root.id();
-    root.mailbox
-        .close(crate::record::Cause::Ended, None)
-        .unwrap();
+    root.mailbox.close(crate::record::Cause::Ended).unwrap();
     let close = loop {
         let event = app.window.within(WAIT).expect("the close is told");
         if matches!(&event, WindowEvent::Slice(slice) if slice.agent() == id)
@@ -903,9 +898,7 @@ fn a_post_whose_session_is_closed_under_it_comes_back_with_a_note() {
     until(&mut app, |app| {
         app.window.log().recallable(id) == ["too late"]
     });
-    root.mailbox
-        .close(crate::record::Cause::Ended, None)
-        .unwrap();
+    root.mailbox.close(crate::record::Cause::Ended).unwrap();
     until(&mut app, |app| app.prompt_state.prompt_text() == "too late");
     let focused = app.tabs.focused();
     let shown = text(&mut app, focused);

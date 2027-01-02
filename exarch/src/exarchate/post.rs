@@ -32,11 +32,10 @@ impl Source {
                 AgentCommand::New { .. }
                 | AgentCommand::Branch { .. }
                 | AgentCommand::Context
-                | AgentCommand::Resources => Self::ContextRead,
-                AgentCommand::Clear
-                | AgentCommand::Rewind(_)
-                | AgentCommand::Dismiss
-                | AgentCommand::Folder(_) => Self::ContextRewrite,
+                | AgentCommand::Status => Self::ContextRead,
+                AgentCommand::Clear | AgentCommand::Rewind(_) | AgentCommand::Folder(_) => {
+                    Self::ContextRewrite
+                }
             },
         }
     }

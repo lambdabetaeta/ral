@@ -8,8 +8,8 @@ use self::driver::{Action, Child, Fixture};
 use crate::app::{BOARD, ExarchateLock};
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
-    AgentCommand, AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded,
-    SeedKind, Sender, Status, ToolResult, Transcript, read_last_line, recover,
+    AgentCommand, AgentId, Cause, Control, Cursor, Decision, Dismisser, Life, Line, RECORD, Record,
+    Recorded, SeedKind, Sender, Status, ToolResult, Transcript, read_last_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
@@ -564,9 +564,14 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
                     ..
                 }),
             ) => *target == first && *parent == ROOT,
-            (Point::DismissCommitted, Line::Decision(Decision::Dismiss { actor, helper, .. })) => {
-                *actor == ROOT && *helper == second
-            }
+            (
+                Point::DismissCommitted,
+                Line::Decision(Decision::Dismiss {
+                    by: Dismisser::Agent { agent, .. },
+                    target,
+                    ..
+                }),
+            ) => *agent == ROOT && *target == second,
             _ => false,
         };
         assert!(holds, "{point:?}: {line:?}");

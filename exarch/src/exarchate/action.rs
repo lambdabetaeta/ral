@@ -5,8 +5,8 @@
 use super::{AgentAddress, mailbox::waiting};
 use super::{Exarchate, State};
 use crate::record::{
-    AgentCommand, AgentId, ControlState, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, Proposal, Sender, Token, Unavailable, UserMessage,
+    AgentCommand, AgentId, ControlState, Dismisser, JobId, Lineage, LocalControl, LocalPost,
+    LocalRow, LocalSender, NonEmpty, PostId, Proposal, Sender, Token, Unavailable, UserMessage,
 };
 #[cfg(test)]
 use crate::record::{listed, said};
@@ -31,6 +31,8 @@ pub(crate) enum UserAction {
     /// Stop the job the window saw, or, where it saw none, the command in
     /// hand; and take them back.
     Stop(Option<JobId>),
+    /// Have the agent and all below it do nothing until they are woken.
+    Dismiss,
     /// The person's answer to the change of a config file that the agent asked for in `line`.
     Answer {
         line: u64,
@@ -45,6 +47,7 @@ impl fmt::Display for UserAction {
             Self::Command(command) => command.fmt(f),
             Self::Recall => f.write_str("taking queued prompts back"),
             Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
+            Self::Dismiss => f.write_str("/dismiss"),
             Self::Answer { yes: true, .. } => f.write_str("your yes to a change of the config"),
             Self::Answer { yes: false, .. } => f.write_str("your no to a change of the config"),
         }
@@ -80,6 +83,13 @@ pub(crate) enum Declined {
     /// No prompt is queued.
     #[error("no prompt is queued; nothing was taken back")]
     Nothing,
+    #[error(
+        "{0} is the session's first agent, and stays: /clear starts it afresh, and /quit ends the \
+         session, which `--resume` takes up again"
+    )]
+    First(Arc<str>),
+    #[error("`{0}` was dismissed: write to it to wake it")]
+    Dismissed(Arc<str>),
     #[error("that change was answered already, or another took its place; nothing was done")]
     Answered,
     #[error(
@@ -125,15 +135,29 @@ impl Exarchate {
         if guard.void.get(&window).is_some_and(|&void| number <= void) {
             return Ok(None);
         }
-        let _ = guard.live_agent(agent).map_err(declined)?;
+        let name = Arc::clone(&guard.live_agent(agent).map_err(declined)?.who.name);
         let does = match action {
             UserAction::Post(message) => {
                 guard.takes(agent, message.pictures.len())?;
                 vec![posted(LocalSender::Human, message)]
             }
+            UserAction::Command(_) if guard.is_dismissed(agent) => {
+                return Err(Declined::Dismissed(name));
+            }
             UserAction::Command(command) => {
                 let text = command.to_string();
                 vec![posted(LocalSender::Command(command), text)]
+            }
+            UserAction::Dismiss => {
+                if guard.log.node(agent).map(|node| node.lineage) == Some(Lineage::Start) {
+                    return Err(Declined::First(name));
+                }
+                let by = Dismisser::Person {
+                    window,
+                    action: number,
+                };
+                let (line, _) = guard.dismiss(by, agent).map_err(declined)?;
+                return Ok(Some(line));
             }
             UserAction::Recall => {
                 vec![guard.withdrawal(agent).ok_or(Declined::Nothing)?]

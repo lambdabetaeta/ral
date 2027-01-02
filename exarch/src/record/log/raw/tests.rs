@@ -252,10 +252,9 @@ fn local_rows() -> Vec<LocalRow> {
             name: Some("other".into()),
         },
         AgentCommand::Context,
-        AgentCommand::Resources,
+        AgentCommand::Status,
         AgentCommand::Clear,
         AgentCommand::Rewind(3),
-        AgentCommand::Dismiss,
         AgentCommand::Model(PickByName {
             account: "openrouter".into(),
             model: "m".into(),
@@ -746,15 +745,25 @@ fn decisions() -> Vec<Decision> {
         Decision::Close {
             target: id(1),
             closed: vec![id(2)],
-            taken: Some(PostId(3)),
-            withdrawn: vec![PostId(4)],
             report: Some((Cause::Ended, (id(0), "report".into()))),
         },
         Decision::Dismiss {
-            actor: id(0),
-            helper: id(1),
-            closed: vec![id(2)],
-            rows: row(),
+            by: Dismisser::Person {
+                window: "c".repeat(Token::LEN).parse().unwrap(),
+                action: 3,
+            },
+            target: id(1),
+            below: vec![id(2)],
+            report: report(),
+        },
+        Decision::Dismiss {
+            by: Dismisser::Agent {
+                agent: id(0),
+                rows: row(),
+            },
+            target: id(1),
+            below: vec![],
+            report: None,
         },
         Decision::Clear {
             owner: id(0),
@@ -895,7 +904,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             decision(r#"{"retire":{}}"#),
-            r#"field "line": tag "decision": unknown tag "retire"; expected "start_34", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+            r#"field "line": tag "decision": unknown tag "retire"; expected "start_35", "birth", "post", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
         ),
         (
             local(r#"{"record":{}}"#),

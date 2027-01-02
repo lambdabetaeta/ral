@@ -9,9 +9,9 @@ pub(super) mod build;
 use super::forest::{End, ForestDelta, Node};
 use super::{
     AgentCommand, AgentId, Audience, Cause, Control, ControlState, EnquiryAction, Forensic, Forest,
-    JobId, Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post,
+    JobId, Life, Lineage, Listening, LocalControl, LocalRow, Mail, Memory, NonEmpty, Picture, Post,
     PostId, PostingId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq, SideRow, Started,
-    Status, Transcript,
+    Status, Token, Transcript,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -169,13 +169,28 @@ impl ShellLocation {
     }
 }
 
-/// One act of the exarchate. `closed` holds the proper open descendants of the
-/// closing agent, children before their parents.
+/// Who dismisses, and what the line then bears of it: the number of a window's action, or the
+/// agent's rows.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Dismisser {
+    Person { window: Token, action: u64 },
+    Agent { agent: AgentId, rows: Vec<SideRow> },
+}
+
+impl Dismisser {
+    pub(crate) fn is_person(&self) -> bool {
+        matches!(self, Self::Person { .. })
+    }
+}
+
+/// One act of the exarchate. `closed`, or `below`, holds the proper open descendants of the
+/// agent that it is done to, children before their parents.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
     // An older log is refused at its first line, since the log bears no other number.
-    #[serde(rename = "start_34")]
+    #[serde(rename = "start_35")]
     Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
@@ -218,16 +233,16 @@ pub(crate) enum Decision {
     Close {
         target: AgentId,
         closed: Vec<AgentId>,
-        taken: Option<PostId>,
-        withdrawn: Vec<PostId>,
         /// The failure of an owed reply, and what tells the parent.
         report: Option<(Cause, (AgentId, String))>,
     },
+    /// `report` is a parent owed an answer, which hears of the person's dismissals alone, and what
+    /// it is told.
     Dismiss {
-        actor: AgentId,
-        helper: AgentId,
-        closed: Vec<AgentId>,
-        rows: Vec<SideRow>,
+        by: Dismisser,
+        target: AgentId,
+        below: Vec<AgentId>,
+        report: Option<(AgentId, String)>,
     },
     Clear {
         owner: AgentId,
@@ -339,7 +354,10 @@ impl Decision {
                 vec![*agent]
             }
             Self::Close { target, .. } => vec![*target],
-            Self::Dismiss { actor, helper, .. } => vec![*actor, *helper],
+            Self::Dismiss { by, target, .. } => match by {
+                Dismisser::Person { .. } => vec![*target],
+                Dismisser::Agent { agent, .. } => vec![*agent, *target],
+            },
             Self::Clear { owner, .. } | Self::Rebind { owner, .. } => vec![*owner],
             Self::Stage(seeds) => seeds.iter().map(|(agent, _, _)| *agent).collect(),
         }
@@ -415,29 +433,37 @@ impl Decision {
             Self::Close {
                 target,
                 closed,
-                taken: command,
-                withdrawn,
                 report,
             } => closed_rows(closed)
-                .chain(command.map(|command| (*target, taken(command))))
                 .chain(
                     report
                         .as_ref()
                         .map(|(why, _)| (*target, status_row(Status::Failed(why.clone())))),
                 )
-                .chain(withdrawn_row(*target, withdrawn))
                 .chain([(*target, Control::SessionClosed.into())])
                 .chain(report.as_ref().map(|(_, told)| report_row(*target, told)))
                 .collect(),
             Self::Dismiss {
-                actor,
-                helper,
-                closed,
-                rows,
-            } => closed_rows(closed)
-                .chain([(*helper, Control::SessionClosed.into())])
-                .chain(part(*actor, rows.iter().cloned()))
-                .collect(),
+                by,
+                target,
+                below,
+                report,
+            } => {
+                let dismissed =
+                    (below.iter().chain([target])).map(|&agent| (agent, Control::Dismissed.into()));
+                match by {
+                    Dismisser::Person { window, action } => {
+                        let (window, action) = (window.clone(), *action);
+                        std::iter::once((*target, Control::Asked { window, action }.into()))
+                            .chain(dismissed)
+                            .chain(report.as_ref().map(|told| report_row(*target, told)))
+                            .collect()
+                    }
+                    Dismisser::Agent { agent, rows } => dismissed
+                        .chain(part(*agent, rows.iter().cloned()))
+                        .collect(),
+                }
+            }
             Self::Clear {
                 owner,
                 command,
@@ -623,6 +649,19 @@ impl PreState<'_> {
         Ok(parent.filter(|_| replied || owes))
     }
 
+    /// Whether a post of `author`'s may be told to `agent`, which ends a dismissal. Only its parent
+    /// wakes one that is dismissed: not against the person's word, nor once dismissed itself.
+    pub(crate) fn may_wake(&self, author: AgentId, agent: AgentId) -> bool {
+        let life = |id| self.states.get(&id).map(|state| state.mail().life());
+        let Some(Life::Dismissed { by_person }) = life(agent) else {
+            return true;
+        };
+        let parent = (self.forest.get(agent)).and_then(|node| node.lineage.parent());
+        !by_person
+            && parent == Some(author)
+            && !matches!(life(author), Some(Life::Dismissed { .. }))
+    }
+
     fn node(&self, id: AgentId) -> Result<&Node, Refusal> {
         self.forest
             .get(id)
@@ -790,6 +829,23 @@ impl LineEffect {
         })
     }
 
+    /// Dismiss `agent`, which stays open.
+    fn dismiss(
+        &mut self,
+        pre: &PreState<'_>,
+        agent: AgentId,
+        by_person: bool,
+    ) -> Result<(), Refusal> {
+        let (node, state) = self.touch(pre, agent)?;
+        if node.lineage == Lineage::Start {
+            return Err(pre.refuse("the first agent is never dismissed"));
+        }
+        let parent = node.lineage.parent();
+        state.mail.dismiss(pre.number, parent, by_person);
+        state.proposal = None;
+        Ok(())
+    }
+
     /// Add `child` to the forest, under `root`.
     fn newborn(
         &mut self,
@@ -931,6 +987,11 @@ impl LineEffect {
                 if to.contains(from) {
                     return Err(pre.refuse("a post is not posted to its author"));
                 }
+                if let Some(asleep) = to.iter().find(|&&to| !pre.may_wake(*from, to)) {
+                    return Err(pre.refuse(format!(
+                        "agent {asleep} was dismissed, and agent {from} may not wake it"
+                    )));
+                }
                 if !rows.is_empty() {
                     let _ = self.touch(pre, *from)?;
                 }
@@ -971,55 +1032,37 @@ impl LineEffect {
             Decision::Close {
                 target,
                 closed,
-                taken,
-                withdrawn,
                 report,
             } => {
                 let _ = pre.node(*target)?;
-                let mail = pre.state(*target)?.mail();
                 pre.expect("close", "closed", closed, &pre.below(*target))?;
-                if taken.is_some_and(|id| {
-                    !matches!(
-                        mail.post(id),
-                        Some(Post {
-                            sender: Sender::Command(AgentCommand::Dismiss),
-                            ..
-                        })
-                    )
-                }) {
-                    return Err(pre.refuse(
-                        "close: field `taken` names no pending /dismiss; only a self-close takes one",
-                    ));
-                }
-                pre.accounts_for(
-                    "close",
-                    "field `taken` and field `withdrawn`",
-                    mail,
-                    taken.iter().chain(withdrawn).copied(),
-                )?;
                 self.seal_ended(pre, closed)?;
                 self.seal(pre, *target, report.as_ref().map(|(why, _)| why.clone()))?;
                 let told = report.as_ref().map(|(_, told)| told);
                 self.report(pre, "close", *target, told, false)
             }
             Decision::Dismiss {
-                actor,
-                helper,
-                closed,
-                rows: _,
+                by,
+                target,
+                below,
+                report,
             } => {
-                let epoch = pre.node(*actor)?.epoch;
-                let child = pre.node(*helper)?;
-                if child.lineage.parent() != Some(*actor) || child.birth <= epoch {
-                    return Err(pre.refuse(
-                        "dismissal needs an open direct helper born in the actor's current epoch",
-                    ));
+                let node = pre.node(*target)?;
+                if let Dismisser::Agent { agent, rows: _ } = by {
+                    let epoch = pre.node(*agent)?.epoch;
+                    if node.lineage.parent() != Some(*agent) || node.birth <= epoch {
+                        return Err(pre.refuse(
+                            "an agent dismisses only an open direct helper born in its current epoch",
+                        ));
+                    }
+                    pre.expect("dismissal", "report", report, &None)?;
+                    let _ = self.touch(pre, *agent)?;
+                } else {
+                    self.report(pre, "dismissal", *target, report.as_ref(), false)?;
                 }
-                pre.expect("dismissal", "closed", closed, &pre.below(*helper))?;
-                self.seal_ended(pre, closed)?;
-                self.seal_ended(pre, &[*helper])?;
-                let _ = self.touch(pre, *actor)?;
-                Ok(())
+                pre.expect("dismissal", "below", below, &pre.below(*target))?;
+                (below.iter().chain([target]))
+                    .try_for_each(|&agent| self.dismiss(pre, agent, by.is_person()))
             }
             Decision::Clear {
                 owner,

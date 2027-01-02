@@ -13,14 +13,14 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let _peer = peer_post(&root, "peer");
     address.say("three").unwrap();
     address
-        .act(UserAction::Command(AgentCommand::Resources))
+        .act(UserAction::Command(AgentCommand::Status))
         .unwrap();
-    assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
+    assert_eq!(address.queued(), ["one\ntwo", "three", "/status"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
     assert!(
         matches!(take(&mut root).0, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with(" peer"))
     );
-    assert!(matches!(next_command(&mut root), AgentCommand::Resources));
+    assert!(matches!(next_command(&mut root), AgentCommand::Status));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     address.post_note();
     address.say("human").unwrap();
     address
-        .act(UserAction::Command(AgentCommand::Resources))
+        .act(UserAction::Command(AgentCommand::Status))
         .unwrap();
     let Next::Command { mut offered, .. } = root.next() else {
         panic!("expected clear")
@@ -87,7 +87,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     assert_eq!(generation, Some(1));
     drop(offered);
     assert!(child_address.home().is_cancelled());
-    assert_eq!(address.queued(), ["human", "/resources"]);
+    assert_eq!(address.queued(), ["human", "/status"]);
     assert_eq!(depth(&root, Source::Surface), 0);
 }
 

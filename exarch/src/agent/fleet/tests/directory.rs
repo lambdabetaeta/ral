@@ -100,7 +100,7 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&fleet).len(), 3);
-    child.mailbox.close(Cause::Ended, None).unwrap();
+    child.mailbox.close(Cause::Ended).unwrap();
     assert!(fleet.exarchate.emitter(child.id()).is_synced());
     assert!(fleet.exarchate.named("child").is_err());
     assert_eq!(roster::listing(&fleet).len(), 2);
@@ -119,7 +119,7 @@ fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "reused", None);
     let retained = AgentAddress::clone(&owner);
-    owner.mailbox.close(Cause::Ended, None).unwrap();
+    owner.mailbox.close(Cause::Ended).unwrap();
     drop(owner);
     assert!(!retained.is_live());
     assert!(fleet.exarchate.all_names_free());

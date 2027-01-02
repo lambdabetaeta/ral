@@ -315,10 +315,10 @@ pub(crate) fn admit(
     root: impl Fn(AgentId, &Replay) -> io::Result<()>,
 ) -> io::Result<ResumeEvidence> {
     let replay = &tree.replay;
-    let roots: Vec<_> = replay.forest().open_roots().collect();
+    let roots: Vec<_> = replay.present_roots().collect();
     if options.headless && roots.len() != 1 {
         return Err(invalid(format!(
-            "a headless resume needs exactly one open agent that answers to you, not {}",
+            "a headless resume needs exactly one open agent that answers to you and was not dismissed, not {}",
             roots.len()
         )));
     }
@@ -473,7 +473,7 @@ pub(crate) fn plan(
 
     let mut seeds = Vec::new();
     if let Some((kind, text)) = &options.seed {
-        let roots: Vec<_> = draft.replay.forest().open_roots().collect();
+        let roots: Vec<_> = draft.replay.present_roots().collect();
         let wanted = roots.iter().copied().filter(|&id| match kind {
             SeedKind::Prompt => roots.first() == Some(&id),
             SeedKind::Continue => draft.replay.control(id).mail().life() == Life::Interrupted,
@@ -612,7 +612,7 @@ fn closing(draft: &Draft, id: AgentId, why: &str) -> io::Result<Line> {
     );
     draft
         .pre()
-        .close(id, None, Cause::Restarted, report)
+        .close(id, Cause::Restarted, report)
         .map(Line::Decision)
         .map_err(invalid)
 }
@@ -647,10 +647,11 @@ fn repair(draft: &mut Draft, evidence: Option<String>, id: AgentId) -> io::Resul
     })
 }
 
-/// Fire each booking that is due at `now`.
+/// Fire each booking that is due at `now`; of a dismissed agent, none.
 fn fire_due(draft: &mut Draft, now: u64, id: AgentId) -> io::Result<()> {
-    let bookings = draft.replay.control(id).schedules().iter();
-    let due: Vec<String> = bookings
+    let state = draft.replay.control(id);
+    let due: Vec<String> = (state.schedules().iter())
+        .filter(|_| !state.mail().is_dismissed())
         .filter(|(_, schedule)| schedule.next_unix_ms <= now)
         .map(|(label, _)| label.into())
         .collect();

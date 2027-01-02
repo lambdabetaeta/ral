@@ -34,6 +34,8 @@ pub(crate) enum Next<'a> {
     Wake,
     /// The exarchate asks what its shell still runs.
     Look,
+    /// The agent was dismissed: its shell is to end, and [`AgentMailbox::shell_ended`] says so.
+    EndShell,
     Settled,
     Ended,
 }
@@ -52,6 +54,7 @@ enum Step {
     /// The quiesced agent's wake deadline passed.
     Wake,
     Look,
+    EndShell,
     /// The owner's last line is to be certified before it parks.
     Certify(u64),
     Park(Option<Duration>),
@@ -69,6 +72,11 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     else {
         return Step::Ended;
     };
+    let owed = live.owed(node.last);
+    let owed = (owed > state.certified.commit).then_some(owed);
+    if live.shell_ends {
+        return owed.map_or(Step::EndShell, Step::Certify);
+    }
     let mail = control.mail();
     if let Life::Stopping(job) = mail.life() {
         return Step::Settle { job, stopped: true };
@@ -154,8 +162,7 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
         }
         _ => {}
     }
-    let owed = live.owed(node.last);
-    if owed > state.certified.commit {
+    if let Some(owed) = owed {
         Step::Certify(owed)
     } else if live.look {
         Step::Look
@@ -167,19 +174,19 @@ fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
     }
 }
 
-/// Whether an agent has a job, or something that may yet bring it one.
+/// Whether an agent has a job, or something that may yet bring it one: one that is dismissed has
+/// neither, whatever it has booked.
 fn is_engaged(control: &ControlState) -> bool {
-    control.mail().job().is_some()
-        || !control.schedules().is_empty()
-        || control.listening().is_some()
+    let may_come = !control.schedules().is_empty() || control.listening().is_some();
+    control.mail().job().is_some() || may_come && !control.mail().is_dismissed()
 }
 
 impl State {
-    /// The booking of `live` that comes first; a blown fuse holds them back.
+    /// The booking of `live` that comes first; a blown fuse holds them back, as a dismissal does.
     pub(super) fn first_booked(&self, live: &LiveAgent) -> Option<(&str, &Schedule)> {
-        let bookings = self.log.control(live.who.id)?.schedules().iter();
-        bookings
-            .filter(|_| !live.held)
+        let control = self.log.control(live.who.id)?;
+        (control.schedules().iter())
+            .filter(|_| !live.held && !control.mail().is_dismissed())
             .min_by_key(|(_, booked)| booked.next_unix_ms)
     }
 
@@ -311,6 +318,7 @@ impl AgentMailbox {
                 }
                 Step::Wake => return Next::Wake,
                 Step::Look => return Next::Look,
+                Step::EndShell => return Next::EndShell,
                 Step::Settle { job, stopped } => {
                     let live = guard.live_agents.get_mut(&me.id).expect("polled");
                     live.since = Instant::now();
@@ -333,7 +341,7 @@ impl AgentMailbox {
                     return written.map_or(Next::Ended, |()| Next::Settled);
                 }
                 Step::Expire => {
-                    if let Ok(closed) = guard.write_close(address, Cause::Ended, None) {
+                    if let Ok(closed) = guard.write_close(address, Cause::Ended) {
                         drop(guard);
                         // A failed certification has ended the exarchate.
                         let _ =
@@ -362,12 +370,14 @@ impl AgentMailbox {
     }
 
     /// As the owner quiesces: when [`Next::Wake`] is to end that, if nothing else has, and
-    /// whether its shell runs anything in the background.
+    /// whether its shell runs anything in the background. A dismissal it never ends.
     pub(crate) fn quiesced_with(&self, wake: Option<Instant>, background: bool) {
-        if let Ok(mut guard) = self.exarchate().lock()
-            && let Some(live) = guard.live_agents.get_mut(&self.id())
-        {
-            live.wake = wake;
+        let Ok(mut guard) = self.exarchate().lock() else {
+            return;
+        };
+        let dismissed = guard.is_dismissed(self.id());
+        if let Some(live) = guard.live_agents.get_mut(&self.id()) {
+            live.wake = wake.filter(|_| !dismissed);
             live.look = false;
             // What ran until now held the clock until now.
             if std::mem::replace(&mut live.background, background) || background {

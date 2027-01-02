@@ -7,7 +7,7 @@ use crate::record::context::Context;
 use crate::record::tests::post_line;
 use crate::record::{
     Birth, BirthKind, Cause, Cursor, Decision, Draft, Forensic, Ledger, LocalControl,
-    LocalTranscript, RECORD,
+    LocalTranscript, PreState, RECORD,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
@@ -263,13 +263,9 @@ fn a_close_detaches_but_its_line_still_certifies() {
     let child = exarchate.emitter(id);
     let home = scope.child();
     child.attach_for_test("helper", Some(ROOT), &home).unwrap();
-    let close = Decision::Dismiss {
-        actor: ROOT,
-        helper: id,
-        closed: Vec::new(),
-        rows: Vec::new(),
-    };
-    let close = exarchate.write(close, None).unwrap().commits.pop().unwrap();
+    let close = |pre: &PreState<'_>| pre.close(id, Cause::Ended, "closed".into());
+    let closed = exarchate.write_built(id, None, 1, close).unwrap();
+    let close = closed.commits.into_iter().next().unwrap();
     assert_eq!(child.closed_at(), Some(close.number()));
     assert!(matches!(child.admit(), Err(Unavailable::Ended)));
     assert!(!exarchate.releasable(id));

@@ -58,8 +58,8 @@ kinds! {
     }
     from_window_kind: FromWindow { Hello, NumberedAction, Sync, Accounts, Ask, Quit }
     question: Question { Models, Upstreams, Limits, Board }
-    asking: UserAction { Post, Command, Recall, Stop, Answer }
-    command: AgentCommand { New, Branch, Context, Resources, Clear, Rewind, Dismiss, Folder, Model }
+    asking: UserAction { Post, Command, Recall, Stop, Dismiss, Answer }
+    command: AgentCommand { New, Branch, Context, Status, Clear, Rewind, Folder, Model }
     to_window_kind: ToWindow {
         Greeting, Refused, LiveUpdate, Certified, Declined, Answer, Trouble, Beat, Ended,
     }
@@ -141,10 +141,11 @@ fn from_window() -> Vec<FromWindow> {
         UserAction::Recall,
         UserAction::Stop(Some(JobId::from(2))),
         UserAction::Stop(None),
+        UserAction::Dismiss,
         UserAction::Answer { line: 4, yes: true },
     ];
-    let reads = [AgentCommand::Context, AgentCommand::Resources].map(UserAction::Command);
-    let rewrites = [AgentCommand::Clear, AgentCommand::Dismiss].map(UserAction::Command);
+    let reads = [AgentCommand::Context, AgentCommand::Status].map(UserAction::Command);
+    let clear = UserAction::Command(AgentCommand::Clear);
     let changes = [
         FolderChange::Share {
             folder: "/w".into(),
@@ -156,7 +157,7 @@ fn from_window() -> Vec<FromWindow> {
         },
     ]
     .map(|change| UserAction::Command(AgentCommand::Folder(change)));
-    let actions = actions.into_iter().chain(reads).chain(rewrites);
+    let actions = actions.into_iter().chain(reads).chain([clear]);
     let actions: Vec<_> = actions.chain(changes).collect();
     all_sampled(&actions, |action| ("asking", asking(action)));
     let commands: Vec<_> = (actions.iter())

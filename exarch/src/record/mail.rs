@@ -108,10 +108,14 @@ impl Mail {
         self.status.as_ref()
     }
 
+    pub fn is_dismissed(&self) -> bool {
+        matches!(self.life, Life::Dismissed { .. })
+    }
+
     pub fn job(&self) -> Option<JobId> {
         match self.life {
             Life::Working(job) | Life::Stopping(job) => Some(job),
-            Life::Idle | Life::Interrupted => None,
+            Life::Idle | Life::Interrupted | Life::Dismissed { .. } => None,
         }
     }
 
@@ -188,9 +192,16 @@ impl Mail {
             .find_map(|(id, post)| matches!(post.sender, Sender::Server).then_some(id))
     }
 
-    /// `line` names the post.
+    /// `line` names the post. Of a dismissed agent's, what somebody asks ends the dismissal, and
+    /// what comes by itself does not.
     pub(super) fn enqueue(&mut self, line: u64, post: Post) -> Result<(), String> {
         self.name(line)?;
+        if self.is_dismissed() && is_asked(&post.sender) {
+            if !matches!(post.sender, Sender::Human | Sender::Agent { .. }) {
+                return Err("a dismissed agent takes no command and no seed".into());
+            }
+            self.life = Life::Idle;
+        }
         drop(self.pending.insert(PostId(line), post));
         Ok(())
     }
@@ -225,6 +236,18 @@ impl Mail {
         self.pending.clear();
     }
 
+    /// Dismiss: an answer owed fails, and only what came by itself is still to be read. The
+    /// person's word stands, whoever dismisses again.
+    pub(super) fn dismiss(&mut self, line: u64, parent: Option<AgentId>, by_person: bool) {
+        if self.owes(parent) {
+            self.answer(line, Status::Failed(Cause::Dismissed));
+        }
+        self.answering = None;
+        self.pending.retain(|_, post| !is_asked(&post.sender));
+        let by_person = by_person || self.life == Life::Dismissed { by_person: true };
+        self.life = Life::Dismissed { by_person };
+    }
+
     /// Start afresh, taking the `/clear` `command`.
     pub(super) fn clear_epoch(
         &mut self,
@@ -245,7 +268,7 @@ impl Mail {
             .try_for_each(|&id| self.withdraw_one(id).map(drop))
     }
 
-    /// Reopen after a restart, which fails a helper's owed reply.
+    /// Reopen after a restart, which fails a helper's owed reply and ends no dismissal.
     pub(super) fn reopen(
         &mut self,
         line: u64,
@@ -260,11 +283,13 @@ impl Mail {
         self.withdraw(imported)?;
         self.withdraw(discarded)?;
         self.answering = None;
-        self.life = if interrupted {
-            Life::Interrupted
-        } else {
-            Life::Idle
-        };
+        if !self.is_dismissed() {
+            self.life = if interrupted {
+                Life::Interrupted
+            } else {
+                Life::Idle
+            };
+        }
         self.opening_due = false;
         Ok(())
     }
@@ -286,6 +311,18 @@ impl Mail {
         self.pending
             .remove(&id)
             .ok_or_else(|| format!("post {id:?} is not pending"))
+    }
+}
+
+/// Whether somebody asks this of the agent, rather than that it comes by itself.
+fn is_asked(sender: &Sender) -> bool {
+    match sender {
+        Sender::Human | Sender::Agent { .. } | Sender::Command(_) | Sender::Seed(_) => true,
+        Sender::Report { .. }
+        | Sender::Surface
+        | Sender::Wakeup { .. }
+        | Sender::Server
+        | Sender::Answer { .. } => false,
     }
 }
 

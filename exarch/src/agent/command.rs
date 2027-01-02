@@ -10,8 +10,8 @@ use crate::failure::{AgentFailure, ContextFailure, EngineStep, RecordingFailure}
 use crate::provider::state::{self, State};
 use crate::provider::{Admission, PickByName};
 use crate::record::{
-    AgentCommand, Authored, BirthKind, Cause, FolderChange, Forensic, LocalTranscript,
-    ModelSelection, PostId, Unavailable, ViewEvent,
+    AgentCommand, Authored, BirthKind, FolderChange, Forensic, LocalTranscript, ModelSelection,
+    PostId, Unavailable, ViewEvent,
 };
 use ral_core::process::Scope;
 use ral_core::sync::LockExt as _;
@@ -20,7 +20,6 @@ use std::sync::Arc;
 /// A committed decision to apply after releasing `OfferedItems`.
 pub(super) enum Decision {
     Clear { fresh: Engine, generation: u64 },
-    Close,
     Folder(PostId, FolderChange),
 }
 
@@ -77,7 +76,7 @@ pub(super) fn take_front(
             let tail = vec![Authored::Side(ViewEvent::Readout { card }.into())];
             take(offered, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        AgentCommand::Resources => {
+        AgentCommand::Status => {
             let told = match resources::probe(body, state, fleet, offered.address(), within) {
                 Ok(card) => ViewEvent::Readout { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
@@ -125,19 +124,6 @@ pub(super) fn take_front(
                 }
                 Err(text) => refuse(offered, &mut body.log, format!("cannot clear: {text}"))?,
             }
-        }
-        AgentCommand::Dismiss => {
-            // A refusal of the line would cut the agent, so it is refused here.
-            if offered.address().id() == FIRST_ID {
-                let why = format!(
-                    "{} is the session's first agent, and stays: /clear starts it afresh, and \
-                     /quit ends the session, which `--resume` takes up again",
-                    offered.address().name()
-                );
-                return refuse(offered, &mut body.log, why).map(|()| None);
-            }
-            offered.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
-            return Ok(Some(Decision::Close));
         }
         AgentCommand::Folder(change) => {
             // One alone, so that the last to be told of the folders knows what was asked back.

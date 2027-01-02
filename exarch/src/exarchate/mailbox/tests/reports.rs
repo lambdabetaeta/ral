@@ -94,7 +94,7 @@ fn one_report_answers_every_parent_post_taken_up() {
         .unwrap();
     assert!(!owes(&address));
     assert_eq!(actor.queued_posts().len(), 1);
-    helper.close(Cause::Ended, None).unwrap();
+    helper.close(Cause::Ended).unwrap();
     assert_eq!(actor.queued_posts().len(), 1, "nothing is owed");
     assert!(actor.is_live() && sibling.address().is_live());
 }
@@ -104,7 +104,7 @@ fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
     let (_dir, mut parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", WAIT);
     let _task = take(&mut helper);
-    helper.close(Cause::Ended, None).unwrap();
+    helper.close(Cause::Ended).unwrap();
     assert!(matches!(
         helper.deliver_report(Status::Stopped),
         Err(Unavailable::Ended)
@@ -298,12 +298,7 @@ fn a_reply_tells_the_parent_once_with_its_post_and_is_paid_without_a_board() {
 
 #[test]
 fn what_comes_between_a_replys_post_and_its_line_may_leave_a_mere_post() {
-    for (change, paid) in [
-        ("stop", false),
-        ("dismiss", false),
-        ("ask", true),
-        ("late", false),
-    ] {
+    for (change, paid) in [("stop", false), ("ask", true), ("late", false)] {
         let (_dir, parent) = mailbox();
         let mut helper = helper_of(&parent, "task", WAIT);
         let _task = take_with(&mut helper, FollowUp::Job);
@@ -316,7 +311,6 @@ fn what_comes_between_a_replys_post_and_its_line_may_leave_a_mere_post() {
             .unwrap();
         match change {
             "stop" => assert!(helper.address().stop_current()),
-            "dismiss" => assert!(parent.dismiss(helper.id(), |_| row("dismiss")).unwrap()),
             _ => drop(post(&parent, helper.address(), "again")),
         }
         let sent = helper.send_reply(answers, FOValue::Unit, row("reply"));

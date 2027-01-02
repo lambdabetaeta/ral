@@ -131,7 +131,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
         matches!(input, (Post { sender: Sender::Agent { .. }, text, .. }, _) if text.ends_with(" peer"))
     );
     assert!(!resumed.is_cancelled());
-    peer.close(Cause::Ended, None).unwrap();
+    peer.close(Cause::Ended).unwrap();
     drop(take(&mut mailbox));
 }
 

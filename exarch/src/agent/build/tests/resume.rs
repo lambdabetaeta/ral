@@ -286,7 +286,7 @@ fn resume_allocates_above_closed_and_open_heads() {
     let root = started(&dir, "resume-ids");
     let helper = root.fresh_child_named("old-helper").unwrap();
     let id = helper.id();
-    helper.mailbox.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended).unwrap();
     let closed = dir.read(RECORD).unwrap();
     drop((helper, root));
     assert_eq!(

@@ -27,6 +27,8 @@ use std::time::Instant;
 enum Work {
     /// Ask a quiesced agent for gists.
     Ask,
+    /// Of a dismissed agent.
+    EndShell,
     Exchange(Lease),
     Command(Decision, Lease),
 }
@@ -113,6 +115,7 @@ impl Agent {
                     }
                 }
                 Next::Wake => Work::Ask,
+                Next::EndShell => Work::EndShell,
                 // The top of the loop looks.
                 Next::Look | Next::Settled => continue,
             };
@@ -125,13 +128,13 @@ impl Agent {
                         self.note_error(&format!("clear failed: {error}"));
                     }
                 }
-                Work::Command(Decision::Close, _) => return Cause::Ended,
                 Work::Command(Decision::Folder(post, change), within) => {
                     let goes_on = (self.change_folders(post, &change, &within)).unwrap_or(false);
                     if !goes_on && !matches!(self.state, EngineState::Lost(_)) {
                         break;
                     }
                 }
+                Work::EndShell => self.end_shell(),
                 Work::Ask => match self.ask_quiesced() {
                     Ok(Some(exchange)) => {
                         last = status_of(self.exchange(&exchange));
@@ -166,7 +169,7 @@ impl Agent {
         if self.address().parent().is_some()
             && self.address().is_live()
             && self.abort_unready().is_ok()
-            && self.mailbox.close(reason.clone(), None).is_ok()
+            && self.mailbox.close(reason.clone()).is_ok()
         {
             return;
         }

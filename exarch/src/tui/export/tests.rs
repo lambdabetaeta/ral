@@ -232,7 +232,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     close_exchange(&mut root, "first prompt", "reply");
     close_exchange(&mut closed, "closed prompt", "reply");
     close_exchange(&mut later, "later prompt", "reply");
-    closed.mailbox.close(Cause::Ended, None).unwrap();
+    closed.mailbox.close(Cause::Ended).unwrap();
     drop((later, closed, root, lock));
 
     let before = held.dir.read(RECORD).unwrap();

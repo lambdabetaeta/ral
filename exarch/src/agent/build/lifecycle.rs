@@ -48,6 +48,13 @@ impl Agent {
         self.retire(displaced);
     }
 
+    /// End the shell of the dismissed agent.
+    pub(in crate::agent) fn end_shell(&mut self) {
+        let displaced = mem::replace(&mut self.state, EngineState::Absent);
+        self.retire(displaced);
+        self.mailbox.shell_ended();
+    }
+
     /// Record the engine's death, if that is how it was lost, and tell its location.
     fn record_disconnect(&self) {
         let EngineState::Lost(Loss::Disconnected(cause)) = &self.state else {
@@ -254,7 +261,7 @@ impl Agent {
                 .filter(|w| w.state.live())
                 .map(|w| format!("worker {} ({})", w.id, w.title))
                 .chain(
-                    (self.fleet.unjoined(Some(self.id())).iter()).map(|who| who.name.to_string()),
+                    (self.fleet.exarchate.engaged_below(self.id()).iter()).map(ToString::to_string),
                 )
                 .collect();
             if !busy.is_empty() {

@@ -157,7 +157,7 @@ fn deep() -> String {
 fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    format!(r#"{{"hello":{{"shape":34,"window":"{window:032x}"}}}}"#)
+    format!(r#"{{"hello":{{"shape":35,"window":"{window:032x}"}}}}"#)
 }
 
 fn post(text: &str) -> String {
@@ -741,7 +741,7 @@ fn the_first_agent_is_not_dismissed_over_the_wire_and_takes_the_resumed_words() 
     let dir = starter.greeted();
     starter.post("marmalade");
     starter.until("parsnip");
-    starter.send(r#"{"numbered_action":{"number":2,"agent":0,"action":{"command":"dismiss"}}}"#);
+    starter.send(r#"{"numbered_action":{"number":2,"agent":0,"action":"dismiss"}}"#);
     starter.until("first agent, and stays");
     starter.send(r#"{"quit":{}}"#);
     starter.until(r#"{"ended""#);

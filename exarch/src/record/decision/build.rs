@@ -4,12 +4,12 @@
 //!
 //! [`Line::apply`]: super::Line::apply
 
-use super::{Decision, PreState, Refusal};
+use super::{Decision, Dismisser, PreState, Refusal};
 use crate::record::context::Context;
 use crate::record::posting::{Posting, notice_text};
 use crate::record::recover::timestamp;
 use crate::record::{
-    AgentId, Cause, ControlState, JobId, Life, Mail, PostId, PostingId, SeedKind, Sender, SideRow,
+    AgentId, Cause, ControlState, JobId, Life, PostId, PostingId, SeedKind, Sender, SideRow,
     Status, wakeup_text,
 };
 use crate::schedule::Cron;
@@ -62,7 +62,6 @@ impl PreState<'_> {
     pub(crate) fn close(
         &self,
         target: AgentId,
-        taken: Option<PostId>,
         cause: Cause,
         report: String,
     ) -> Result<Decision, Refusal> {
@@ -70,19 +69,31 @@ impl PreState<'_> {
         Ok(Decision::Close {
             target,
             closed: self.below(target),
-            taken,
-            withdrawn: withdrawn_at_close(self.state(target)?.mail(), taken),
             report,
         })
     }
 
-    pub(crate) fn dismiss(&self, actor: AgentId, helper: AgentId, rows: Vec<SideRow>) -> Decision {
-        Decision::Dismiss {
-            actor,
-            helper,
-            closed: self.below(helper),
-            rows,
-        }
+    /// The dismissal of `target` and all below it. `report` tells a parent that is owed a reply,
+    /// unless it is the one that dismisses.
+    ///
+    /// # Errors
+    /// The agent is closed.
+    pub(crate) fn dismiss(
+        &self,
+        by: Dismisser,
+        target: AgentId,
+        report: String,
+    ) -> Result<Decision, Refusal> {
+        let report = match by {
+            Dismisser::Person { .. } => self.owed(target, false, report)?,
+            Dismisser::Agent { .. } => None,
+        };
+        Ok(Decision::Dismiss {
+            by,
+            target,
+            below: self.below(target),
+            report,
+        })
     }
 
     /// # Errors
@@ -176,7 +187,8 @@ impl PreState<'_> {
     }
 
     /// The line that tells of `posting`: whom it tags hear it, those that are open and `live`,
-    /// but no ancestor of the author that began afresh after the author was born.
+    /// but no ancestor of the author that began afresh after the author was born, and nobody whom
+    /// the author may not wake.
     pub(crate) fn post(
         &self,
         posting: &Posting,
@@ -190,6 +202,7 @@ impl PreState<'_> {
                 && self.forest.get(to).is_some_and(|node| {
                     node.is_open() && (node.epoch <= born || !self.is_below(author, to))
                 })
+                && self.may_wake(author, to)
                 && live(to)
         };
         Decision::Post {
@@ -227,20 +240,14 @@ impl PreState<'_> {
     }
 }
 
-fn withdrawn_at_close(mail: &Mail, taken: Option<PostId>) -> Vec<PostId> {
-    mail.pending()
-        .map(|(id, _)| id)
-        .filter(|id| Some(*id) != taken)
-        .collect()
-}
-
 fn wakeup_pending(state: &ControlState, booking: u64) -> bool {
     state.mail().pending().any(|(_, post)| {
         matches!(post.sender, Sender::Wakeup { booking: pending, .. } if pending == booking)
     })
 }
 
-/// Classify pending posts on reopen: interrupted, imported, or discarded.
+/// Classify pending posts on reopen: interrupted, imported, or discarded. One that is dismissed
+/// is not interrupted, whatever waits unread.
 pub(in crate::record) fn opening_mail(
     state: &ControlState,
     reserved: Option<PostId>,
@@ -265,7 +272,7 @@ pub(in crate::record) fn opening_mail(
             Sender::Command(_) | Sender::Seed(SeedKind::Continue) => discarded.push(id),
         }
     }
-    (interrupted, imported, discarded)
+    (interrupted && !mail.is_dismissed(), imported, discarded)
 }
 
 /// Whether an opening has anything to settle, resolve or announce.

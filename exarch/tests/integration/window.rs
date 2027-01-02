@@ -380,7 +380,7 @@ fn an_exarchate_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     two.shows("other");
     two.enter("/focus other");
     two.enter("/dismiss");
-    there.decided("close");
+    there.decided("dismiss");
     // The agent that this one looked at has been dismissed.
     two.enter("/quit");
     for window in [&mut one, &mut two] {

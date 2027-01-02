@@ -180,7 +180,7 @@ fn a_helper_stays_while_one_below_it_listens() {
     std::thread::sleep(LIMIT);
     assert_eq!(helper.address().park_for(), Some(Duration::MAX));
     let over = Instant::now();
-    ear.close(Cause::Ended, None).unwrap();
+    ear.close(Cause::Ended).unwrap();
     assert!(matches!(helper.next(), Next::Ended));
     assert!(over.elapsed() >= LIMIT);
 }

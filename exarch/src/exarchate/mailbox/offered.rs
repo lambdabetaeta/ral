@@ -86,7 +86,9 @@ impl Guard<'_> {
         else {
             return;
         };
-        let exchanging = matches!(live.in_hand, Some(InHand::Exchange(_)));
+        // One that is struck stays in hand, so that it takes nothing more.
+        let exchanging =
+            matches!(&live.in_hand, Some(InHand::Exchange(scope)) if !scope.is_cancelled());
         let over = exchanging && control.mail().job().is_none();
         // Writing nothing wakes nobody.
         if live.offered_posts.is_empty() && !over {

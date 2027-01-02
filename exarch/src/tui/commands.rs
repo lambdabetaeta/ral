@@ -176,7 +176,7 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::No,
         help: "End this agent and its helpers for good. The first agent stays.",
-        command: |_| Command::Agent(AgentCommand::Dismiss),
+        command: |_| Command::Dismiss,
     },
     Spec {
         name: "/focus",
@@ -245,6 +245,7 @@ pub(super) enum Command {
     Providers,
     /// Sent to the focused agent as it is.
     Agent(AgentCommand),
+    Dismiss,
     Focus(String),
     Rewind,
     Resources,
@@ -625,6 +626,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Stop => {
             app.stop_focused();
         }
+        Command::Dismiss => app.window.dismiss(app.tabs.focused()),
         Command::Help => cmd_help(app),
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
@@ -670,7 +672,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Agent(command) => app.post_command(command),
         Command::Resources => {
             app.frontend_resources();
-            app.post_command(AgentCommand::Resources);
+            app.post_command(AgentCommand::Status);
         }
     }
     None

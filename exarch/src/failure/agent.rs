@@ -106,6 +106,8 @@ pub enum Cause {
     Restarted,
     #[error("cancelled")]
     Cancelled,
+    #[error("dismissed")]
+    Dismissed,
     /// The sentence of the provider's stop reason.
     #[error("provider stopped: {0}")]
     ProviderStopped(String),
@@ -274,6 +276,7 @@ impl Cause {
             | Self::Ended
             | Self::Restarted
             | Self::Cancelled
+            | Self::Dismissed
             | Self::ProviderStopped(_)
             | Self::Connection(_)
             | Self::Refused(_)

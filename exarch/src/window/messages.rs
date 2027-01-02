@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 34;
+pub(crate) const SHAPE: u32 = 35;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";

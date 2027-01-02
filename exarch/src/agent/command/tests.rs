@@ -5,7 +5,7 @@ use crate::exarchate::UserAction;
 use crate::exarchate::{Next, all_commits, commits_after};
 use crate::provider::credential::CredentialStore;
 use crate::provider::fixture::Peer;
-use crate::provider::scripted::{Reply, Script};
+use crate::provider::scripted::Script;
 use crate::provider::state;
 use crate::provider::{
     Account, Choice, EXECUTOR, Login, PickByName, ProviderSource, ProviderStores, Tuning,
@@ -93,79 +93,45 @@ fn take_within(
 }
 
 #[test]
-fn clear_and_dismiss_commit_each_take_with_its_effect() {
+fn a_clear_commits_its_take_with_its_effect() {
     let mut first = Agent::for_test("system").unwrap();
     let session = testkit::human_child(&mut first, Memory::Amnemon, None).unwrap();
-    let handle = session.address();
-    let clear = handle
-        .act(UserAction::Command(AgentCommand::Clear))
-        .unwrap();
-    let close = handle
-        .act(UserAction::Command(AgentCommand::Dismiss))
-        .unwrap();
-    let id = handle.id();
+    let handle = session.address().clone();
+    let clear = (handle.act(UserAction::Command(AgentCommand::Clear))).unwrap();
     let fleet = session.fleet.clone();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
     let since = testkit::here(&fleet.exarchate);
-    assert_eq!(
-        attend_test(session).unwrap().join(),
-        [] as [std::string::String; 0]
-    );
-    let commits = all_commits(&fleet.exarchate, Some(since));
-    let lines: Vec<_> = commits.chunk_by(|a, b| a.number() == b.number()).collect();
-    let [[cleared], [closed]] = lines.as_slice() else {
-        panic!("one decision per command, with no terminal line");
-    };
-    assert_eq!((cleared.agent(), closed.agent()), (id, id));
+    let thread = attend_test(session).unwrap();
+    let lines = || all_commits(&fleet.exarchate, Some(since));
+    let cleared = eventually(Duration::from_secs(10), || lines().into_iter().next());
+    let cleared = cleared.expect("the clear is taken");
+    handle.close_for_test();
+    assert_eq!(thread.join(), [] as [std::string::String; 0]);
     assert!(
-        matches!(cleared.records().first.value(), Record::Control(Control::Taken { posts })
-        if posts.iter().copied().eq([clear]))
-    );
-    assert!(matches!(closed.values().as_slice(), [
-        Record::Control(Control::Taken { posts }), Record::Control(Control::SessionClosed),
-    ] if posts.iter().copied().eq([close])));
-    assert!(matches!(
-        &cleared.values()[1..],
-        [
+        matches!(cleared.values().as_slice(), [
+            Record::Control(Control::Taken { posts }),
             Record::Control(Control::Cleared),
-            Record::Transcript(Transcript::Cleared)
-        ]
-    ));
+            Record::Transcript(Transcript::Cleared),
+        ] if posts.iter().copied().eq([clear])),
+        "{cleared:?}"
+    );
+    let all = lines();
+    let [_, closed] = all.as_slice() else {
+        panic!("no terminal line: {all:?}");
+    };
     let syncs = recorder.sync_targets();
     let paid = &syncs[usize::try_from(before).unwrap()..];
     assert_eq!(paid, [cleared.number(), closed.number()]);
-    assert_eq!(
-        recorder.exarchate().written().unwrap(),
-        crate::record::Cursor {
-            commit: closed.number(),
-            end: closed.bytes().end,
-        },
-        "no terminal line"
-    );
 }
 
 #[test]
-fn resources_command_runs_while_quiesced_once_without_opening_a_job() {
-    let mut first = Agent::for_test("system").unwrap();
-    let session = testkit::human_child(&mut first, Memory::Amnemon, None).unwrap();
-    let handle = session.address();
-    let post = handle
-        .act(UserAction::Command(AgentCommand::Resources))
-        .unwrap();
-    handle
-        .act(UserAction::Command(AgentCommand::Dismiss))
-        .unwrap();
-    let recorder = session.emitter().clone();
-    let before = recorder.sync_count();
-    let fleet = session.fleet.clone();
-    let since = testkit::here(&fleet.exarchate);
-    let teardown = attend_test(session).unwrap().join();
-    assert_eq!(teardown, [] as [String; 0]);
-    assert_eq!(recorder.sync_count() - before, 1, "only the close syncs");
-    let commits = all_commits(&fleet.exarchate, Some(since));
-    let [take, close] = commits.as_slice() else {
-        panic!("the command takes, then the close, with no job and no request: {commits:?}");
+fn a_status_command_is_taken_with_its_card_and_opens_no_job() {
+    let mut session = Agent::for_test("system").unwrap();
+    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Status));
+    assert_eq!(syncs, 0);
+    let [take] = commits.as_slice() else {
+        panic!("the command takes, with no job and no request: {commits:?}");
     };
     let [
         Record::Control(Control::Taken { posts }),
@@ -179,17 +145,13 @@ fn resources_command_runs_while_quiesced_once_without_opening_a_job() {
         panic!("the agent's resource matrix")
     };
     assert!(rows.iter().any(|row| row.label == "workers.running"));
-    assert!(matches!(
-        close.values().last(),
-        Some(Record::Control(Control::SessionClosed))
-    ));
 }
 
 #[test]
 fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     let mut session = Agent::for_test("system").unwrap();
     session.engine().transport().disconnect(testkit::dropped());
-    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Resources));
+    let (post, syncs, commits) = take(&mut session, UserAction::Command(AgentCommand::Status));
     assert_eq!(syncs, 0);
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
@@ -197,48 +159,6 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     assert!(matches!(commit.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::SystemNote { .. }),
     ] if posts.iter().copied().eq([post])));
-}
-
-#[test]
-fn the_first_agent_refuses_to_be_dismissed_behind_a_job_and_once_quiesced() {
-    let mut session = Agent::for_test("system").unwrap();
-    let address = session.address().clone();
-    let dismiss = || UserAction::Command(AgentCommand::Dismiss);
-    let during = address.clone();
-    let held = Reply::text("one").meanwhile(move || {
-        during.act(dismiss()).unwrap();
-    });
-    let script = Script::new().then(held).then(Reply::text("two"));
-    set_provider(&mut session, testkit::scripted("test-model", script));
-    let fleet = session.fleet.clone();
-    let told = |found: fn(&Record) -> bool| {
-        let commits = all_commits(&fleet.exarchate, None);
-        let records = commits.into_iter().flat_map(Commit::into_records);
-        records.filter(|record| found(record.value())).count()
-    };
-    let until = |found: fn(&Record) -> bool, count| {
-        let all = || (told(found) == count).then_some(());
-        eventually(Duration::from_secs(10), all).expect("the agent goes on");
-    };
-    let refusal: fn(&Record) -> bool = |record| {
-        matches!(record, Record::Forensic(Forensic::Error { text })
-            if text.contains("first agent, and stays"))
-    };
-
-    address.say("work").unwrap();
-    session.launch();
-    until(refusal, 1);
-    until(
-        |record| matches!(record, Record::Control(Control::JobSettled { .. })),
-        1,
-    );
-    address.act(dismiss()).unwrap();
-    until(refusal, 2);
-    address.say("more").unwrap();
-    until(|record| testkit::answers(record, "two"), 1);
-    assert!(address.is_live());
-    fleet.exarchate.end(RootCause::Cancelled);
-    assert_eq!(fleet.join_children(), [] as [String; 0]);
 }
 
 /// Check that a folder change is refused for this agent.

@@ -63,11 +63,18 @@ impl Deref for Actor {
 }
 
 impl Actor {
-    /// The agent lives and, for a worker, its shell is still the agent's.
+    /// The agent lives, its shell is not about to end and, for a worker, is still the agent's.
     pub(super) fn stands<'g>(&self, guard: &'g Guard<'_>) -> Result<&'g LiveAgent, Unavailable> {
         let live = guard.live_agent(self.id())?;
         let current = self.shell.is_none_or(|shell| shell == live.generation);
-        current.then_some(live).ok_or(Unavailable::Ended)
+        (current && !live.shell_ends)
+            .then_some(live)
+            .ok_or(Unavailable::Ended)
+    }
+
+    /// Whether this may act now: an act asks it again, under the lock that it is done under.
+    pub(crate) fn may_act(&self) -> Result<(), Unavailable> {
+        self.stands(&self.exarchate().lock()?).map(drop)
     }
 
     /// Write `row` as this agent's.

@@ -276,7 +276,7 @@ fn join_collects_failures_without_a_model_prompt() {
         waits(session.address()),
         "the admitted task still owes an answer"
     );
-    helper.mailbox.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended).unwrap();
     for _ in 0..2 {
         let failures = join_one(&session.fleet, helper.id());
         session.body.failures.extend(failures);

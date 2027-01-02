@@ -53,6 +53,8 @@ pub(super) struct LiveAgent {
     pub(super) background: bool,
     /// Its owner is to look again.
     pub(super) look: bool,
+    /// It was dismissed, and its owner is still to end its shell: until then nothing of it may act.
+    pub(super) shell_ends: bool,
     /// When quiescence is to end by itself.
     pub(super) wake: Option<Instant>,
     /// When it quiesced last.
@@ -91,6 +93,7 @@ impl LiveAgent {
             bars: false,
             background: false,
             look: false,
+            shell_ends: false,
             wake: None,
             since: Instant::now(),
             used: Instant::now(),
@@ -111,6 +114,21 @@ impl LiveAgent {
         self.in_hand = Some(in_hand);
         self.yields = false;
         self.active = true;
+    }
+
+    /// Cancel what is in hand.
+    pub(super) fn strike(&self) {
+        if let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &self.in_hand {
+            scope.cancel(CancelCause::Interrupted);
+        }
+    }
+
+    /// As its dismissal is written: strike it, and mark that its shell is to end.
+    pub(super) fn dismiss(&mut self) {
+        self.strike();
+        self.shell_ends = true;
+        let _ = self.change_shell();
+        self.since = Instant::now();
     }
 
     /// Whether a script has what this post tells: an agent that returns is told it too.

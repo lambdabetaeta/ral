@@ -118,20 +118,18 @@ fn stop(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> 
 fn dismiss(by: Asker<'_>, name: &str, done: &mut Option<Act>) -> Result<(), Error> {
     let act = EnquiryAction::Dismiss;
     let helper = own_helper(by, name).map_err(|error| refuse(by.actor, act, Some(name), error))?;
-    let dismissed = by.actor.dismiss(helper, |dismissed| {
+    let row = |dismissed: bool| {
         let ended = || "it had already ended".into();
         let outcome = dismissed.then(String::new).ok_or_else(ended);
         Dispatch::row(act, Some(name), outcome)
-    });
+    };
+    let dismissed = by.actor.dismiss(helper, row, by.within);
     let stands = matches!(dismissed, Ok(true) | Err(DismissError::Uncertified(_)));
     *done = stands.then(|| (act, Some(name.into()), None));
-    match dismissed {
-        Ok(_) => by.actor.await_release(helper, by.within),
-        Err(DismissError::Uncertified(why) | DismissError::NotDismissed(why)) => {
-            return Err(recording(&why));
-        }
-    }
-    Ok(())
+    dismissed.map(drop).map_err(|why| {
+        let (DismissError::Uncertified(why) | DismissError::NotDismissed(why)) = why;
+        recording(&why)
+    })
 }
 
 impl Dispatch<'_> {

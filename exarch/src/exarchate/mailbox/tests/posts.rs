@@ -32,7 +32,7 @@ fn an_author_closed_between_its_post_and_its_line_still_tells_whom_it_tags() {
     let mentions = [("root".into(), root.id())].into();
     author
         .publish(said, mentions, [].into(), None, |guard, posting| {
-            let _ = guard.write_close(author.address(), Cause::Ended, None)?;
+            let _ = guard.write_close(author.address(), Cause::Ended)?;
             author.tell(guard, posting)
         })
         .unwrap();

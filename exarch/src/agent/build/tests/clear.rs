@@ -119,7 +119,7 @@ fn drive_clear(
             agent.apply_clear(fresh, generation, &within)
         }
         None => Err("the clear command was refused".into()),
-        Some(Decision::Close | Decision::Folder(..)) => {
+        Some(Decision::Folder(..)) => {
             unreachable!("only the clear command was offered")
         }
     }

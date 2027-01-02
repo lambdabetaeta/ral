@@ -11,9 +11,9 @@ use crate::failure::{AgentFailure, ExarchFailure, notice};
 use crate::record::context::Context;
 use crate::record::posting::{Posting, Said, notice_text};
 use crate::record::{
-    AgentId, Audience, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision, End,
-    Forensic, JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState, Refusal,
-    Sender, SideRow, Started, Status, Unavailable, ViewEvent,
+    AgentId, Audience, Authored, Birth, BirthKind, Cause, Commit, ControlState, Decision,
+    Dismisser, Forensic, JobId, Life, Line, LocalControl, LocalRow, NonEmpty, PostId, PreState,
+    Refusal, Sender, SideRow, Started, Status, Unavailable, ViewEvent,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, Cancellation, Scope, ScopeNode};
@@ -32,6 +32,9 @@ pub(crate) enum DismissError {
     /// The helper was dismissed, but stable storage failed.
     Uncertified(Unavailable),
 }
+
+/// What a parent is told beside the report, which it gets of the person's dismissals alone.
+const BY_PERSON: &str = "[EXARCH // The person dismissed it, so only the person can wake it.]";
 
 pub(super) fn shown(row: SideRow) -> NonEmpty<LocalRow> {
     NonEmpty::one(LocalRow::Authored(row.into()))
@@ -126,49 +129,64 @@ impl Guard<'_> {
         &mut self,
         actor: &AgentAddress,
         cause: Cause,
-        take: Option<PostId>,
     ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
         let id = actor.id();
         let _ = self.live_agent(id)?;
-        if let Some(take) = take {
-            self.require_taken_post(id, take)?;
-        }
         let closed = self.log.subtree(id);
         let (text, extra) = self.report(&actor.who, &Status::Failed(cause.clone()))?;
         let arrival = actor.who.parent_id().map(|parent| (parent, extra));
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
-                pre.close(id, take, cause, text)
+                pre.close(id, cause, text)
             })?
             .number;
         Ok((line, self.homes(&closed)))
     }
 
-    /// Write `actor`'s dismissal of `helper`, shown by `row`: whether this dismissed it, the
-    /// line that closed it, and the homes of those closed.
-    fn write_dismiss(
+    /// Dismiss `target` and all below it, posting what it owes its parent: the line, and who was
+    /// dismissed. As of a Stop, each is struck before the disk is asked.
+    pub(in crate::exarchate) fn dismiss(
+        &mut self,
+        by: Dismisser,
+        target: AgentId,
+    ) -> Result<(u64, Vec<AgentId>), Unavailable> {
+        let who = Arc::clone(&self.live_agent(target)?.who);
+        let dismissed = self.log.subtree(target);
+        for agent in &dismissed {
+            if let Some(live) = self.live_agents.get_mut(agent) {
+                live.dismiss();
+            }
+        }
+        let (text, extra) = self.report(&who, &Status::Failed(Cause::Dismissed))?;
+        let text = format!("{text}\n{BY_PERSON}");
+        let told = who.parent_id().filter(|_| by.is_person());
+        let arrival = told.map(|parent| (parent, extra));
+        let line = self
+            .decide(target, None, arrival, now_unix_ms(), |pre| {
+                pre.dismiss(by, target, text)
+            })?
+            .number;
+        crate::crash::hit(Point::DismissCommitted);
+        Ok((line, dismissed))
+    }
+
+    /// Write `actor`'s dismissal of `helper`, or that it had ended, shown by `row`: the line, and
+    /// who was dismissed.
+    fn dismiss_helper(
         &mut self,
         actor: &Actor,
         helper: AgentId,
         row: impl FnOnce(bool) -> SideRow,
-    ) -> Result<(bool, (u64, Vec<ScopeNode>)), Unavailable> {
-        let id = actor.id();
+    ) -> Result<(u64, Vec<AgentId>), Unavailable> {
         let _ = actor.stands(self)?;
-        let closed = self.log.subtree(helper);
-        if closed.is_empty() {
-            let _ = self.local(id, shown(row(false)), None, None)?;
-            let Some(End::Closed(line)) = self.log.node(helper).map(|node| node.end) else {
-                return Err(Unavailable::Ended);
-            };
-            return Ok((false, (line, self.homes(&[helper]))));
+        let (agent, open) = (actor.id(), self.open(helper));
+        let row = row(open);
+        if open {
+            let rows = vec![row];
+            return self.dismiss(Dismisser::Agent { agent, rows }, helper);
         }
-        let shown = vec![row(true)];
-        let line = self
-            .decide(id, None, None, now_unix_ms(), |pre| {
-                Ok(pre.dismiss(id, helper, shown))
-            })?
-            .number;
-        Ok((true, (line, self.homes(&closed))))
+        let told = self.local(agent, shown(row), None, None)?;
+        Ok((told.number(), Vec::new()))
     }
 
     /// Write a clear or rebind: the line, the owner's new generation, and the
@@ -209,6 +227,26 @@ impl AgentAddress {
         }
         self.exarchate().wake();
         Ok(())
+    }
+
+    /// As [`AgentMailbox::close`], which the owner alone has.
+    fn end(&self, cause: Cause) -> Result<(), Unavailable> {
+        let mut guard = self.exarchate().lock()?;
+        let closed = guard.write_close(self, cause)?;
+        // It may have held its parent's clock until now, as one that expires has not.
+        if let Some(parent) = self.who.parent_id()
+            && let Some(live) = guard.live_agents.get_mut(&parent)
+        {
+            live.used = Instant::now();
+        }
+        drop(guard);
+        self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
+    }
+
+    /// End this agent, as its owner does.
+    #[cfg(test)]
+    pub(crate) fn close_for_test(&self) {
+        self.end(Cause::Ended).expect("the close is certified");
     }
 
     /// Post one seed and certify it.
@@ -308,34 +346,50 @@ impl Actor {
         ended
     }
 
-    /// Close a direct helper; `false` if it had already ended. `row` records,
-    /// for this agent, whether it was dismissed, and must not call back into
-    /// the exarchate.
+    /// Dismiss a direct helper and all below it, and wait until their shells have ended, `within`
+    /// is over or this agent may act no more; `false` if the helper had already ended. `row`
+    /// records, for this agent, whether it was dismissed, and must not call back into the exarchate.
     pub(crate) fn dismiss(
         &self,
         helper: AgentId,
         row: impl FnOnce(bool) -> SideRow,
+        within: &Scope,
     ) -> Result<bool, DismissError> {
-        let (dismissed, closed) = self
-            .exarchate()
-            .lock()
-            .and_then(|mut guard| guard.write_dismiss(self, helper, row))
+        let (line, dismissed) = (self.exarchate().lock())
+            .and_then(|mut guard| guard.dismiss_helper(self, helper, row))
             .map_err(DismissError::NotDismissed)?;
-        let failed = if dismissed {
-            DismissError::Uncertified
-        } else {
+        let failed = if dismissed.is_empty() {
             DismissError::NotDismissed
+        } else {
+            DismissError::Uncertified
         };
-        self.finish(Point::DismissCommitted, closed, CancelCause::Cancelled)
-            .map_err(failed)?;
-        Ok(dismissed)
+        self.exarchate().certify(line).map_err(failed)?;
+        self.await_shells(&dismissed, within);
+        Ok(!dismissed.is_empty())
+    }
+
+    /// Wait until no shell of `dismissed` is still to end.
+    fn await_shells(&self, dismissed: &[AgentId], within: &Scope) {
+        let Ok(mut guard) = self.exarchate().lock() else {
+            return;
+        };
+        let ends = |guard: &Guard<'_>| {
+            let mut live = dismissed.iter().filter_map(|id| guard.live_agents.get(id));
+            live.any(|live| live.shell_ends)
+        };
+        while within.poll().is_ok() && self.stands(&guard).is_ok() && ends(&guard) {
+            let Ok(woken) = guard.wait(Some(Duration::from_millis(100))) else {
+                return;
+            };
+            guard = woken;
+        }
     }
 }
 
 impl AgentMailbox {
     /// The request that a reply would answer now, if one is in hand; or why there may be none.
     pub(super) fn may_reply(&self, guard: &Guard<'_>) -> Result<Option<PostId>, ExarchFailure> {
-        let _ = guard.live_agent(self.id())?;
+        let _ = self.stands(guard)?;
         let parent = self.who.parent_id();
         let mail = guard.view(&self.who)?.mail();
         Err(ExarchFailure::Agent(match mail.life() {
@@ -398,17 +452,8 @@ impl AgentMailbox {
     }
 
     /// End this agent and its open descendants.
-    pub(crate) fn close(&self, cause: Cause, take: Option<PostId>) -> Result<(), Unavailable> {
-        let mut guard = self.exarchate().lock()?;
-        let closed = guard.write_close(self, cause, take)?;
-        // It may have held its parent's clock until now, as one that expires has not.
-        if let Some(parent) = self.who.parent_id()
-            && let Some(live) = guard.live_agents.get_mut(&parent)
-        {
-            live.used = Instant::now();
-        }
-        drop(guard);
-        self.finish(Point::CloseCommitted, closed, CancelCause::Cancelled)
+    pub(crate) fn close(&self, cause: Cause) -> Result<(), Unavailable> {
+        self.address().end(cause)
     }
 
     /// Take the `/clear` command and start afresh: the new generation, or

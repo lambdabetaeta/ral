@@ -1,10 +1,11 @@
 use super::*;
 use crate::provider::Usage;
+use crate::record::posting::{Posting, draft};
 use crate::record::tests::{pending_post, post_line, sealed};
 use crate::record::{
-    AgentCommand, Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PreState, Refusal,
-    Schedule, ScheduleOrigin, SideRow,
+    AgentCommand, Audience, Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, Dismisser,
+    End, Line, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, PostingId,
+    PreState, Refusal, Schedule, ScheduleOrigin, SideRow, Token,
 };
 use crate::schedule::Cron;
 use genai::chat::Binary;
@@ -286,6 +287,65 @@ fn a_missed_booking_is_imported_once_and_interrupts_nothing() {
     assert_eq!(retry.written().unwrap(), written);
 }
 
+/// It stays dismissed, its timer and its unread mail untouched by that; but the post of its parent,
+/// for which a crash left no line, wakes it unless the person's word stands.
+#[test]
+fn a_dismissed_helper_is_resumed_dismissed_and_woken_only_by_a_post_that_may() {
+    for (person, told) in [(true, false), (true, true), (false, false), (false, true)] {
+        let root = fresh_root();
+        let child = mnemon(&root, AgentId::new(1));
+        let (dir, parent, id) = (root.context().dir(), root.id(), child.id());
+        let booked = LocalControl::Scheduled {
+            label: "check".into(),
+            schedule: Schedule {
+                prompt: "check the meter".into(),
+                trigger: "once".into(),
+                cron: None,
+                next_unix_ms: 1,
+                fires: 0,
+                origin: ScheduleOrigin::Agent,
+            },
+        };
+        drop(control_line(&child, booked));
+        drop(control_line(&child, posted(LocalSender::Surface)));
+        let by = if person {
+            by_person()
+        } else {
+            let rows = Vec::new();
+            Dismisser::Agent {
+                agent: parent,
+                rows,
+            }
+        };
+        let exarchate = root.emitter().exarchate();
+        let build = |pre: &PreState<'_>| pre.dismiss(by, id, "dismissed".into());
+        drop(exarchate.write_built(id, None, 1, build).unwrap());
+
+        let options = options(None);
+        let mut tree = scanned(dir);
+        let mut admitted = admit(&mut tree, &options, |_, _| Ok(())).unwrap();
+        let posting = Posting {
+            id: PostingId(1),
+            author: parent,
+            mentions: [("child".into(), id)].into(),
+            ..draft(Audience::Private, "@child go on")
+        };
+        admitted.posts.extend(told.then_some(posting));
+        let outcomes = ready(&tree);
+        let planned = plan(tree, admitted, &options, &outcomes, None, None).unwrap();
+        let recovered = planned.commit().unwrap();
+        let state = recovered.log.control(id).unwrap();
+        let (woken, by_person) = (told && !person, person);
+        let life = if woken {
+            Life::Interrupted
+        } else {
+            Life::Dismissed { by_person }
+        };
+        assert_eq!(state.mail().life(), life, "{person} {told}");
+        assert_eq!(state.schedules().is_empty(), woken, "{person} {told}");
+    }
+}
+
 #[test]
 fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let root = fresh_root();
@@ -318,7 +378,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         .emitter()
         .exarchate()
         .write_built(actor, None, crate::app::now_unix_ms(), |pre| {
-            Ok(pre.dismiss(actor, helper, vec![usage_row()]))
+            pre.close(helper, Cause::Ended, "closed".into())
         })
         .unwrap();
     let [child_slice, root_slice] = slices.commits.as_slice() else {
@@ -502,6 +562,11 @@ fn started_as(name: &str) -> Started {
         grants: RecordedGrants::default(),
         began: None,
     }
+}
+
+fn by_person() -> Dismisser {
+    let window = Token::mint().unwrap();
+    Dismisser::Person { window, action: 1 }
 }
 
 fn posted(sender: LocalSender) -> LocalControl {
@@ -731,19 +796,20 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
 
     live.take_first(h1);
     live.decide_by(h1, |pre| pre.pay_stopped(h1), None);
-    live.decide_by(
-        h1,
-        |pre| pre.close(h1, None, Cause::Ended, "closed".into()),
-        None,
-    );
-    live.decide_by(
-        h6,
-        |pre| pre.close(h6, None, Cause::Ended, "closed".into()),
-        None,
-    );
+    live.decide_by(h1, |pre| pre.close(h1, Cause::Ended, "closed".into()), None);
+    live.decide_by(h6, |pre| pre.close(h6, Cause::Ended, "closed".into()), None);
     live.decide_by(
         root,
-        |pre| Ok(pre.dismiss(root, h2, vec![usage_row()])),
+        |pre| {
+            let rows = vec![usage_row()];
+            pre.dismiss(Dismisser::Agent { agent: root, rows }, h2, String::new())
+        },
+        None,
+    );
+    live.decide(post_line(root, vec![h2], Vec::new()), None);
+    live.decide_by(
+        h2,
+        |pre| pre.dismiss(by_person(), h2, "dismissed".into()),
         None,
     );
 
@@ -817,8 +883,9 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             Some(agent),
         );
     };
-    reopen(&mut live, h5);
-    reopen(&mut live, r1);
+    for agent in [h2, h5, r1] {
+        reopen(&mut live, agent);
+    }
 
     live.decide_by(root, |pre| pre.rebind(root, "rebound".into()), Some(root));
     live.spawn(root, h7);

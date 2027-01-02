@@ -538,6 +538,11 @@ impl Window {
         self.send(agent, UserAction::Stop(self.log.job(agent)));
     }
 
+    /// Dismiss `agent` and all below it.
+    pub fn dismiss(&mut self, agent: AgentId) {
+        self.send(agent, UserAction::Dismiss);
+    }
+
     /// The human prompts of `agent` that wait, those still on their way to it last.
     #[must_use]
     pub fn waiting(&self, agent: AgentId) -> Vec<String> {

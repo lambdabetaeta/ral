@@ -473,6 +473,12 @@ impl Ledger {
         self.control(agent)?.mail().post(id)
     }
 
+    /// The open agents without a parent that are not dismissed, ascending.
+    pub(crate) fn present_roots(&self) -> impl Iterator<Item = AgentId> {
+        (self.forest.open_roots())
+            .filter(|&id| !(self.control(id)).is_some_and(|control| control.mail().is_dismissed()))
+    }
+
     /// Whether an open helper of `agent` owes it a reply.
     pub(crate) fn waits(&self, agent: AgentId) -> bool {
         self.forest.iter().any(|(id, node)| {
@@ -698,6 +704,11 @@ impl Replay {
     #[cfg(test)]
     pub(crate) fn usage(&self) -> Usage {
         self.ledger.usage()
+    }
+
+    /// As [`Ledger::present_roots`].
+    pub(crate) fn present_roots(&self) -> impl Iterator<Item = AgentId> {
+        self.ledger.present_roots()
     }
 
     /// The open agents, parents before their children.

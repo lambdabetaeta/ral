@@ -48,7 +48,7 @@ pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{Birth, BirthKind, Decision, Line, PreState, ShellLocation};
+pub(crate) use decision::{Birth, BirthKind, Decision, Dismisser, Line, PreState, ShellLocation};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -257,6 +257,8 @@ pub enum Control {
         imported: Vec<PostId>,
     },
     SessionClosed,
+    /// The agent does nothing until a post wakes it: see [`Life::Dismissed`].
+    Dismissed,
     Cleared,
     Rebound,
     /// Its commit names the job.
@@ -356,6 +358,11 @@ pub enum Life {
     /// The job is open until it is settled as stopped.
     Stopping(JobId),
     Interrupted,
+    /// It starts nothing until a post that may wake it: the person's, or, where the person's word
+    /// does not stand on it, its parent's.
+    Dismissed {
+        by_person: bool,
+    },
 }
 
 /// The commit that posted an item.
@@ -431,10 +438,9 @@ pub enum AgentCommand {
     New { name: Option<String> },
     Branch { name: Option<String> },
     Context,
-    Resources,
+    Status,
     Clear,
     Rewind(u64),
-    Dismiss,
     Folder(FolderChange),
     Model(PickByName),
 }
@@ -449,10 +455,9 @@ impl fmt::Display for AgentCommand {
             Self::New { name } => open(f, "/new", name),
             Self::Branch { name } => open(f, "/branch", name),
             Self::Context => f.write_str("/context"),
-            Self::Resources => f.write_str("/resources"),
+            Self::Status => f.write_str("/status"),
             Self::Clear => f.write_str("/clear"),
             Self::Rewind(turn) => write!(f, "/rewind {turn}"),
-            Self::Dismiss => f.write_str("/dismiss"),
             Self::Folder(change) => change.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
         }
@@ -710,8 +715,7 @@ pub enum ViewEvent {
         #[serde(with = "ral_core::data::datum::as_datum")]
         outcome: ral_core::fact::Done,
     },
-    /// What `/context` or `/resources` read, drawn when it was asked.
-    #[serde(alias = "resources")]
+    /// What `/context` or `/status` read, drawn when it was asked.
     Readout { card: Card },
 }
 

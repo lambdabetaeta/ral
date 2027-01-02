@@ -8,8 +8,8 @@ use crate::record::posting::{Posting, draft};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, listening, on_a_tiny_stack, post_line};
 use crate::record::{
-    AgentCommand, Audience, Birth, BirthKind, Brief, Control, Decision, FolderChange,
-    FolderOutcome, Forensic, Lineage, LocalControl, LocalPost, LocalRow, LocalSender,
+    AgentCommand, Audience, Birth, BirthKind, Brief, Control, Decision, Dismisser, FolderChange,
+    FolderOutcome, Forensic, Life, Lineage, LocalControl, LocalPost, LocalRow, LocalSender,
     LocalTranscript, ModelSelection, PostingId, RecordedFolder, Schedule, ScheduleOrigin, SeedKind,
     Sender, SideRow, Started, Status, Survivors,
 };
@@ -448,13 +448,36 @@ fn helper(child: AgentId, actor: AgentId, rows: Vec<SideRow>) -> Decision {
     })
 }
 
+fn person() -> Dismisser {
+    Dismisser::Person {
+        window: "1".repeat(Token::LEN).parse().unwrap(),
+        action: 1,
+    }
+}
+
+fn parent(agent: AgentId) -> Dismisser {
+    let rows = Vec::new();
+    Dismisser::Agent { agent, rows }
+}
+
+fn dismissal(by: Dismisser, target: AgentId, below: Vec<AgentId>) -> Decision {
+    let report = None;
+    Decision::Dismiss {
+        by,
+        target,
+        below,
+        report,
+    }
+}
+
 /// An exarchate on disk with something for every decision to restate.
 struct Seeded {
     dir: ral_core::own::TestDir,
     log: Log,
     /// The root's transcript.
     context: Context,
-    close: PostId,
+    /// The helper's command.
+    command: PostId,
     surface: PostId,
     human: PostId,
     clear: PostId,
@@ -464,7 +487,7 @@ struct Seeded {
 
 impl Seeded {
     /// The root over a helper and its helper, both owing their tasks; the
-    /// helper has a pending `/dismiss`; the root a `/clear`, a `/new`, a seed, a
+    /// helper has a pending `/context`; the root a `/clear`, a `/new`, a seed, a
     /// cron and a one-shot wakeup.
     fn new() -> Self {
         let dir = OwnDir::for_test("seeded").unwrap();
@@ -489,7 +512,7 @@ impl Seeded {
             });
             PostId::of(&push(local(agent, LocalRow::Control(row)))[0])
         };
-        let close = post(CHILD, LocalSender::Command(AgentCommand::Dismiss));
+        let command = post(CHILD, LocalSender::Command(AgentCommand::Context));
         let _ = post(CHILD, LocalSender::Surface);
         let surface = post(ROOT, LocalSender::Surface);
         let human = post(ROOT, LocalSender::Human);
@@ -517,7 +540,7 @@ impl Seeded {
             dir,
             log: recovered.log,
             context,
-            close,
+            command,
             surface,
             human,
             clear,
@@ -563,13 +586,12 @@ macro_rules! forged {
 #[test]
 fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let mut exarchate = Seeded::new();
-    let (close_command, surface, human) = (exarchate.close, exarchate.surface, exarchate.human);
+    let (surface, human) = (exarchate.surface, exarchate.human);
     let pre = exarchate.log.pre(AT);
     let pay = pre.pay_stopped(CHILD).unwrap();
-    let close = pre
-        .close(CHILD, Some(close_command), Cause::Ended, "closed".into())
-        .unwrap();
-    let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
+    let close = pre.close(CHILD, Cause::Ended, "closed".into()).unwrap();
+    let [dismiss, orders] =
+        [person(), parent(ROOT)].map(|by| pre.dismiss(by, CHILD, "dismissed".into()).unwrap());
     let clear = pre.clear(ROOT, exarchate.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
     let fire = pre.fire(ROOT, "cron").unwrap();
@@ -583,7 +605,9 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
             String::new(),
         )
         .unwrap();
-    for base in [&pay, &close, &dismiss, &clear, &rebind, &fire, &open] {
+    for base in [
+        &pay, &close, &dismiss, &orders, &clear, &rebind, &fire, &open,
+    ] {
         let line = Line::Decision(base.clone());
         assert!(line.apply(&pre).is_ok(), "{line:?}");
     }
@@ -591,11 +615,10 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         forged!(pay, Pay.report => |report| *report = None),
         forged!(pay, Pay.report => |report| *report = Some((GRAND, "done".into()))),
         forged!(close, Close.closed => |closed| closed.clear()),
-        forged!(close, Close.taken => |taken| *taken = Some(surface)),
-        forged!(close, Close.withdrawn => |withdrawn| withdrawn.clear()),
-        forged!(close, Close.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
         forged!(close, Close.report => |report| *report = None),
-        forged!(dismiss, Dismiss.closed => |closed| closed.clear()),
+        forged!(dismiss, Dismiss.below => |below| below.clear()),
+        forged!(dismiss, Dismiss.report => |report| *report = None),
+        forged!(orders, Dismiss.report => |report| *report = Some((ROOT, "done".into()))),
         forged!(clear, Clear.command => |command| *command = surface),
         forged!(clear, Clear.closed => |closed| closed.reverse()),
         forged!(clear, Clear.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
@@ -710,13 +733,12 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "not posted to its author",
         ),
         (
-            Decision::Dismiss {
-                actor: ROOT,
-                helper: GRAND,
-                closed: Vec::new(),
-                rows: Vec::new(),
-            },
+            dismissal(parent(ROOT), GRAND, Vec::new()),
             "open direct helper",
+        ),
+        (
+            dismissal(person(), ROOT, vec![GRAND, CHILD]),
+            "the first agent is never dismissed",
         ),
         (
             Decision::Rebind {
@@ -824,7 +846,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     let closed = exarchate
         .log
         .pre(AT)
-        .close(GRAND, None, Cause::Ended, "closed".into())
+        .close(GRAND, Cause::Ended, "closed".into())
         .unwrap();
     drop(append(&mut exarchate, Line::Decision(closed)));
     let late = SideRow::Forensic(Forensic::Cancelled);
@@ -835,9 +857,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
 fn the_first_agent_is_never_closed() {
     let mut exarchate = Seeded::new();
     let pre = exarchate.log.pre(AT);
-    let close = pre
-        .close(ROOT, None, Cause::Ended, "closed".into())
-        .unwrap();
+    let close = pre.close(ROOT, Cause::Ended, "closed".into()).unwrap();
     let before = exarchate.facts();
     exarchate.assert_refused(Line::Decision(close), "the first agent is never closed");
     assert_eq!(exarchate.facts(), before);
@@ -998,7 +1018,7 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
             false,
             true,
         ),
-        (Sender::Command(AgentCommand::Dismiss), false, false),
+        (Sender::Command(AgentCommand::Context), false, false),
         (Sender::Surface, false, true),
         (Sender::Seed(SeedKind::Continue), false, false),
     ];
@@ -1195,12 +1215,83 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     let failed = Status::Failed(Cause::Ended);
     let failed = pre.pay(CHILD, failed, "done".into(), None, Vec::new(), None);
     let (pending, no_bookings) = after(failed.unwrap(), CHILD);
-    assert!(no_bookings && pending.contains(&exarchate.close) && !pending.contains(&child_wakeup));
-    let closed = pre.close(CHILD, None, Cause::Ended, "done".into()).unwrap();
+    assert!(
+        no_bookings && pending.contains(&exarchate.command) && !pending.contains(&child_wakeup)
+    );
+    let closed = pre.close(CHILD, Cause::Ended, "done".into()).unwrap();
     assert_eq!(after(closed, CHILD), (vec![], true));
 
     let root_of = |agent| exarchate.log.node(agent).unwrap().root;
     assert_eq!([CHILD, GRAND].map(root_of), [ROOT, ROOT]);
+}
+
+/// What somebody asked goes and what came by itself stays; then no job opens and no command is
+/// taken, and only the person or, where the person's word does not stand, the parent wakes it.
+#[test]
+fn a_dismissal_leaves_what_came_by_itself_and_ends_by_a_post_that_may_wake() {
+    let mut exarchate = Seeded::new();
+    let append = |exarchate: &mut Seeded, line| {
+        let mut appended = exarchate.log.append(line, None, AT).unwrap();
+        PostId::of(&appended.commits.pop().unwrap())
+    };
+    let control = |agent, row| local(agent, LocalRow::Control(row));
+    let post = |sender| {
+        let (text, pictures) = ("input".into(), Vec::new());
+        LocalControl::Posted(LocalPost {
+            sender,
+            text,
+            pictures,
+        })
+    };
+    let dismiss = |exarchate: &mut Seeded, by| {
+        let decision = exarchate.log.pre(AT).dismiss(by, CHILD, "dismissed".into());
+        append(exarchate, Line::Decision(decision.unwrap()))
+    };
+    let life = |exarchate: &Seeded, agent| exarchate.log.control(agent).unwrap().mail().life();
+    let _ = append(&mut exarchate, control(CHILD, post(LocalSender::Human)));
+    let cron = booking(CHILD, "cron", Some("* * * * *"), ScheduleOrigin::Agent);
+    let _ = append(&mut exarchate, cron);
+    let fire = exarchate.log.pre(AT).fire(CHILD, "cron").unwrap();
+    let wakeup = append(&mut exarchate, Line::Decision(fire));
+    let paid = exarchate.log.pre(AT).pay_stopped(GRAND).unwrap();
+    let report = append(&mut exarchate, Line::Decision(paid));
+    let told = dismiss(&mut exarchate, person());
+
+    let state = exarchate.log.control(CHILD).unwrap();
+    let pending: Vec<_> = (state.mail().pending())
+        .map(|(id, post)| (id, &post.sender))
+        .collect();
+    assert!(
+        matches!(pending[..], [(_, Sender::Surface), (first, _), (second, _)]
+            if [first, second] == [wakeup, report]),
+        "{pending:?}"
+    );
+    assert!(!state.schedules().is_empty());
+    let status = state.mail().status().map(|(_, status)| status);
+    assert_eq!(status, Some(&Status::Failed(Cause::Dismissed)));
+    let hears = exarchate.log.post(ROOT, told).map(|post| &post.sender);
+    assert_eq!(hears, Some(&Sender::Report { child: CHILD }));
+    let stands = Life::Dismissed { by_person: true };
+    assert_eq!([CHILD, GRAND].map(|id| life(&exarchate, id)), [stands; 2]);
+
+    let job = control(CHILD, LocalControl::JobOpened);
+    exarchate.assert_refused(job, "an idle or interrupted session");
+    let command = post(LocalSender::Command(AgentCommand::Context));
+    exarchate.assert_refused(control(CHILD, command), "takes no command");
+    let of_parent = || Line::Decision(post_line(ROOT, vec![CHILD], Vec::new()));
+    exarchate.assert_refused(of_parent(), "may not wake it");
+    let _ = dismiss(&mut exarchate, parent(ROOT));
+    exarchate.assert_refused(of_parent(), "may not wake it");
+
+    let _ = append(&mut exarchate, control(CHILD, post(LocalSender::Human)));
+    assert_eq!(life(&exarchate, CHILD), Life::Idle);
+    assert_eq!(life(&exarchate, GRAND), stands, "each is woken by itself");
+
+    let _ = dismiss(&mut exarchate, parent(ROOT));
+    let of_grandchild = Line::Decision(post_line(GRAND, vec![CHILD], Vec::new()));
+    exarchate.assert_refused(of_grandchild, "may not wake it");
+    let _ = append(&mut exarchate, of_parent());
+    assert_eq!(life(&exarchate, CHILD), Life::Idle);
 }
 
 /// The rows that count as activity, each on a line stamped with its number.
@@ -1273,10 +1364,8 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         let rows = Line::Decision(decision.clone()).project().into_iter();
         rows.map(|(agent, _)| agent).collect()
     };
-    let close = pre
-        .close(CHILD, None, Cause::Ended, "closed".into())
-        .unwrap();
-    assert_eq!(owners(&close), [GRAND, CHILD, CHILD, CHILD, ROOT]);
+    let close = pre.close(CHILD, Cause::Ended, "closed".into()).unwrap();
+    assert_eq!(owners(&close), [GRAND, CHILD, CHILD, ROOT]);
     let clear = pre.clear(ROOT, exarchate.clear).unwrap();
     assert_eq!(owners(&clear)[..2], [GRAND, CHILD]);
 
@@ -1298,7 +1387,11 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         })
     };
     let posted = |rows| post_line(ROOT, vec![CHILD], rows);
-    let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
+    let dismiss = |rows| {
+        let agent = ROOT;
+        let by = Dismisser::Agent { agent, rows };
+        pre.dismiss(by, CHILD, String::new()).unwrap()
+    };
     let open = |rows| {
         pre.open(
             &exarchate.context,
@@ -1538,13 +1631,16 @@ fn spent_counts_each_request_without_an_end_as_unreported() {
         let error = ProviderError::Cancelled;
         forensic(CHILD, Forensic::ProviderError { error })
     };
-    let dismissal: Next =
-        |exarchate| Line::Decision(exarchate.log.pre(AT).dismiss(ROOT, CHILD, Vec::new()));
+    let close: Next = |exarchate| {
+        let pre = exarchate.log.pre(AT);
+        let closed = pre.close(CHILD, Cause::Ended, "closed".into());
+        Line::Decision(closed.unwrap())
+    };
     let resume: Next = |exarchate| Line::Decision(opening(exarchate, |_| {}));
     let cases: [(AgentId, &[Next], [u32; 2]); 5] = [
         (ROOT, &[prompt, answer], [0, 0]),
         (CHILD, &[failure], [0, 0]),
-        (CHILD, &[dismissal], [1, 1]),
+        (CHILD, &[close], [1, 1]),
         (ROOT, &[resume], [1, 1]),
         (CHILD, &[], [0, 1]),
     ];

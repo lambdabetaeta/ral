@@ -109,6 +109,11 @@ impl State {
             .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
     }
 
+    /// Whether `agent` was dismissed, and nothing has woken it.
+    pub(super) fn is_dismissed(&self, agent: AgentId) -> bool {
+        (self.log.control(agent)).is_some_and(|control| control.mail().is_dismissed())
+    }
+
     pub(super) fn others_work(&self, agent: AgentId) -> bool {
         (self.live_agents.iter()).any(|(&id, live)| id != agent && live.active)
     }
@@ -832,6 +837,20 @@ impl Exarchate {
             .filter_map(|live| guard.view(&live.who).ok())
             .filter(View::is_live)
             .filter_map(|view| f(&view))
+            .collect()
+    }
+
+    /// Who below `agent` may still do anything in a shell: those not dismissed, and those whose
+    /// shell is still to end.
+    pub(crate) fn engaged_below(&self, agent: AgentId) -> Vec<Arc<str>> {
+        let Ok(guard) = self.lock() else {
+            return Vec::new();
+        };
+        (guard.log.subtree(agent).into_iter())
+            .filter(|&id| id != agent)
+            .filter_map(|id| guard.live_agents.get(&id))
+            .filter(|live| live.shell_ends || !guard.is_dismissed(live.who.id))
+            .map(|live| Arc::clone(&live.who.name))
             .collect()
     }
 

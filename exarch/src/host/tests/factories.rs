@@ -67,7 +67,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     binds(&mut root);
     let mut helper = testkit::marshalled_child(&root, "helper", "`inherit");
     assert!(scope_has(&mut helper, "mark"), "{over}: from its parent");
-    helper.mailbox.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended).unwrap();
     drop(helper);
     let _ended = testkit::drain_one(&mut root.mailbox);
 

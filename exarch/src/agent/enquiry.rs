@@ -126,6 +126,7 @@ impl Host for Dispatch<'_> {
         // What a `guard`'s release asks is over with the call.
         let scope = &scope.unshielded();
         let request = decode(&req, self.owner.who())?.into_request();
+        self.owner.may_act().map_err(|why| recording(&why))?;
         if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::Quiesced)));
         }

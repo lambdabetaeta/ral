@@ -213,7 +213,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(UserAction::Command(AgentCommand::Resources))
+            .act(UserAction::Command(AgentCommand::Status))
             .unwrap();
         handle.say("second").unwrap();
     });
@@ -221,7 +221,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     let outcome = session.deliberate(&exchange).unwrap();
     assert!(matches!(outcome, Outcome::Cancelled));
     assert!(exchange.is_cancelled() && session.is_ready());
-    assert_eq!(session.address().queued(), ["/resources", "fresh"]);
+    assert_eq!(session.address().queued(), ["/status", "fresh"]);
     let records = records(&session);
     let steered = records.iter().filter_map(|record| match record {
         Record::Transcript(Transcript::Steering { text, .. }) => Some(text.as_str()),

@@ -1,7 +1,6 @@
 //! The agents family: spawn, status reads, Stop and Dismiss.
 
 use super::*;
-use crate::agent::fleet::ChildThread;
 use crate::agent::gauge::Gauges;
 use crate::agent::testkit::{
     helper_of, join_one, replying, scripted, seen, take_job, take_task, torn_down,
@@ -125,8 +124,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
 }
 
 #[test]
-fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
-    use crate::exarchate::OfferedItem;
+fn a_birth_overtaken_after_adoption_takes_no_task() {
     use crate::record::Unavailable;
     use std::sync::mpsc;
 
@@ -149,18 +147,18 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                         fleet.exarchate.exit_root(actor.id(), Cause::Cancelled);
                         sealed.send(()).unwrap();
                     } else {
+                        let row = |accepted: bool| {
+                            assert!(accepted);
+                            // The parked sync resumes only once this line is written.
+                            sealed.send(()).unwrap();
+                            let text = "dismiss parked helper".into();
+                            crate::record::Forensic::SystemNote { text }.into()
+                        };
+                        // It waits until the newborn has ended its shell.
                         assert!(
                             actor
                                 .as_owner()
-                                .dismiss(helper.id(), |accepted| {
-                                    assert!(accepted);
-                                    // The parked sync resumes only once this line is written.
-                                    sealed.send(()).unwrap();
-                                    crate::record::Forensic::SystemNote {
-                                        text: "dismiss parked helper".into(),
-                                    }
-                                    .into()
-                                })
+                                .dismiss(helper.id(), row, &SessionScope::default())
                                 .unwrap()
                         );
                     }
@@ -172,33 +170,29 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                         at_seal.recv_timeout(WAIT).unwrap();
                         Ok(())
                     });
-                    assert!(
-                        enquiries
-                            .ask(start_req(parent, "never offered", "overtaken"))
-                            .is_err()
-                    );
+                    let started = enquiries.ask(start_req(parent, "never offered", "overtaken"));
+                    assert_eq!(started.is_err(), cut);
                 });
                 overtaker.join().unwrap()
             });
             let id = helper.id();
-            assert!(helper.home().is_cancelled());
-            assert_eq!(fleet.exarchate.closed_at(id).is_some(), !cut);
+            assert_eq!(helper.home().is_cancelled(), cut);
             assert!(
                 !fleet.unjoined(Some(actor.id())).is_empty(),
                 "the parked thread was adopted"
             );
-            assert_eq!(join_one(&fleet, id), [] as [String; 0]);
-            let mut offered = mailbox.drain().unwrap();
             if !cut {
-                assert!(
-                    matches!(offered.front(), Some(OfferedItem::Join(joined)) if *joined == id)
-                );
-                assert_eq!(offered.join().unwrap(), Some(id));
+                let dismissed = helper.inspect(|view| view.mail().is_dismissed()).unwrap();
+                assert!(dismissed && helper.is_live());
+                helper.close_for_test();
             }
-            assert!(offered.front().is_none(), "no duplicate Join or report");
-            let (writes, vitals) = seen(&fleet.exarchate, id).expect("its death is told");
-            assert!(vitals.gone.is_some());
-            assert_eq!(writes, 1, "one death, and no birth before it");
+            assert_eq!(join_one(&fleet, id), [] as [String; 0]);
+            if cut {
+                assert!(mailbox.drain().unwrap().front().is_none());
+                let (writes, vitals) = seen(&fleet.exarchate, id).expect("its death is told");
+                assert!(vitals.gone.is_some());
+                assert_eq!(writes, 1, "one death, and no birth before it");
+            }
             assert!(
                 !agent_records(&fleet.exarchate.emitter(id))
                     .iter()
@@ -238,7 +232,7 @@ fn await_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
         assert_waits(enquiries);
         take_task(&mut helper.mailbox);
         helper.mailbox.deliver_report(reply).unwrap();
-        helper.mailbox.close(Cause::Ended, None).unwrap();
+        helper.mailbox.close(Cause::Ended).unwrap();
         drop(helper);
         assert!(enquiries.fleet.exarchate.named("helper").is_err());
         assert_answers(enquiries);
@@ -506,22 +500,12 @@ fn a_stop_that_cannot_append_its_row_cuts_the_exarchate_without_an_act() {
     });
 }
 
-/// Dismiss ends the asker's own helper only, and claims an act only
-/// where the helper was still open.
+/// It reaches the asker's own helper only, and claims an act only where the helper was still open.
 #[test]
-fn dismiss_ends_an_own_helper_only() {
+fn an_agent_dismisses_an_own_helper_only() {
     with_spawnable_enquiries(3, |enquiries, fleet, _| {
-        let helper = helper_of(&fleet, enquiries.owner, "helper");
-        let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
-        let handle = (*helper).clone();
-        let joined = ChildThread::new(std::thread::spawn(move || {
-            let ended = || (!helper.is_live()).then_some(());
-            ral_core::test_helper::eventually(Duration::from_secs(10), ended)
-                .expect("the helper is ended");
-            vec!["helper's teardown failure".into()]
-        }));
-        fleet.launch.adopt(Arc::clone(handle.who()), joined);
-
+        let mut helper = helper_of(&fleet, enquiries.owner, "helper");
+        let mut grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
         let error = enquiries.ask(dismiss("grandchild")).unwrap_err();
         assert_eq!(
             error.reason,
@@ -532,20 +516,26 @@ fn dismiss_ends_an_own_helper_only() {
                 .plain()
                 .contains("dismiss only an agent you started; its parent may dismiss it")
         );
-        assert!(handle.is_live() && grandchild.is_live());
+        let (below, address) = ((*grandchild).clone(), (*helper).clone());
+        let dismissed = |of: &AgentAddress| of.inspect(|view| view.mail().is_dismissed()).unwrap();
+        assert!(!dismissed(&address) && !dismissed(&below));
 
         let (_, syncs) = cursor(enquiries);
-        enquiries.ask(dismiss("helper")).unwrap();
+        std::thread::scope(|threads| {
+            for owner in [&mut helper.mailbox, &mut grandchild.mailbox] {
+                threads.spawn(|| {
+                    while !matches!(owner.next(), Next::EndShell) {}
+                    owner.shell_ended();
+                });
+            }
+            enquiries.ask(dismiss("helper")).unwrap();
+        });
         assert_eq!(cursor(enquiries).1, syncs + 1);
-        let failures = join_one(&fleet, handle.id());
-        assert_eq!(failures, ["helper's teardown failure"]);
-        assert!(!handle.is_live() && !grandchild.is_live());
-        assert!(enquiries.fleet.exarchate.named("helper").is_err());
+        assert!(dismissed(&address) && dismissed(&below));
         let audit = enquiries.audit();
 
-        let (_, syncs) = cursor(enquiries);
+        helper.mailbox.close(Cause::Ended).unwrap();
         enquiries.ask(dismiss("helper")).unwrap();
-        assert_eq!(cursor(enquiries).1, syncs);
         assert_eq!(enquiries.audit(), audit);
         assert_eq!(
             outcomes(enquiries)[1..],
@@ -584,36 +574,6 @@ fn a_post_is_answered_and_read_back_by_those_who_may() {
         stopped.cancel(CancelCause::Interrupted);
         let released = post_req("exarch", "done");
         assert!(hidden.ask_under(released, &stopped).is_ok());
-    });
-}
-
-#[test]
-fn a_dismissed_helper_lets_go_of_its_name() {
-    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
-        set_enquiries_provider(enquiries, replying(&["'one'", "'two'"]));
-        start_named(enquiries, "helper").unwrap();
-        assert_eq!(next_report(agent, &fleet), Status::Replied(text("one")));
-        let old = fleet.exarchate.named("helper").unwrap();
-        wait_quiesced(&old);
-        enquiries.ask(dismiss("helper")).unwrap();
-        assert!(!old.is_live());
-        assert!(
-            fleet.exarchate.named("helper").is_err(),
-            "dismiss returns only after the name is released"
-        );
-        start_named(enquiries, "helper").unwrap();
-        let newest = fleet.exarchate.named("helper").unwrap();
-        assert_ne!(old.id(), newest.id());
-        assert_eq!(join_one(&fleet, old.id()), [] as [String; 0]);
-        let Next::Command { mut offered, .. } = agent.next() else {
-            panic!("the dismissed helper's join precedes the new helper's report");
-        };
-        assert_eq!(offered.join().unwrap(), Some(old.id()));
-        drop(offered);
-        assert_eq!(next_report(agent, &fleet), Status::Replied(text("two")));
-        wait_quiesced(&newest);
-        let answer = enquiries.ask(awaited("helper")).unwrap();
-        assert_eq!(str_field(&answer, "reply"), Some("two"));
     });
 }
 

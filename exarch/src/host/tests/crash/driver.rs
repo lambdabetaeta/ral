@@ -15,7 +15,7 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
-use ral_core::process::CancelCause;
+use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
@@ -489,10 +489,15 @@ fn tree(dir: &OwnDir) -> Host {
         text: "test decision".into(),
     });
     let _ = testkit::post(&root.mailbox, first.address(), "a second task");
-    first.mailbox.close(Cause::Ended, None).unwrap();
+    first.mailbox.close(Cause::Ended).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");
-    assert!(root.mailbox.dismiss(second.id(), |_| row).unwrap());
+    // Its shell has no thread to end it, so nobody waits for that.
+    let over = SessionScope::default().child();
+    over.cancel(CancelCause::Cancelled);
+    let dismissed = root.mailbox.dismiss(second.id(), |_| row, &over);
+    assert!(dismissed.unwrap());
+    second.mailbox.close(Cause::Ended).unwrap();
     drop(second);
     testkit::host(root)
 }

@@ -34,14 +34,18 @@ fn context_card_records_a_display_commit() {
     let mut first = Agent::for_test("system").unwrap();
     let mut session = human_child(&mut first, Memory::Amnemon, None).unwrap();
     close_exchange(&mut session, "one", "answer");
-    let handle = session.address();
+    let handle = session.address().clone();
     let post = handle
         .act(UserAction::Command(AgentCommand::Context))
         .unwrap();
-    handle
-        .act(UserAction::Command(AgentCommand::Dismiss))
-        .unwrap();
-    assert_eq!(session.run(), crate::record::Cause::Ended);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let taken = || handle.queued_posts().is_empty().then_some(());
+            ral_core::test_helper::eventually(std::time::Duration::from_secs(10), taken).unwrap();
+            handle.close_for_test();
+        });
+        assert_eq!(session.run(), crate::record::Cause::Ended);
+    });
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
     let commits = crate::exarchate::commits(session.emitter());
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {

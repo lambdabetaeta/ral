@@ -9,12 +9,12 @@ use crate::failure::ScheduleFailure;
 use crate::record::{
     AgentId, Authored, Brief, ControlState, Forensic, LocalControl, LocalPost, LocalRow,
     LocalSender, NonEmpty, PostId, RemoteEngine, Schedule, ScheduleOrigin, Sender, SideRow,
-    Unavailable,
+    Transient, Unavailable,
 };
 use crate::schedule::unix_ms;
 use jiff::Timestamp;
 use ral_core::data::datum::Datum as _;
-use ral_core::process::{CancelCause, Scope};
+use ral_core::process::Scope;
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::time::Instant;
 
@@ -128,10 +128,8 @@ impl Guard<'_> {
     /// Strike what `agent` has in hand: the row that says so, to be written next under this lock.
     /// The strike does not wait for a slow disk.
     pub(in crate::exarchate) fn strike(&self, agent: AgentId) -> LocalControl {
-        if let Ok(live) = self.live_agent(agent)
-            && let Some(InHand::Exchange(scope) | InHand::Command(scope)) = &live.in_hand
-        {
-            scope.cancel(CancelCause::Interrupted);
+        if let Ok(live) = self.live_agent(agent) {
+            live.strike();
         }
         LocalControl::Stopped
     }
@@ -289,6 +287,19 @@ impl Actor {
 }
 
 impl AgentMailbox {
+    /// The shell of a dismissed agent has ended, or is given up: it is silent no more, and the agent
+    /// may be woken with another.
+    pub(crate) fn shell_ended(&self) {
+        let id = self.id();
+        self.exarchate()
+            .transient(id, Transient::ShellSilent(false));
+        if let Ok(mut guard) = self.exarchate().lock()
+            && let Ok(live) = guard.live_agent_mut(id)
+        {
+            live.shell_ends = false;
+        }
+    }
+
     /// Certify that the agent's shell is now `engine`.
     pub(crate) fn engine_made(&self, engine: RemoteEngine) -> Result<(), Unavailable> {
         let made = self.control(LocalControl::EngineMade(engine), Vec::new())?;
@@ -335,7 +346,7 @@ impl AgentMailbox {
             }
             Some(_) => return Ok(Err(ScheduleFailure::DuplicateLiveLabel(label.into()))),
         };
-        let _ = guard.live_agent(self.id())?;
+        let _ = self.stands(&guard)?;
         let booked = LocalControl::Scheduled {
             label: label.to_string(),
             schedule,
@@ -357,7 +368,7 @@ impl AgentMailbox {
         if guard.view(&self.who)?.schedules().get(label).is_none() {
             return Ok(false);
         }
-        let _ = guard.live_agent(self.id())?;
+        let _ = self.stands(&guard)?;
         let removed = LocalControl::Unscheduled {
             label: label.to_string(),
         };
@@ -380,14 +391,14 @@ impl AgentMailbox {
         Ok(())
     }
 
-    /// Write `control` and `tail` as one line: its number.
+    /// Write `control` and `tail` as one line, unless the shell is to end: its number.
     pub(crate) fn control(
         &self,
         control: LocalControl,
         tail: Vec<SideRow>,
     ) -> Result<u64, Unavailable> {
         let mut guard = self.exarchate().lock()?;
-        let _ = guard.live_agent(self.id())?;
+        let _ = self.stands(&guard)?;
         let commit = guard.local(self.id(), line(control, tail), None, None)?;
         drop(guard);
         Ok(commit.number())

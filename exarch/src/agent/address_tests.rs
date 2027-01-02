@@ -2,7 +2,8 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, drain_one, helper_of, post, test_agent};
 use crate::exarchate::PostDetail;
-use crate::record::{Cause, Control, Post, Record, Sender, Status, ViewEvent};
+use crate::record::{Cause, Control, Post, Record, Sender, SideRow, Status, ViewEvent};
+use ral_core::process::SessionScope;
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
     test_agent(fleet, name, None).unwrap()
@@ -42,10 +43,11 @@ fn a_panic_while_dismissing_ends_the_exarchate_without_appending() {
     let emitter = fleet.exarchate.emitter(parent.id());
     let syncs = emitter.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
-        parent.mailbox.dismiss(helper.id(), |accepted| {
+        let row = |accepted: bool| -> SideRow {
             assert!(accepted);
             panic!("while dismissing");
-        })
+        };
+        (parent.mailbox).dismiss(helper.id(), row, &SessionScope::default())
     }))
     .unwrap_err();
     assert_eq!(unwind.downcast_ref::<&str>(), Some(&"while dismissing"));
@@ -65,17 +67,20 @@ fn a_panic_while_dismissing_ends_the_exarchate_without_appending() {
 fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let (fleet, mut parent, helper) = family();
     post(&parent.mailbox, &helper, "unread");
-    let pending = helper.queued_posts();
-    helper.mailbox.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended).unwrap();
     assert_eq!(helper.queued_posts(), []);
     let commits = crate::exarchate::commits(&fleet.exarchate.emitter(helper.id()));
     let last = commits.last().unwrap();
     let tail = last.values();
-    assert!(matches!(tail.as_slice(),
-        [Record::Control(Control::Status { status: Status::Failed(Cause::Ended) }),
-         Record::Control(Control::Withdrawn { posts }),
-         Record::Control(Control::SessionClosed)]
-        if posts.iter().copied().collect::<Vec<_>>() == pending));
+    assert!(matches!(
+        tail.as_slice(),
+        [
+            Record::Control(Control::Status {
+                status: Status::Failed(Cause::Ended)
+            }),
+            Record::Control(Control::SessionClosed)
+        ]
+    ));
     assert!(
         matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(PostDetail::Ended(ViewEvent::SubagentDone { outcome: Status::Failed(Cause::Ended), .. }))) if child == helper.id())
     );
