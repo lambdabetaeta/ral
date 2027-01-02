@@ -259,7 +259,7 @@ pub(crate) struct Deposit {
 /// Agent counts after an enquiry other than `list` or `await`.
 #[derive(Datum)]
 pub struct Summary {
-    /// Other live agents in the caller's tree.
+    /// Other agents in the caller's tree that are not dismissed.
     pub live: UnsignedInt<usize>,
     /// Quiesced direct children with a reply; reading does not consume it.
     pub replied: UnsignedInt<usize>,
@@ -296,6 +296,8 @@ pub enum RosterState {
     Replied,
     /// Parked with no reply.
     Waiting,
+    /// It does nothing until a post wakes it.
+    Dismissed,
 }
 
 // ── `exarch-board` ───────────────────────────────────────────────────────

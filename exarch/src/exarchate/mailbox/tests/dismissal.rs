@@ -63,6 +63,10 @@ fn a_dismissal_strikes_at_once_and_a_waking_word_waits_for_the_shell() {
     assert!(worker.post(note(), false).is_err() && helper.post(note(), true).is_err());
     assert!(helper.side_row(row("late")).is_err() && helper.may_act().is_err());
     assert!(helper.control(pin(), Vec::new()).is_err());
+    assert!(
+        helper.fence(rows("late")).is_err(),
+        "no shell shares a generation"
+    );
     assert!(helper.reply(FOValue::Unit, row("reply")).is_err());
     assert!(helper.unschedule("none", Vec::new()).is_ok_and(|was| !was));
 

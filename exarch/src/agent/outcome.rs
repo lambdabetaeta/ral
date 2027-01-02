@@ -38,8 +38,8 @@ pub enum Fault {
     /// The provider's own failure, which the attend loop records and may
     /// nudge over.
     Provider(ProviderError),
-    /// The engine is gone: no further tool call can dispatch, and the loop
-    /// around this one ends too.
+    /// The engine is gone, and the loop around this one ends too; or none could be made for an
+    /// agent without one, and the next message tries again.
     Disconnected(Disconnect),
     /// The session log refused a mutation as written; the session is usable.
     Refused(ContextFailure),

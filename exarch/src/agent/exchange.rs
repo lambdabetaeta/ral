@@ -63,10 +63,7 @@ impl Agent {
     }
 
     fn deliberation(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
-        if self.live_engine().is_none() {
-            return self.halted(String::new());
-        }
-        if let Some(rows) = NonEmpty::collect(self.replace_disconnected_engine(exchange)?) {
+        if let Some(rows) = NonEmpty::collect(self.have_engine(exchange)?) {
             self.body.log.extend_turn(rows)?;
         }
         let mut retried = false;
@@ -365,7 +362,7 @@ impl Agent {
         }
         let climbed = self.climbed(exchange);
         // After the gauges, whose probes may meet the loss.
-        let mut rows = self.replace_disconnected_engine(exchange)?;
+        let mut rows = self.have_engine(exchange)?;
         rows.extend(self.tell(climbed));
         if let Some(rows) = NonEmpty::collect(rows) {
             self.body.log.extend_turn(rows)?;
@@ -405,15 +402,21 @@ impl Agent {
         Ok(())
     }
 
-    /// Replace an engine found disconnected at rest: the rows that tell of it,
-    /// none if it stands, or if a stop leaves that to the next exchange.
+    /// Replace an engine found disconnected at rest, or one that a dismissal ended: the rows that
+    /// tell of it, none if it stands, or if a stop leaves that to the next exchange.
     ///
     /// # Errors
-    /// The disconnect cause, where the agent has ended instead.
-    fn replace_disconnected_engine(
-        &mut self,
-        exchange: &Scope,
-    ) -> Result<Vec<LocalTranscript>, Fault> {
+    /// Why there is none. If one was disconnected, the agent has ended.
+    fn have_engine(&mut self, exchange: &Scope) -> Result<Vec<LocalTranscript>, Fault> {
+        if matches!(self.state, EngineState::Absent) {
+            return match self.make_shell(exchange) {
+                // A chat lost nothing.
+                Ok(()) if self.fleet.launch.policy.tools.is_empty() => Ok(Vec::new()),
+                Ok(()) => Ok(vec![LocalTranscript::Notice { text: WOKEN.into() }]),
+                Err(_) if exchange.is_cancelled() => Ok(Vec::new()),
+                Err(why) => Err(why),
+            };
+        }
         let Some(cause) = self.live_engine().and_then(Engine::disconnect_cause) else {
             return Ok(Vec::new());
         };
@@ -574,6 +577,12 @@ impl Agent {
         Ok(Outcome::Cancelled)
     }
 }
+
+/// What an agent reads before the message that ended its dismissal is answered.
+const WOKEN: &str = "You were dismissed, and are woken again. A fresh shell has replaced yours under \
+    your grants: shell bindings and cwd/env changes from before are gone, and your background jobs \
+    were told to end. Any helpers you had were dismissed with you. Pins, schedules, and files on disk \
+    stand.";
 
 /// Every tool call in an interrupted answer receives this result.
 const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";

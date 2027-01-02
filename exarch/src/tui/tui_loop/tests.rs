@@ -102,7 +102,7 @@ fn with_no_agent_left_ctrl_d_leaves() {
         app.key(key, &ctx())
     };
     assert_eq!(leave(&mut app), None);
-    app.tabs.freeze(AgentId::new(0));
+    app.freeze(AgentId::new(0));
     assert_eq!(leave(&mut app), Some(Handoff::Detach));
     app.matrix = Matrix::Navigating(AgentId::new(0));
     assert_eq!(leave(&mut app), Some(Handoff::Detach));

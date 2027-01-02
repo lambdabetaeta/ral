@@ -143,7 +143,10 @@ impl Agent {
                     Err(_) => break,
                 },
             }
-            if let EngineState::Lost(loss) = &self.state {
+            // Dismissed meanwhile, the agent stays, and is next to end its shell.
+            if let EngineState::Lost(loss) = &self.state
+                && (self.address().inspect(|view| !view.shell_ends())).unwrap_or(true)
+            {
                 let reason = match loss {
                     Loss::Disconnected(cause) => Cause::disconnected(cause),
                     Loss::Uncertified => Cause::Ended,
@@ -177,13 +180,13 @@ impl Agent {
     }
 
     /// When to ask for gists if nobody comes: an agent that converses, holds a
-    /// tool and has a cache worth keeping.
+    /// tool, has a shell and has a cache worth keeping.
     fn asks_at(&self) -> Option<Instant> {
         let Body { nudges, client, .. } = &self.body;
         let IdleQuestion::Due(since) = nudges.question else {
             return None;
         };
-        if !nudges.steers || !self.lasting() {
+        if !nudges.steers || !self.lasting() || self.live_engine().is_none() {
             return None;
         }
         let read = self.body.cached_at()?;

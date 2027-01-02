@@ -21,7 +21,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
             .expect("both tabs have a scrollback")
             .push_chrome(Chrome::Event(Event::note(text)));
     }
-    tabs.freeze(child);
+    tabs.freeze(child, |_| false);
     let tab = tabs.tab_mut(child).expect("the child has a tab");
     let Life::Lingering(_, at) = &mut tab.life else {
         panic!("a dead child lingers");
@@ -30,12 +30,12 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
         .checked_sub(LINGER + Duration::from_secs(1))
         .expect("an instant a minute back");
 
-    tabs.tick();
+    tabs.tick(|_| false);
     assert!(tabs.scrollback(child).is_none());
     assert_eq!(tabs.scrollback(root).unwrap().probe_figures().blocks, 1);
 
     let list = |height| {
-        let rows = tabs.rows(|_| None);
+        let rows = tabs.rows(|_| false, |_| None);
         let lines = matrix::strip(&rows, root, None, height, 1);
         lines.iter().map(ToString::to_string).collect::<Vec<_>>()
     };

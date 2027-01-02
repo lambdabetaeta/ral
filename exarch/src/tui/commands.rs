@@ -175,14 +175,15 @@ const COMMANDS: &[Spec] = &[
         name: "/dismiss",
         aliases: &[],
         arg: Arg::No,
-        help: "End this agent and its helpers for good. The first agent stays.",
+        help: "End the shell and background jobs of this agent and its helpers. Each keeps its \
+               conversation, and writing to it wakes it. The first agent stays.",
         command: |_| Command::Dismiss,
     },
     Spec {
         name: "/focus",
         aliases: &[],
         arg: Arg::Required("<name>"),
-        help: "Show the tab of a live agent.",
+        help: "Show the tab of a live agent, a dismissed one too.",
         command: |a| Command::Focus(a.to_owned()),
     },
     Spec {
@@ -455,10 +456,17 @@ pub(super) fn cmd_export(app: &mut App, arg: &str, ctx: &CommandCtx<'_>) {
 /// renewed: attention alone must not keep a child alive.
 pub(super) fn cmd_focus(app: &mut App, arg: &str) {
     let id = app.tabs.focused();
-    match app.tabs.by_name(arg, |id| app.window.lives(id)) {
-        Some(target) => app.tabs.set_focus(target),
-        None => app.push_error(id, &format!("no live tab named {arg}")),
+    if let Some(target) = app.tabs.by_name(arg, |id| app.window.lives(id)) {
+        return app.tabs.set_focus(target);
     }
+    let log = app.window.log();
+    let hidden = |id| app.window.lives(id) && log.dismissed(id);
+    let dismissed = app.tabs.names(hidden).collect::<Vec<_>>().join(", ");
+    let mut why = format!("no live tab named {arg}");
+    if !dismissed.is_empty() {
+        let _ = write!(why, ". Dismissed: {dismissed}");
+    }
+    app.push_error(id, &why);
 }
 
 /// Ask the exarchate about its accounts, or, before there is one, this computer's own; for the

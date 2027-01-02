@@ -9,7 +9,9 @@ use std::time::Duration;
 
 impl RosterState {
     fn of(view: &View<'_>) -> Self {
-        if view.working() {
+        if view.mail().is_dismissed() {
+            Self::Dismissed
+        } else if view.working() {
             if view.waits() && !view.active() {
                 Self::WaitingOnAgents
             } else {
@@ -49,10 +51,9 @@ pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
     let root = reader.who().root().id;
     let reader = reader.id();
     let replied = fleet.exarchate.survey(|view| {
-        let who = view.who();
-        (who.id != reader && who.root().id == root).then(|| {
-            who.parent_id() == Some(reader) && matches!(RosterState::of(view), RosterState::Replied)
-        })
+        let (who, state) = (view.who(), RosterState::of(view));
+        (who.id != reader && who.root().id == root && state != RosterState::Dismissed)
+            .then(|| who.parent_id() == Some(reader) && state == RosterState::Replied)
     });
     Summary {
         live: UnsignedInt(replied.len()),

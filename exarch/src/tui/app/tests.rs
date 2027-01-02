@@ -123,6 +123,31 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
 }
 
 #[test]
+fn a_dismissed_agent_gives_its_words_back_and_its_tab_is_hidden_but_kept() {
+    let (mut app, _served, root, fleet) = app_in_fleet();
+    let mut child = test_agent(&fleet, "kid", Some(&root.mailbox)).unwrap();
+    let id = child.id();
+    until(&mut app, |app| app.window.lives(id));
+    app.tabs.set_focus(id);
+    let ctx = ctx();
+    let _job = take_job(&mut child.mailbox).expect("its task");
+    app.push_note(id, "its transcript");
+    app.window.post(id, "later");
+    until(&mut app, |app| app.window.log().recallable(id) == ["later"]);
+
+    let _ = crate::tui::commands::route_submit("/dismiss".into(), &mut app, &ctx);
+    until(&mut app, |app| app.prompt_state.prompt_text() == "later");
+
+    let listed = |app: &App| app.rows().iter().any(|row| row.id == id);
+    assert!(listed(&app), "the focused tab stays");
+    app.tabs.set_focus(root.id());
+    assert!(!listed(&app));
+    assert!(app.tabs.scrollback(id).unwrap().probe_figures().blocks > 0);
+    let _ = crate::tui::commands::route_submit("/focus kid".into(), &mut app, &ctx);
+    assert!(listed(&app));
+}
+
+#[test]
 fn a_window_attached_later_counts_who_had_ended() {
     let (_first, served, root, fleet) = app_in_fleet();
     let child = test_agent(&fleet, "kid", Some(&root.mailbox)).unwrap();
@@ -615,7 +640,7 @@ fn watch_only_tabs_cannot_paste_or_accept_a_popup() {
     let (mut app, _served, root) = app();
     app.prompt_state.set_prompt("/th");
     let child = watched(&mut app, &root);
-    app.tabs.freeze(child);
+    app.freeze(child);
     app.tabs.set_focus(child);
     assert!(!app.is_steerable());
     app.paste("must not enter the draft", &ctx());
@@ -1058,7 +1083,7 @@ fn a_copy_needs_the_prompts_focus_and_a_click_on_its_selection() {
     mouse(&mut app, [(RIGHT, 2, 1)]);
 
     let child = watched(&mut app, &root);
-    app.tabs.freeze(child);
+    app.freeze(child);
     app.tabs.set_focus(child);
     ctrl(&mut app, 'c');
     app.tabs.set_focus(root.id());

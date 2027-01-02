@@ -734,7 +734,12 @@ fn opening(
         replay
             .open()
             .filter(|&child| parent_of(replay, child) == Some(id))
-            .map(|child| format!("{} (agent {child})", replay.head(child).started.name))
+            .map(|child| {
+                let dismissed = replay.control(child).mail().is_dismissed();
+                let mark = if dismissed { ", dismissed" } else { "" };
+                let name = &replay.head(child).started.name;
+                format!("{name} (agent {child}{mark})")
+            })
             .collect(),
     );
     let bookings = shown(
@@ -744,12 +749,15 @@ fn opening(
             .map(|(label, schedule)| format!("{label} at {}", timestamp(schedule.next_unix_ms)))
             .collect(),
     );
-    let note = format!(
+    let mut note = format!(
         "Resumed at {}; last active at {}.\n{}",
         timestamp(now),
         timestamp(replay.head(id).last_activity),
         options.shells.notice(),
     );
+    if mail.is_dismissed() {
+        note.push_str("\nYou were dismissed before that: the next message to you wakes you.");
+    }
     // Names, labels and keys are a model's words, so they are passed on too.
     let pins = shown(state.pins().keys().cloned().collect());
     let mut received = format!(

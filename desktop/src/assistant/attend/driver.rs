@@ -507,7 +507,8 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
             WindowEvent::Fault(_, message) | WindowEvent::Trouble(message) => {
                 live.picture.error(&message);
             }
-            WindowEvent::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
+            // A helper's failure to end its shell does not end the conversation.
+            WindowEvent::Gone(ROOT, why) if !why.is_empty() => self.fail(why.join("\n")),
             WindowEvent::Link => {
                 let away = live.window.lost_link().map(str::to_owned);
                 // Without a link it asks nothing.
@@ -584,13 +585,13 @@ impl<P: FnMut(ConversationUpdate)> ConversationDriver<P> {
         };
         for row in commit.records() {
             match row.value() {
+                // The page shows the first agent alone, and a helper ends no conversation.
+                _ if commit.agent() != ROOT => {}
                 // The outcome of the change says it, and the exarchate must not end before that.
-                Record::Forensic(Forensic::TeardownFailed { .. })
-                    if commit.agent() == ROOT && changing => {}
+                Record::Forensic(Forensic::TeardownFailed { .. }) if changing => {}
                 Record::Forensic(Forensic::TeardownFailed { failure }) => {
                     failed = Some(failure.clone());
                 }
-                _ if commit.agent() != ROOT => {}
                 // Looked up while they are there.
                 Record::Transcript(Transcript::Rewound { anchor }) if asked => {
                     rewound = live.picture.prompt(*anchor);

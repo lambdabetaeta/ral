@@ -219,6 +219,10 @@ impl<'a> View<'a> {
     pub(crate) fn working(&self) -> bool {
         self.owes() || self.mail().job().is_some()
     }
+    /// Whether it was dismissed, and its shell is still to end.
+    pub(crate) fn shell_ends(&self) -> bool {
+        self.live_agent.is_some_and(|live| live.shell_ends)
+    }
     /// Whether the owner has an item in hand.
     pub(crate) fn active(&self) -> bool {
         self.live_agent.is_some_and(|live| live.active)

@@ -52,7 +52,7 @@ impl Tab {
         }
     }
 
-    /// Whether the bar still shows this row.
+    /// Not yet aged out of the bar, which may yet leave it out as dismissed.
     fn in_bar(&self) -> bool {
         !matches!(self.life, Life::Gone)
     }
@@ -109,8 +109,8 @@ pub(super) struct TabRow<'a> {
 /// built around the first.
 ///
 /// Focus is purely presentational: matrix `Enter` and `/focus` write it, and
-/// no agent-side lifecycle reads it. [`Self::focused`] resolves a stale id —
-/// a tab that aged out — to the first that lives.
+/// no agent-side lifecycle reads it. It is always on a tab in the bar:
+/// [`Self::tick`] alone takes one out, and moves the focus.
 #[allow(clippy::struct_field_names)] // `tabs` is the natural name for the tab list.
 pub(super) struct Tabs {
     /// The matrix's row order.
@@ -148,21 +148,8 @@ impl Tabs {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
-    /// The first attended tab, else the first in the bar, else the first tab:
-    /// where a stale id lands.
-    fn fallback(&self) -> &Tab {
-        let first = |keep: fn(&Tab) -> bool| self.tabs.iter().find(|t| keep(t));
-        first(Tab::attended)
-            .or_else(|| first(Tab::in_bar))
-            .unwrap_or(&self.tabs[0])
-    }
-
-    /// The focused tab, resolving a stale focus — a tab that aged out of the
-    /// bar — to [`Self::fallback`].
     fn focused_tab(&self) -> &Tab {
-        self.tab(self.focus)
-            .filter(|t| t.in_bar())
-            .unwrap_or_else(|| self.fallback())
+        self.tab(self.focus).unwrap_or(&self.tabs[0])
     }
 
     pub(super) fn focused(&self) -> AgentId {
@@ -181,7 +168,7 @@ impl Tabs {
         &self.focused_tab().name
     }
 
-    /// The tab named `name` among those in the bar whose agent `lives`.
+    /// The tab named `name` among those in the bar, or hidden as dismissed, whose agent `lives`.
     pub(super) fn by_name(&self, name: &str, lives: impl Fn(AgentId) -> bool) -> Option<AgentId> {
         self.tabs
             .iter()
@@ -189,26 +176,36 @@ impl Tabs {
             .map(|t| t.id)
     }
 
-    /// Nearest still-attended ancestor tab of `id`, else [`Self::fallback`]:
-    /// where focus lands when the focused agent ends.  A lingering intermediate
-    /// is climbed past, not landed on.
-    pub(super) fn parent_focus(&self, id: AgentId) -> AgentId {
-        self.ancestors(id)
-            .find(|&a| self.tab(a).is_some_and(Tab::attended))
-            .unwrap_or_else(|| self.fallback().id)
+    /// The names of the tabs not aged out whose agent `is` such.
+    pub(super) fn names(&self, is: impl Fn(AgentId) -> bool) -> impl Iterator<Item = &str> {
+        (self.tabs.iter())
+            .filter(move |t| t.in_bar() && is(t.id))
+            .map(|t| t.name.as_str())
+    }
+
+    /// Where focus lands when it leaves `id`: the nearest attended ancestor, else the first
+    /// attended tab, else the first in the bar, each passing over the `dismissed`; else the first
+    /// tab.  A lingering intermediate is climbed past, not landed on.
+    fn parent_focus(&self, id: AgentId, dismissed: impl Fn(AgentId) -> bool) -> AgentId {
+        let present = |t: &&Tab| t.attended() && !dismissed(t.id);
+        (self.ancestors(id).filter_map(|a| self.tab(a)).find(present))
+            .or_else(|| self.tabs.iter().find(present))
+            .or_else(|| (self.tabs.iter()).find(|t| t.in_bar() && !dismissed(t.id)))
+            .unwrap_or(&self.tabs[0])
+            .id
     }
 
     /// Age lingering tabs out past [`LINGER`], once per frame.  An expired view
     /// is dropped but its tab is not: the tab must survive for the
     /// `/resources` dead-view count.
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, dismissed: impl Fn(AgentId) -> bool) {
         for tab in &mut self.tabs {
             if matches!(tab.life, Life::Lingering(_, at) if at.elapsed() >= LINGER) {
                 tab.life = Life::Gone;
             }
         }
         if !self.in_bar(self.focus) {
-            self.focus = self.parent_focus(self.focus);
+            self.focus = self.parent_focus(self.focus, dismissed);
         }
     }
 
@@ -244,11 +241,11 @@ impl Tabs {
     }
 
     /// Freeze the view without mistaking a committed close for finished teardown.
-    pub(super) fn freeze(&mut self, id: AgentId) {
+    pub(super) fn freeze(&mut self, id: AgentId, dismissed: impl Fn(AgentId) -> bool) {
         let lived = (self.tab_mut(id)).is_some_and(|tab| tab.retire(Instant::now()));
         // The focus may have come back to a tab that lingers.
         if lived && self.focus == id {
-            self.focus = self.parent_focus(id);
+            self.focus = self.parent_focus(id, dismissed);
         }
     }
 
@@ -306,17 +303,17 @@ impl Tabs {
         self.scrollback(self.focused())
     }
 
-    /// Rows in the bar — not the tab count, which outlives them.
-    pub(super) fn len(&self) -> usize {
-        self.tabs.iter().filter(|t| t.in_bar()).count()
-    }
-
-    /// This frame's bar rows, each tab projected as the matrix reads it.  A
-    /// row that `demoted` dates is compact, but never the focused one.
-    pub(super) fn rows(&self, demoted: impl Fn(AgentId) -> Option<Duration>) -> Vec<TabRow<'_>> {
+    /// This frame's bar rows, each tab projected as the matrix reads it: none of the
+    /// `dismissed`, and a compact one where `demoted` dates it, but neither of the focused tab.
+    pub(super) fn rows(
+        &self,
+        dismissed: impl Fn(AgentId) -> bool,
+        demoted: impl Fn(AgentId) -> Option<Duration>,
+    ) -> Vec<TabRow<'_>> {
         let focused = self.focused();
         self.tabs
             .iter()
+            .filter(|t| t.id == focused || !dismissed(t.id))
             .filter_map(|t| {
                 Some(TabRow {
                     id: t.id,

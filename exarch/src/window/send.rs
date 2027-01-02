@@ -42,6 +42,14 @@ fn words(event: &WindowEvent) -> &[UserMessage] {
     }
 }
 
+/// Whether `action` may give queued words back.
+pub(super) fn takes_back(action: &UserAction) -> bool {
+    matches!(
+        action,
+        UserAction::Recall | UserAction::Stop(_) | UserAction::Dismiss
+    )
+}
+
 /// `action` was not taken: words go back.
 pub(super) fn refused(agent: AgentId, action: UserAction, why: String) -> WindowEvent {
     let back = match action {
@@ -156,15 +164,13 @@ impl ActionSender {
         sent.chain(back.map(ToString::to_string)).collect()
     }
 
-    /// Whether a Stop or a recall of `agent` is unsettled.
+    /// Whether a Stop, a recall or a dismissal of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
-        (self.unsettled.values()).any(|sent| {
-            sent.agent == agent && matches!(sent.action, UserAction::Recall | UserAction::Stop(_))
-        })
+        (self.unsettled.values()).any(|sent| sent.agent == agent && takes_back(&sent.action))
     }
 
     /// Whether words of `agent` are on their way: a post not yet seen in its
-    /// queue, or what a Stop or recall takes back.
+    /// queue, or what a Stop, recall or dismissal takes back.
     pub(super) fn moving(&self, agent: AgentId) -> bool {
         self.taking_back(agent) || self.on_their_way(agent).next().is_some()
     }
@@ -218,27 +224,31 @@ impl ActionSender {
         {
             sent.line = Some(line);
         }
-        let (mut withdrawn, mut closed) = (Vec::new(), false);
+        // How the agent came to lose all that was asked of it.
+        let (mut withdrawn, mut lost_all) = (Vec::new(), None);
         for row in rows() {
             match row {
                 Control::Posted(_) if asked.flatten().is_some() => {
                     let _ = self.posted.insert((agent, PostId::of(commit)));
                 }
                 Control::Withdrawn { posts } => withdrawn.extend(posts),
-                Control::SessionClosed => closed = true,
+                Control::SessionClosed => lost_all = Some("closed"),
+                Control::Dismissed => lost_all = Some("was dismissed"),
                 _ => {}
             }
         }
         // A window action returns words to that window; otherwise they go back
         // to whoever sent them, marked as lost.
-        if asked == Some(None) || !closed && withdrawn.is_empty() {
+        if asked == Some(None) || lost_all.is_none() && withdrawn.is_empty() {
             return;
         }
         let lost = asked.is_none();
-        let back = |id| (closed || withdrawn.contains(&id)) && (!lost || self.posted(agent, id));
+        let back = |id| {
+            (lost_all.is_some() || withdrawn.contains(&id)) && (!lost || self.posted(agent, id))
+        };
         let pending = || (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
         let messages: Vec<_> = said(pending(), back).collect();
-        // Nothing else says that a queued `/new` or `/branch` went with a close.
+        // Nothing else says that a queued `/new` or `/branch` went with a close or a dismissal.
         let unrun = pending().filter_map(|(id, post)| {
             let verb = match post.sender {
                 Sender::Command(AgentCommand::New { .. }) => "/new",
@@ -248,7 +258,8 @@ impl ActionSender {
             back(id).then(|| WindowEvent::Declined {
                 agent,
                 why: format!(
-                    "the agent closed before the queued {verb} ran; ask another agent for it"
+                    "the agent {} before the queued {verb} ran; ask another agent for it",
+                    lost_all.unwrap_or("closed")
                 ),
                 back: None,
             })

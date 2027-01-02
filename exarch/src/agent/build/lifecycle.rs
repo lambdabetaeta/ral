@@ -1,6 +1,7 @@
-//! In-place engine replacement, grant rebind, `/clear`, and terminal loss.
+//! In-place engine replacement, dismissal and waking, grant rebind, `/clear`, and terminal loss.
 
 use crate::agent::engine::{Engine, failure};
+use crate::agent::outcome::Fault;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindOutcome,
     Successor, gauge,
@@ -12,12 +13,15 @@ use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::path::{CwdPath, EnginePath};
 use ral_core::process::Scope;
-use ral_core::protocol::Origin;
 use ral_core::sync::LockExt;
 use std::fmt::Write as _;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long the shell of a dismissed agent may take to end.
+const PARTING: Duration = Duration::from_secs(30);
 
 impl Agent {
     /// End this agent's life, and yield its failures: certify its written close,
@@ -31,8 +35,8 @@ impl Agent {
         self.mailbox.retire();
         let released = panic::catch_unwind(AssertUnwindSafe(|| {
             self.join_helpers();
-            let displaced = mem::replace(&mut self.state, EngineState::Absent);
-            self.retire(displaced);
+            let home = self.address().home().clone();
+            self.retire(EngineState::Absent, &home);
         }));
         if let Err(payload) = released {
             let why = format!("agent teardown panicked: {}", panic_msg(&payload));
@@ -43,16 +47,25 @@ impl Agent {
 
     /// Lose the engine without foreclosing repair of an in-flight batch.
     pub(in crate::agent) fn lose(&mut self) {
-        let lost = EngineState::Lost(Loss::Uncertified);
-        let displaced = mem::replace(&mut self.state, lost);
-        self.retire(displaced);
+        let home = self.address().home().clone();
+        self.retire(EngineState::Lost(Loss::Uncertified), &home);
     }
 
-    /// End the shell of the dismissed agent.
+    /// End the shell of the dismissed agent, which lives on though that cannot be certified.
     pub(in crate::agent) fn end_shell(&mut self) {
-        let displaced = mem::replace(&mut self.state, EngineState::Absent);
-        self.retire(displaced);
+        let within = self.address().home().child_for(PARTING);
+        self.retire(EngineState::Absent, &within);
         self.mailbox.shell_ended();
+    }
+
+    /// Make the shell that a dismissal has left this agent without.
+    pub(in crate::agent) fn make_shell(&mut self, exchange: &Scope) -> Result<(), Fault> {
+        let row = Forensic::SystemNote {
+            text: "it was dismissed, and is woken: a fresh shell is starting".into(),
+        };
+        let failing = "no fresh shell could be had, and the next message tries again";
+        let (fresh, generation) = self.boot(row.into(), failing, exchange)?;
+        Ok(self.install(fresh, generation)?)
     }
 
     /// Record the engine's death, if that is how it was lost, and tell its location.
@@ -69,10 +82,10 @@ impl Agent {
         });
     }
 
-    /// End the engine `displaced` holds, if any.
-    fn retire(&mut self, displaced: EngineState) {
-        if let EngineState::Live { engine } = displaced
-            && let Err(why) = engine.end(self.address().home())
+    /// End the live engine, if any, leaving `state` in its place.
+    fn retire(&mut self, state: EngineState, within: &Scope) {
+        if let EngineState::Live { engine } = mem::replace(&mut self.state, state)
+            && let Err(why) = engine.end(within)
         {
             let _ = self.uncertified(&why);
         }
@@ -81,13 +94,14 @@ impl Agent {
     /// Record that an engine's end could not be certified, and say so.
     fn uncertified(&mut self, why: &LocationError) -> String {
         let mut failure = format!(
-            "agent '{}' ended without certified engine teardown: {why}",
+            "nobody can say whether the shell of agent '{}' has ended, so what it started may \
+             still run: {why}",
             self.address().name()
         );
         if let location @ ShellLocation::At(_) = self.fleet.launch.factory.location() {
             let _ = write!(
                 failure,
-                ". `exarch{} --resume` goes on in a fresh shell, once the place answers",
+                ". `exarch{} --resume` ends it first, once the place answers",
                 location.flag()
             );
         }
@@ -101,17 +115,18 @@ impl Agent {
     }
 
     /// Fence and sync (S7) before dismissing helpers or retiring the engine.
-    fn fence_engine(&self, row: SideRow) -> Result<Option<u64>, Unavailable> {
-        let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(row))? else {
-            return Ok(None);
-        };
+    fn fence_engine(&self, row: SideRow) -> Result<u64, Unavailable> {
+        let (commit, generation) = self.mailbox.fence(NonEmpty::one(row))?;
         self.fleet.exarchate.certify(commit.number())?;
-        Ok(Some(generation))
+        Ok(generation)
     }
 
     /// End the live engine, leaving `loss` in its place. A `within` cancelled before the end is
     /// certified leaves the engine live.
     fn end_live(&mut self, loss: Loss, within: &Scope) -> Result<(), String> {
+        if matches!(self.state, EngineState::Absent) {
+            return Ok(());
+        }
         let outgoing = mem::replace(&mut self.state, EngineState::Lost(loss));
         let EngineState::Live { engine } = outgoing else {
             return Err(ENGINE_ENDED.into());
@@ -138,9 +153,12 @@ impl Agent {
         within: &Scope,
     ) -> Result<(), String> {
         self.end_live(loss, within)?;
-        self.note_engine(&fresh)
-            .and_then(|()| self.emitter().admit())
-            .map_err(|why| why.to_string())?;
+        (self.install(fresh, generation)).map_err(|why| why.to_string())
+    }
+
+    fn install(&mut self, fresh: Engine, generation: u64) -> Result<(), Unavailable> {
+        self.note_engine(&fresh)?;
+        self.emitter().admit()?;
         fresh.install(self.address(), generation, &self.fleet);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
@@ -189,34 +207,26 @@ impl Agent {
             .launch
             .factory
             .lost(&EngineLost::replacing(cause, self.dir()));
-        let origin = self.replacement();
-        let generation = self
-            .fence_engine(
-                Forensic::EngineReplacing {
-                    cause: cause.clone(),
-                }
-                .into(),
-            )
-            .ok()??;
-        match self.fleet.launch.factory.make(origin, exchange) {
-            Ok(fresh) => Some((fresh, generation)),
-            Err(why) => {
-                self.note_error(&format!(
-                    "could not replace the lost ral engine: {}",
-                    failure(EngineStep::Starting, why).plain()
-                ));
-                None
-            }
-        }
+        let row = Forensic::EngineReplacing {
+            cause: cause.clone(),
+        };
+        let failing = "could not replace the lost ral engine";
+        self.boot(row.into(), failing, exchange).ok()
     }
 
-    /// The launch session under this agent's recorded grants: what replaces
-    /// its engine.
-    fn replacement(&self) -> Origin {
-        self.fleet
-            .launch
-            .recipe()
-            .fresh(self.body.log.grants().clone(), self.owns_console())
+    /// Boot an engine for a generation of its own, which begins with `row`. The tab says why there
+    /// is none, after `failing`, unless a stop ended the wait.
+    fn boot(&self, row: SideRow, failing: &str, exchange: &Scope) -> Result<(Engine, u64), Fault> {
+        let generation = self.fence_engine(row)?;
+        let grants = self.body.log.grants().clone();
+        let made = (self.fleet.launch).boot(grants, self.owns_console(), exchange);
+        let fresh = made.inspect_err(|why| {
+            if !exchange.is_cancelled() {
+                let why = failure(EngineStep::Starting, why.clone()).plain();
+                self.note_error(&format!("{failing}: {why}"));
+            }
+        })?;
+        Ok((fresh, generation))
     }
 
     fn ended(&self) -> RebindOutcome {

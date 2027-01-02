@@ -125,7 +125,7 @@ fn export_standing(
         let name = tree.replay.head(id).started.name.as_str();
         (id, name)
     });
-    let id = select_agent(agent, tree.replay.forest().open_roots(), heads)?;
+    let id = select_agent(agent, tree.replay.present_roots(), heads)?;
     let rendered = rendered(tree.records(id)?)?;
     #[cfg(test)]
     BEFORE_EXPORT_SYNC.with(|before| before.take().map_or(Ok(()), |before| before()))?;
@@ -147,11 +147,11 @@ fn export_standing(
 
 fn select_agent<'a>(
     selector: Option<&str>,
-    mut open_roots: impl Iterator<Item = AgentId>,
+    mut present_roots: impl Iterator<Item = AgentId>,
     heads: impl Iterator<Item = (AgentId, &'a str)> + Clone,
 ) -> io::Result<AgentId> {
     if selector.is_none()
-        && let (Some(id), None) = (open_roots.next(), open_roots.next())
+        && let (Some(id), None) = (present_roots.next(), present_roots.next())
     {
         return Ok(id);
     }

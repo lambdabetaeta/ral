@@ -725,7 +725,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             let outcome = child.deliberate(&exchange);
             assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
             let says = if source == Source::Report {
-                "agent 'grandchild' failed after 0 secs: ended without calling `reply`"
+                "ended without calling `reply`"
             } else {
                 "boundary delivery"
             };

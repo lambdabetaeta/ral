@@ -13,6 +13,7 @@ use ral_core::process::{CancelCause, SessionScope};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod dismissal;
 mod dispatch;
 mod lifecycle;
 mod probe;

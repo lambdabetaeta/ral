@@ -630,7 +630,7 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
 
 #[test]
 fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertified() {
-    const UNCERTIFIED: &str = "ended without certified engine teardown";
+    const UNCERTIFIED: &str = "nobody can say whether the shell of agent";
     let held = HeldWorker::new("test-held");
     let builtins = held.builtins();
     let mut agent = dressed_trunk_over(

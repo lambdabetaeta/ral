@@ -551,7 +551,7 @@ impl Window {
         waiting
     }
 
-    /// Whether a post, a rewind, a Stop or a recall of `agent` is not settled yet.
+    /// Whether a post, a rewind, a Stop, a recall or a dismissal of `agent` is not settled yet.
     #[must_use]
     pub fn moving(&self, agent: AgentId) -> bool {
         self.actions.moving(agent) || self.actions.rewinding(agent)
@@ -576,7 +576,7 @@ impl Window {
         self.actions.unsettled()
     }
 
-    /// Whether a Stop or a recall of `agent` is still unsettled.
+    /// Whether a Stop, a recall or a dismissal of `agent` is still unsettled.
     #[cfg(test)]
     pub(crate) fn taking_back(&self, agent: AgentId) -> bool {
         self.actions.taking_back(agent)
@@ -595,7 +595,7 @@ impl Window {
 
     /// Of a window that hears no more, its own prompts for `agent` that it saw no line bear; then
     /// the prompts in doubt, its own that a line not certified bears, those that one took back, and
-    /// all that a Stop or recall without an answer may have taken; and what else it sent for
+    /// all that a Stop, recall or dismissal without an answer may have taken; and what else it sent for
     /// `agent` and saw no line bear.
     #[must_use]
     pub fn into_unlogged(
@@ -608,7 +608,7 @@ impl Window {
                 UserAction::Post(message) => unborne.push(message.clone()),
                 other => others.push(other.to_string()),
             }
-            taking_back |= matches!(action, UserAction::Recall | UserAction::Stop(_));
+            taking_back |= send::takes_back(action);
         }
         // Of an exarchate that is over the whole log is here.
         taking_back &= !matches!(self.stream, Stream::Ended);

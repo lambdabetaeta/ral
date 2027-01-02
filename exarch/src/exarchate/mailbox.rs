@@ -292,17 +292,12 @@ impl AgentMailbox {
         self.address().home().clone()
     }
 
-    /// Commits `tail` and advances the generation; `None` once the agent has ended. An ending that
-    /// has come is still to be told.
-    pub(crate) fn fence(
-        &self,
-        tail: NonEmpty<SideRow>,
-    ) -> Result<Option<(Commit, u64)>, Unavailable> {
+    /// Commits `tail` and advances the generation, unless the shell is to end. An ending that has
+    /// come is still to be told.
+    pub(crate) fn fence(&self, tail: NonEmpty<SideRow>) -> Result<(Commit, u64), Unavailable> {
         let id = self.id();
         let mut guard = self.exarchate().lock()?;
-        if guard.living(id)?.is_none() {
-            return Ok(None);
-        }
+        let _ = self.stands(&guard)?;
         let rows = tail.map(|row| LocalRow::Authored(row.into()));
         let commit = guard.local(id, rows, None, None)?;
         let live = guard
@@ -311,7 +306,7 @@ impl AgentMailbox {
             .expect("the owner has live state");
         let generation = live.change_shell();
         drop(guard);
-        Ok(Some((commit, generation)))
+        Ok((commit, generation))
     }
 
     /// Cut this agent's root, if the agent is still open under it.

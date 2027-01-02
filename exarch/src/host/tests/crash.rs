@@ -575,6 +575,20 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
             _ => false,
         };
         assert!(holds, "{point:?}: {line:?}");
+        if point == Point::DismissCommitted {
+            finish(&fixture, name, Action::Resume);
+            let replay = scan(&dir).replay;
+            let life = replay.control(second).mail().life();
+            assert_eq!(life, Life::Dismissed { by_person: false });
+            for (agent, told) in [
+                (second, "You were dismissed before that"),
+                (ROOT, "Surviving helpers: second (agent 2, dismissed)"),
+            ] {
+                let context = replay.context(agent).unwrap().rendered();
+                let read = serde_json::to_string(&context).unwrap();
+                assert!(read.contains(told), "{read}");
+            }
+        }
     }
 }
 

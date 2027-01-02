@@ -98,22 +98,14 @@ pub(super) fn take_front(
             spawn::human_child(fleet, offered, body, kind, name.as_deref(), within)?;
         }
         AgentCommand::Clear => {
-            let launch = &fleet.launch;
+            let console = offered.address().parent().is_none();
             let prepared = body
                 .log
                 .prepare_clear()
                 .map_err(|why| why.to_string())
                 .and_then(|()| {
-                    if !matches!(state, EngineState::Live { .. }) {
-                        return Err(super::ENGINE_ENDED.into());
-                    }
-                    let origin = launch.recipe().fresh(
-                        body.log.grants().clone(),
-                        offered.address().parent().is_none(),
-                    );
-                    launch
-                        .factory
-                        .make(origin, within)
+                    (fleet.launch)
+                        .boot(body.log.grants().clone(), console, within)
                         .map_err(|why| failure(EngineStep::Starting, why).plain())
                 });
             match prepared {

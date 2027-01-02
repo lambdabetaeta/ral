@@ -143,7 +143,7 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     let handle = launch_child(&parent, child, None);
     let failures = join_one(&parent.fleet, handle.id());
     assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("ended without certified engine teardown"));
+    assert!(failures[0].contains("nobody can say whether the shell of agent"));
     assert_eq!(parent.dir().read(RECORD).unwrap(), prefix);
     let died = until_died(&parent.fleet.exarchate, handle.id());
     assert_eq!(died, (Cause::Ended, failures));

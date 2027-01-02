@@ -93,7 +93,6 @@ pub(crate) fn preflight(
         engine,
         replay.head(FIRST_ID).started.grants.clone(),
     )?;
-    let recipe = fleet.launch.recipe();
     let mut first_engine = Some(first_engine);
     let mut owners = BTreeMap::<AgentId, PreparedAgent>::new();
     let mut outcomes = BTreeMap::new();
@@ -116,20 +115,12 @@ pub(crate) fn preflight(
                     _ => fleet.launch.policy.provider_source.reopen(saved)?,
                 };
                 let grants = started.grants.clone();
-                let engine = match first_engine.take_if(|_| id == FIRST_ID) {
-                    Some(engine) => engine,
-                    None => fleet
-                        .launch
-                        .factory
-                        .make(
-                            recipe.fresh(grants.clone(), above.is_none()),
-                            &fleet.launch.policy.stop,
-                        )
-                        .map_err(|why| {
-                            let launch = &fleet.launch;
-                            unstarted(&*launch.factory, &why, launch.dir()).to_string()
-                        })?,
+                let launch = &fleet.launch;
+                let boot = || {
+                    (launch.boot(grants.clone(), above.is_none(), &launch.policy.stop))
+                        .map_err(|why| unstarted(&*launch.factory, &why, launch.dir()).to_string())
                 };
+                let engine = (first_engine.take_if(|_| id == FIRST_ID)).map_or_else(boot, Ok)?;
                 let called = started.name.as_str().into();
                 let who = match &above {
                     None => fleet.launch.root(id, called, &fleet.scope),

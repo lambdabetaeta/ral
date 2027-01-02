@@ -86,10 +86,14 @@ impl WindowLog {
         nodes.filter_map(|(id, node)| (!node.is_open()).then_some(id))
     }
 
-    /// Whether `agent` is the one open agent without a parent.
+    /// Whether `agent` is the one agent without a parent that is neither ended nor dismissed.
     #[must_use]
     pub fn only_root(&self, agent: AgentId) -> bool {
-        self.ledger.forest().open_roots().eq([agent])
+        self.ledger.present_roots().eq([agent])
+    }
+
+    pub(crate) fn dismissed(&self, agent: AgentId) -> bool {
+        (self.ledger.control(agent)).is_some_and(|control| control.mail().is_dismissed())
     }
 
     pub(crate) fn name(&self, agent: AgentId) -> Option<&str> {
@@ -150,21 +154,22 @@ impl WindowLog {
         })
     }
 
-    /// No open job, nothing pending but changes of folders, and no reply awaited. What a listener
-    /// is yet to read is no work of its own.
+    /// Dismissed, or no open job, nothing pending but changes of folders, and no reply awaited.
+    /// What a listener is yet to read is no work of its own.
     #[must_use]
     pub fn is_quiesced(&self, agent: AgentId) -> bool {
         let node = self.ledger.forest().get(agent);
         let listens = node.is_some_and(|node| node.lineage.listens());
         self.ledger.control(agent).is_some_and(|control| {
             let mail = control.mail();
-            mail.job().is_none()
-                && (mail.pending()).all(|(_, post)| match post.sender {
-                    Sender::Command(AgentCommand::Folder(_)) => true,
-                    Sender::Server | Sender::Wakeup { .. } => listens,
-                    _ => false,
-                })
-                && !self.ledger.waits(agent)
+            mail.is_dismissed()
+                || mail.job().is_none()
+                    && (mail.pending()).all(|(_, post)| match post.sender {
+                        Sender::Command(AgentCommand::Folder(_)) => true,
+                        Sender::Server | Sender::Wakeup { .. } => listens,
+                        _ => false,
+                    })
+                    && !self.ledger.waits(agent)
         })
     }
 

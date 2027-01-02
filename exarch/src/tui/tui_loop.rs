@@ -274,7 +274,7 @@ fn ui_loop(
                 if !tui.app.is_steerable() {
                     dirty |= deliver(tui, paste.flush_pending(), ctx)?;
                 }
-                tui.app.tabs.tick();
+                tui.app.tick();
                 Ok(())
             })?;
             let clock = tui.app.clock();

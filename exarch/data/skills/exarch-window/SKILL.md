@@ -46,8 +46,8 @@ This is the terminal window. The desktop app has buttons instead.
 - `/board [#theme|id]`: Read the agents' message board, private posts too.
 - `/new [name]`: Start another agent, which knows nothing; Tab reaches it.
 - `/branch [name]`: Start another agent with this one's conversation and a fresh shell.
-- `/dismiss`: End this agent and its helpers for good. The first agent stays.
-- `/focus <name>`: Show the tab of a live agent.
+- `/dismiss`: End the shell and background jobs of this agent and its helpers. Each keeps its conversation, and writing to it wakes it. The first agent stays.
+- `/focus <name>`: Show the tab of a live agent, a dismissed one too.
 - `/context`: Survey the model context without changing it.
 - `/rewind`: Pick a prompt to go back to; descendants and the shell are untouched.
 - `/resources`: Show what the agent holds: workers, bindings, inbox, booked wakeups, log, disk.

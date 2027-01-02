@@ -9,6 +9,7 @@ use crate::failure::panicked;
 use crate::mcp::Address;
 use crate::record::AgentId;
 use ral_core::authority::grant::value::Server;
+use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::probe::Grants;
@@ -67,6 +68,16 @@ impl Launch {
 
     pub(crate) fn recipe(&self) -> Recipe {
         self.recipe.lock_ignore_poison().clone()
+    }
+
+    /// Boot an engine as the launch's first, under an agent's `recorded` grants.
+    pub(crate) fn boot(
+        &self,
+        recorded: RecordedGrants,
+        console: bool,
+        within: &Scope,
+    ) -> Result<Engine, Disconnect> {
+        (self.factory).make(self.recipe().fresh(recorded, console), within)
     }
 
     pub(crate) fn root(&self, id: AgentId, name: Arc<str>, scope: &Scope) -> Arc<AgentIdentity> {

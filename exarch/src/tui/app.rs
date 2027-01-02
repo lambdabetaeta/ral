@@ -325,10 +325,26 @@ impl App {
     /// This frame's rows of the matrix.
     pub(super) fn rows(&self) -> Vec<TabRow<'_>> {
         let (log, now) = (self.window.log(), self.window.now());
-        self.tabs.rows(|id| {
-            let idle = log.idle(id, now);
-            (self.window.lives(id) && log.is_quiesced(id) && idle >= DEMOTE_IDLE).then_some(idle)
-        })
+        self.tabs.rows(
+            |id| log.dismissed(id),
+            |id| {
+                let idle = log.idle(id, now);
+                (self.window.lives(id) && log.is_quiesced(id) && idle >= DEMOTE_IDLE)
+                    .then_some(idle)
+            },
+        )
+    }
+
+    /// Age out the tabs of the agents that ended.
+    pub(super) fn tick(&mut self) {
+        let log = self.window.log();
+        self.tabs.tick(|id| log.dismissed(id));
+    }
+
+    /// Take no more of `id`'s events into its tab.
+    pub(super) fn freeze(&mut self, id: AgentId) {
+        let log = self.window.log();
+        self.tabs.freeze(id, |other| log.dismissed(other));
     }
 
     /// `id`'s state while the bar shows it.
@@ -398,7 +414,7 @@ impl App {
     fn matrix_nav(&mut self, nav: Nav) {
         let rows = self.rows();
         let (next, attach) = match (nav, self.matrix_cursor(&rows)) {
-            (Nav::Toggle, None) if self.tabs.len() > 1 => {
+            (Nav::Toggle, None) if rows.len() > 1 => {
                 (Matrix::Navigating(self.tabs.focused()), None)
             }
             (Nav::Toggle | Nav::Leave, Some(_)) => (Matrix::Watching, None),
@@ -519,7 +535,7 @@ impl App {
                 }
             }
             WindowEvent::Gone(id, failures) => {
-                self.tabs.freeze(id);
+                self.freeze(id);
                 let name = self.window.log().name(id).unwrap_or("?").to_owned();
                 for why in failures {
                     self.push_error(self.tabs.focused(), &format!("{name}: {why}"));
@@ -532,9 +548,15 @@ impl App {
             } => {
                 self.prompt_state.restore_stopped_prompts(messages);
                 if lost {
-                    let name = self.window.log().name(agent).unwrap_or("?");
+                    let log = self.window.log();
+                    let name = log.name(agent).unwrap_or("?");
+                    let went = if log.dismissed(agent) {
+                        "dismissed"
+                    } else {
+                        "closed or cleared"
+                    };
                     let note = format!(
-                        "{name} was closed or cleared before it took your prompt, which is back in the draft"
+                        "{name} was {went} before it took your prompt, which is back in the draft"
                     );
                     self.push_note(self.tabs.focused(), &note);
                 }
@@ -644,7 +666,7 @@ impl App {
             Update::Quiet => return,
             Update::Rewound => {}
             Update::Epoch => self.tabs.retire_subtree(id),
-            Update::Closed => self.tabs.freeze(id),
+            Update::Closed => self.freeze(id),
         }
         // Another tab taking the focus clears it too.
         if id == self.tabs.focused() {

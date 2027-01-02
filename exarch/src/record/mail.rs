@@ -246,6 +246,7 @@ impl Mail {
         self.pending.retain(|_, post| !is_asked(&post.sender));
         let by_person = by_person || self.life == Life::Dismissed { by_person: true };
         self.life = Life::Dismissed { by_person };
+        self.opening_due = true;
     }
 
     /// Start afresh, taking the `/clear` `command`.

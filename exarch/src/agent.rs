@@ -64,7 +64,7 @@ pub(crate) enum EngineState {
         engine: Engine,
     },
     Lost(Loss),
-    /// No engine: not yet one, or no longer.
+    /// No engine: not yet one, or none since a dismissal.
     Absent,
 }
 
@@ -96,7 +96,8 @@ impl EngineState {
             Self::Lost(Loss::Disconnected(cause)) => {
                 Err(EngineLost::running(cause, dir).to_string())
             }
-            Self::Lost(Loss::Uncertified) | Self::Absent => Err(ENGINE_ENDED.into()),
+            Self::Lost(Loss::Uncertified) => Err(ENGINE_ENDED.into()),
+            Self::Absent => Err("there is no shell now: the next message starts one".into()),
         }
     }
 }

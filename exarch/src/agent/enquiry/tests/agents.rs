@@ -5,6 +5,7 @@ use crate::agent::gauge::Gauges;
 use crate::agent::testkit::{
     helper_of, join_one, replying, scripted, seen, take_job, take_task, torn_down,
 };
+use crate::enquiry::RosterState;
 use crate::failure::AgentFailure;
 use crate::record::Control;
 use ral_core::data::datum::UnsignedInt;
@@ -528,9 +529,12 @@ fn an_agent_dismisses_an_own_helper_only() {
                     owner.shell_ended();
                 });
             }
-            enquiries.ask(dismiss("helper")).unwrap();
+            let left = enquiries.ask(dismiss("helper")).unwrap();
+            assert_eq!(summary_counts(&left), (0, 0));
         });
         assert_eq!(cursor(enquiries).1, syncs + 1);
+        let states = listed(enquiries).into_iter().skip(1).map(|one| one.state);
+        assert!(states.eq([RosterState::Dismissed; 2]));
         assert!(dismissed(&address) && dismissed(&below));
         let audit = enquiries.audit();
 
