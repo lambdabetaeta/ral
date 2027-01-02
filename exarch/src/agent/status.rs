@@ -65,11 +65,11 @@ fn survey(
     let mut limits = exarchate.survey(|view| limit(me, refused, view, now));
     limits.sort();
     let booked = exarchate.survey(|view| Some(prompts(me, view, now)));
-    let others = exarchate.survey(|view| {
-        (view.who().id != me).then(|| (view.working(), view.working() || view.background()))
-    });
-    let others_work = others.iter().any(|&(working, _)| working);
-    let others_run = others.iter().any(|&(_, running)| running);
+    let running = exarchate.survey(|view| view.may_run().then_some(view.who().id));
+    let others_run = running.iter().any(|&id| id != me);
+    let others_evaluate = exarchate
+        .live()
+        .look(|state| state.agents.others_evaluate(me));
 
     // A helper cannot be cleared while it answers its parent.
     let (model_window, clears) = address
@@ -91,7 +91,13 @@ fn survey(
         limits.into_iter().map(|(_, line)| line).collect(),
         chat(reading, known, clears, body.log.context().summaries()),
         work(&workers, &left, booked.concat(), others_run),
-        memory(&location, own_memory(), shell, others_work, window),
+        memory(
+            &location,
+            own_memory(),
+            shell,
+            programs(&location, others_run, others_evaluate),
+            window,
+        ),
         disk(&location, (temporary, scratch), (session, dir)),
     ))
 }
@@ -146,7 +152,7 @@ fn limit(asker: AgentId, refused: bool, view: &View<'_>, now: Timestamp) -> Opti
     let who = view.who();
     let theirs = who.id != asker;
     // Another that is at work waits for no reset.
-    if view.mail().is_dismissed() || theirs && view.working() {
+    if view.mail().is_dismissed() || theirs && view.active() {
         return None;
     }
     let (_, reset) = (view.schedules().iter())
@@ -164,7 +170,9 @@ fn limit(asker: AgentId, refused: bool, view: &View<'_>, now: Timestamp) -> Opti
 
 /// `known` is whether the model's window is, and `clears` whether `/clear` would be taken.
 fn chat(reading: Reading, known: bool, clears: bool, summaries: Summaries) -> Vec<Field> {
-    let full = reading.used.saturating_mul(100) / reading.window;
+    // Rounded as in the status line.
+    let full =
+        (reading.used.saturating_mul(100)).saturating_add(reading.window / 2) / reading.window;
     let estimate = (!known).then_some("estimate; the model's limit is unknown");
     let soon = reading.past_forced_threshold().then(|| {
         let first = if reading.tools { "summarized or " } else { "" };
@@ -303,25 +311,31 @@ fn prompt(title: &str, schedule: &Schedule, of: Option<&str>, held: bool, now: T
     field(label, format!("“{title}”, {when}{of}\n{line}"))
 }
 
+/// What the programs of the shell's process are. On this computer all agents share it, and so
+/// what other agents run is counted.
+fn programs(location: &ShellLocation, others_run: bool, others_evaluate: bool) -> &'static str {
+    match location {
+        ShellLocation::Here | ShellLocation::Chat if others_evaluate => {
+            "background tasks and running commands of all agents"
+        }
+        ShellLocation::Here | ShellLocation::Chat if others_run => "background tasks of all agents",
+        _ => "background tasks",
+    }
+}
+
 /// `exarch` is the exarchate's own process and `shell` what the shell's process says of
-/// itself; `busy` is whether another agent is at work.
+/// itself, with the word for its `programs`.
 fn memory(
     location: &ShellLocation,
     exarch: Option<u64>,
     shell: Footprint,
-    busy: bool,
+    programs: &str,
     window: Option<u64>,
 ) -> Vec<Field> {
     let elsewhere = match location {
         ShellLocation::Here | ShellLocation::Chat => None,
         ShellLocation::At(place) => Some((shell.own, format!("shell memory usage, on {place}"))),
         ShellLocation::Machine => Some((shell.own, "shell memory usage".to_owned())),
-    };
-    // On this computer the agents share the process, and so another's command is counted.
-    let programs = if busy && elsewhere.is_none() {
-        "background tasks and running commands"
-    } else {
-        "background tasks"
     };
     let rows = [
         Some((exarch, "exarch memory usage".to_owned())),

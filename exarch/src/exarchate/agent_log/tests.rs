@@ -619,6 +619,7 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
     s.append_user("interrupted".into(), Voice::Human).unwrap();
     s.quiesce(QuiesceReason::Cancelled {
         said: String::new(),
+        dismissed: false,
     })
     .unwrap();
     assert!(s.context().is_ready());
@@ -630,6 +631,7 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
     assert!(!s.context().is_ready(), "an outstanding call holds the log");
     s.quiesce(QuiesceReason::Cancelled {
         said: String::new(),
+        dismissed: false,
     })
     .unwrap();
     assert!(s.context().is_ready());

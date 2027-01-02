@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 8efb92134
+verified_at_commit: a2d93beeb
 verified_at_date: 2027-01-02
 anchors: [Exarchate, Exarchate::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, AgentDirectory::act, Window, Hub]
 ---
@@ -42,6 +42,7 @@ The first line also says if the exarchate is headless (`returns`), its place (`p
 | ends | one line: the message, whole | its calls, or the agent quiesces |
 | is stopped | one line: the prose said so far as the message, without thoughts or calls; a `Notice` that it was stopped there; `Cancelled` | the next prompt |
 | is stopped before any prose | `Cancelled` | the next prompt |
+| is cut short by a dismissal | as if stopped, without `Cancelled` | the message that wakes the agent |
 | breaks ([[internals/provider-fault-recovery|provider fault recovery]]) | nothing of it; one `Retried` for each request that fails | the request is made again while patience lasts |
 | is cut at the output limit, or by a full context | one line, as if it had ended | its calls are answered *not run* |
 

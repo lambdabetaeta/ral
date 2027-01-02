@@ -417,7 +417,12 @@ impl Agent {
             return match self.make_shell(exchange) {
                 // A chat lost nothing.
                 Ok(()) if self.fleet.launch.policy.tools.is_empty() => Ok(Vec::new()),
-                Ok(()) => Ok(vec![LocalTranscript::Notice { text: WOKEN.into() }]),
+                Ok(()) => {
+                    let text = (self.address()).inspect(|view| {
+                        woken(view.mail().called_off(), view.has_dismissed_helper())
+                    })?;
+                    Ok(vec![LocalTranscript::Notice { text }])
+                }
                 Err(_) if exchange.is_cancelled() => Ok(Vec::new()),
                 Err(why) => Err(why),
             };
@@ -578,14 +583,29 @@ impl Agent {
         if let EngineState::Lost(Loss::Disconnected(lost)) = &self.state {
             return Err(lost.clone().into());
         }
-        self.body.log.quiesce(QuiesceReason::Cancelled { said })?;
+        let reason = self.address().inspect(|view| QuiesceReason::Cancelled {
+            said,
+            dismissed: view.shell_ends(),
+        })?;
+        self.body.log.quiesce(reason)?;
         Ok(Outcome::Cancelled)
     }
 }
 
-/// What an agent reads before the message that ended its dismissal is answered.
-const WOKEN: &str = "You were dismissed, and now woken: bindings, cwd and env are gone, your jobs \
-    were told to end, and your helpers were dismissed too. Pins, schedules and files stand.";
+/// What an agent reads before the message that ended its dismissal is answered: whether that
+/// `called_off` an answer it owed, and whether its `helpers` are dismissed.
+fn woken(called_off: bool, helpers: bool) -> String {
+    let said = [
+        Some(
+            "You were dismissed, and now woken: bindings, cwd and env are gone, and your jobs \
+             were told to end.",
+        ),
+        called_off.then_some("What you were asked before the dismissal was called off."),
+        helpers.then_some("Your helpers were dismissed too."),
+        Some("Pins, schedules and files stand."),
+    ];
+    said.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
 
 /// Every tool call in an interrupted answer receives this result.
 const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";

@@ -12,7 +12,7 @@ use crate::exarchate::{FollowUp, Next, OfferedItem};
 use crate::host::Host;
 use crate::picture::tests::pictured;
 use crate::provider::Usage;
-use crate::record::{AgentState, Transient};
+use crate::record::{AgentState, Forensic, Transient};
 use crate::record::{Post, Sender};
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
@@ -20,6 +20,7 @@ use crate::tui::status::rule_line;
 use crate::window::Ends;
 use crate::window::messages::ExarchateInfo;
 use crate::window::serve::Hub;
+use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,11 +141,52 @@ fn a_dismissed_agent_gives_its_words_back_and_its_tab_is_hidden_but_kept() {
 
     let listed = |app: &App| app.rows().iter().any(|row| row.id == id);
     assert!(listed(&app), "the focused tab stays");
+    assert!(matches!(app.state(id), Some(StateSpan::Dismissed)));
     app.tabs.set_focus(root.id());
     assert!(!listed(&app));
     assert!(app.tabs.scrollback(id).unwrap().blocks() > 0);
     let _ = crate::tui::commands::route_submit("/focus kid".into(), &mut app, &ctx);
     assert!(listed(&app));
+}
+
+/// The draft goes to whoever has the focus, so what another did not take waits in the history.
+#[test]
+fn words_that_come_back_are_put_in_no_draft_for_another_agent() {
+    let (mut app, _served, root, fleet) = app_in_fleet();
+    let mut child = test_agent(&fleet, "kid", Some(&root.mailbox)).unwrap();
+    let id = child.id();
+    until(&mut app, |app| app.window.lives(id));
+    let _job = take_job(&mut child.mailbox).expect("its task");
+    app.window.post(id, "later");
+    until(&mut app, |app| app.window.log().recallable(id) == ["later"]);
+    app.prompt_state.set_prompt("half typed");
+    // Nobody ends its shell here, so this waits for none.
+    let within = SessionScope::default().child_for(Duration::ZERO);
+    let row = |_| {
+        Forensic::SystemNote {
+            text: "done".into(),
+        }
+        .into()
+    };
+    assert!(root.mailbox.dismiss(id, row, &within).unwrap().0);
+    comes_back(&mut app, id, "kid was dismissed");
+    assert_eq!(app.prompt_state.prompt_text(), "half typed");
+    app.prompt_state.set_prompt("");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.prompt_state.prompt_text(), "later");
+}
+
+/// Wait for what `id` did not take, and for the note that says `why` and that it is in the history.
+fn comes_back(app: &mut App, id: AgentId, why: &str) {
+    until(app, |app| {
+        app.window.log().recallable(id).is_empty() && app.window.unsettled().is_empty()
+    });
+    let focused = app.tabs.focused();
+    let told = text(app, focused).replace('`', "");
+    assert!(
+        told.contains(why) && told.contains("in the history"),
+        "{told}"
+    );
 }
 
 #[test]
@@ -924,10 +966,9 @@ fn a_post_whose_session_is_closed_under_it_comes_back_with_a_note() {
         app.window.log().recallable(id) == ["too late"]
     });
     root.mailbox.close(crate::record::Cause::Ended).unwrap();
-    until(&mut app, |app| app.prompt_state.prompt_text() == "too late");
-    let focused = app.tabs.focused();
-    let shown = text(&mut app, focused);
-    assert!(shown.contains("main was closed or cleared"), "{shown}");
+    comes_back(&mut app, id, "main was closed or cleared");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.prompt_state.prompt_text(), "too late");
 }
 
 #[test]

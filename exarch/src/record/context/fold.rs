@@ -284,17 +284,17 @@ pub(crate) fn quiesce_rows(
         })
     };
     let (unrun, marker) = match reason {
-        QuiesceReason::Cancelled { said } => {
+        QuiesceReason::Cancelled { said, dismissed } => {
             let stopped = (!said.trim().is_empty()).then(|| {
                 let notice = LocalTranscript::Notice {
                     text: STOPPED.into(),
                 };
                 [answered(ChatMessage::assistant(said)), notice.into()]
             });
-            let cancelled = Authored::Side(Forensic::Cancelled.into());
+            let cancelled = (!dismissed).then(|| Authored::Side(Forensic::Cancelled.into()));
             (
                 None,
-                stopped.into_iter().flatten().chain([cancelled]).collect(),
+                stopped.into_iter().flatten().chain(cancelled).collect(),
             )
         }
         QuiesceReason::Replied if context.is_mid_turn() => {

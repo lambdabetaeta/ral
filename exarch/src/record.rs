@@ -1213,9 +1213,11 @@ pub struct ToolResult {
 /// breadcrumb.
 #[derive(Clone)]
 pub enum QuiesceReason {
-    /// `said` is the prose of an answer stopped as it came, blank for none.
+    /// `said` is the prose of an answer stopped as it came, blank for none. A dismissal has
+    /// told already why it ends.
     Cancelled {
         said: String,
+        dismissed: bool,
     },
     Aborted,
     /// A sub-agent replied without a closing assistant message.

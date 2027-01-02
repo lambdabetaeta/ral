@@ -5,8 +5,8 @@ use super::WindowEvent;
 use super::messages::{FromWindow, NumberedAction, Rejoin, send};
 use crate::agent_directory::UserAction;
 use crate::record::{
-    AgentCommand, AgentId, Commit, Control, Ledger, PostId, Record, Sender, Token, UserMessage,
-    said,
+    AgentCommand, AgentId, Commit, Control, ControlState, Ledger, PostId, Record, Sender, Token,
+    UserMessage, said,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -133,7 +133,7 @@ impl ActionSender {
         let mut untaken: Vec<_> = untaken
             .map(|(_, Unsettled { agent, action, .. })| {
                 let what = match &action {
-                    UserAction::Post(_) => "your message, which is in the box".into(),
+                    UserAction::Post(_) => "your message".into(),
                     other => format!("this: {other}"),
                 };
                 let why = format!("the link was cut, and the exarchate's log does not have {what}");
@@ -232,7 +232,7 @@ impl ActionSender {
                     let _ = self.posted.insert((agent, PostId::of(commit)));
                 }
                 Control::Withdrawn { posts } => withdrawn.extend(posts),
-                Control::SessionClosed => lost_all = Some("closed"),
+                Control::SessionClosed => lost_all = Some("has ended"),
                 Control::Dismissed => lost_all = Some("was dismissed"),
                 _ => {}
             }
@@ -248,19 +248,19 @@ impl ActionSender {
         };
         let pending = || (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
         let messages: Vec<_> = said(pending(), back).collect();
+        let name = before.control(agent).map_or("?", ControlState::name);
         // Nothing else says that a queued `/new` or `/branch` went with a close or a dismissal.
         let unrun = pending().filter_map(|(id, post)| {
-            let verb = match post.sender {
-                Sender::Command(AgentCommand::New { .. }) => "/new",
-                Sender::Command(AgentCommand::Branch { .. }) => "/branch",
+            let went = lost_all?;
+            let instead = match post.sender {
+                Sender::Command(AgentCommand::New { .. }) => ": type it in another tab",
+                // Another agent has another conversation.
+                Sender::Command(AgentCommand::Branch { .. }) => "",
                 _ => return None,
             };
             back(id).then(|| WindowEvent::Declined {
                 agent,
-                why: format!(
-                    "the agent {} before the queued {verb} ran; ask another agent for it",
-                    lost_all.unwrap_or("closed")
-                ),
+                why: format!("`{}` did not run, as `{name}` {went}{instead}", post.text),
                 back: None,
             })
         });

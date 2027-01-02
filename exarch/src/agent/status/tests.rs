@@ -52,13 +52,6 @@ fn no_sentence_says_what_is_not_so() {
         let [tasks, _, below] = work(&[], left, Vec::new(), others_run);
         crate::card::summary_line(&Card([tasks, below].concat()))
     };
-    let programs = |location, busy| {
-        let shell = Footprint {
-            own: None,
-            programs: Some(1),
-        };
-        memory(&location, None, shell, busy, None)[0].value.plain()
-    };
     let estimate =
         "estimate; the model's limit is unknown. Old messages are about to be truncated.";
     for (said, holds) in [
@@ -78,11 +71,11 @@ fn no_sentence_says_what_is_not_so() {
             "No scheduled prompts, and no background tasks of this agent.".into(),
         ),
         (
-            programs(ShellLocation::Here, true),
-            "background tasks and running commands".into(),
+            programs(&ShellLocation::Here, true, false).into(),
+            "background tasks of all agents".into(),
         ),
         (
-            programs(ShellLocation::At("box".into()), true),
+            programs(&ShellLocation::At("box".into()), true, true).into(),
             "background tasks".into(),
         ),
     ] {
@@ -203,7 +196,7 @@ fn a_busy_card_is_drawn_as_designed() {
         Vec::new(),
         chat(reading(82_000, true), true, true, summaries),
         work(&workers, &[], prompts.into(), true),
-        memory(&ShellLocation::Here, own, shell, false, window),
+        memory(&ShellLocation::Here, own, shell, "background tasks", window),
         disk(&ShellLocation::Here, (640 * MIB, "/t"), session),
     );
     let drawn = |width| {

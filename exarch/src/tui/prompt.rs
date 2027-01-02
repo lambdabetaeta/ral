@@ -85,21 +85,32 @@ impl PromptState {
         Some(prompt)
     }
 
-    /// Put an unsent draft into the stored history, where Up finds it.
+    /// As [`Self::keep`], of the unsent draft.
     ///
     /// # Errors
-    /// The history did not take it, with the draft itself.
+    /// As [`Self::keep`].
     pub(super) fn keep_draft(&mut self) -> Result<(), String> {
-        let draft = self.editor.text();
-        if draft.trim().is_empty() {
+        self.keep(&self.editor.text())
+    }
+
+    /// Put unsent `words` into the history, where Up finds them.
+    ///
+    /// # Errors
+    /// They are not stored: why, with the words themselves.
+    pub(super) fn keep(&mut self, words: &str) -> Result<(), String> {
+        if words.trim().is_empty() {
             return Ok(());
         }
-        let kept = if self.history.is_stored() {
-            self.history.record(&draft)
-        } else {
-            Err("No prompt history is open to keep it.".to_owned())
-        };
-        kept.map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
+        let stored = self.history.is_stored();
+        let kept = self.history.record(words).and_then(|()| {
+            let why = || "No prompt history is open to keep them.".to_owned();
+            stored.then_some(()).ok_or_else(why)
+        });
+        // What it has matched is an index into the entries.
+        if let Some(search) = &mut self.search {
+            search.restart(self.history.entries());
+        }
+        kept.map_err(|why| format!("{why}\nThe unsent words:\n{words}"))
     }
 
     /// Whether nothing is being typed, in the draft or a search.

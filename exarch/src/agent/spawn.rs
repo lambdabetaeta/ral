@@ -8,7 +8,7 @@ use super::listen::listen;
 use super::{Agent, Body, EngineState};
 use crate::enquiry::{Selection, Start};
 use crate::exarchate::{AgentAddress, AgentLog, FollowUp, NameReservation, OfferedItems};
-use crate::failure::{AgentFailure, EngineStep, panicked};
+use crate::failure::{AgentFailure, EngineStep, panicked, reason};
 use crate::mcp::Address;
 use crate::provider::Provider;
 use crate::record::context::Context;
@@ -351,7 +351,7 @@ pub(super) fn human_child(
         Err(why) => why,
     };
     let failure = Forensic::Error {
-        text: format!("could not open a session: {refused}"),
+        text: format!("could not open a session: {}", reason(&refused)),
     };
     drop(offered.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
     Ok(())

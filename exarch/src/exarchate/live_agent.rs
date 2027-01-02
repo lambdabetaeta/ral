@@ -206,6 +206,14 @@ impl<'a> View<'a> {
     pub(crate) fn waits(&self) -> bool {
         self.log.waits(self.who.id)
     }
+    pub(crate) fn has_dismissed_helper(&self) -> bool {
+        let me = self.who.id;
+        self.log.subtree(me).into_iter().any(|id| {
+            let parent = self.log.node(id).and_then(|node| node.lineage.parent());
+            parent == Some(me)
+                && (self.log.control(id)).is_some_and(|control| control.mail().is_dismissed())
+        })
+    }
     pub(crate) fn has_input(&self) -> bool {
         self.live_agent.is_some_and(|live| {
             waiting(self.mail(), live).any(|(_, post)| {
@@ -230,6 +238,10 @@ impl<'a> View<'a> {
     /// Whether the owner has an item in hand.
     pub(crate) fn active(&self) -> bool {
         self.live_agent.is_some_and(|live| live.active)
+    }
+    /// Whether anything may run in its shell.
+    pub(crate) fn may_run(&self) -> bool {
+        (self.live_agent).is_some_and(|live| live.active || live.background)
     }
     pub(crate) fn quiesced_since(&self) -> Option<Instant> {
         self.live_agent

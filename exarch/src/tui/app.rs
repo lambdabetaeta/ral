@@ -352,6 +352,8 @@ impl App {
             None
         } else if self.tabs.lingering(id) {
             Some(StateSpan::Ended)
+        } else if self.window.log().dismissed(id) {
+            Some(StateSpan::Dismissed)
         } else {
             let vitals = self.window.live_state(id).map(|live| &live.vitals);
             Some(StateSpan::of(vitals, self.window.now()))
@@ -544,32 +546,15 @@ impl App {
                 agent,
                 messages,
                 lost,
-            } => {
-                self.prompt_state.restore_stopped_prompts(messages);
-                if lost {
-                    let log = self.window.log();
-                    let name = log.name(agent).unwrap_or("?");
-                    let went = if log.dismissed(agent) {
-                        "dismissed"
-                    } else {
-                        "closed or cleared"
-                    };
-                    let note = format!(
-                        "{name} was {went} before it took your prompt, which is back in the draft"
-                    );
-                    self.push_note(self.tabs.focused(), &note);
-                }
-            }
+            } => self.give_back(agent, messages, lost),
             WindowEvent::Declined { agent, why, back } => {
-                // Use the original tab if it still accepts interface updates.
-                let tab = if self.tabs.attended(agent) {
-                    agent
-                } else {
-                    self.tabs.focused()
-                };
+                // Use the original tab if it is shown and still accepts interface updates.
+                let shown = self.tabs.attended(agent) && !self.window.log().dismissed(agent);
+                let tab = if shown { agent } else { self.tabs.focused() };
                 self.push_error(tab, &why);
-                self.prompt_state
-                    .restore_stopped_prompts(back.into_iter().collect());
+                if let Some(message) = back {
+                    self.give_back(agent, vec![message], false);
+                }
             }
             WindowEvent::Certified => self.release_copy(),
             WindowEvent::Trouble(why) => self.trouble(&why),
@@ -585,6 +570,41 @@ impl App {
             WindowEvent::Lost(why) => return Err(io::Error::other(why)),
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// Put `messages`, which `agent` did not take, before the draft if it has the focus, and else
+    /// into the history: a draft goes to whoever has the focus. `lost` if nobody asked for them.
+    fn give_back(&mut self, agent: AgentId, messages: Vec<UserMessage>, lost: bool) {
+        let focused = self.tabs.focused();
+        let here = agent == focused;
+        let place = if here {
+            self.prompt_state.restore_stopped_prompts(messages);
+            "is back in the draft"
+        } else {
+            for message in &messages {
+                if let Err(why) = self.prompt_state.keep(&message.text) {
+                    self.push_error(focused, &why);
+                }
+            }
+            if messages.iter().all(|message| message.pictures.is_empty()) {
+                "is in the history: Up brings it back"
+            } else {
+                "is in the history: Up brings it back, without its pictures"
+            }
+        };
+        let log = self.window.log();
+        let name = log.name(agent).unwrap_or("?");
+        let went = if log.dismissed(agent) {
+            "dismissed"
+        } else {
+            "closed or cleared"
+        };
+        let note = match (lost, here) {
+            (true, _) => format!("`{name}` was {went} before it took your prompt, which {place}"),
+            (false, false) => format!("your prompt to `{name}` {place}"),
+            (false, true) => return,
+        };
+        self.push_note(focused, &note);
     }
 
     /// What was asked over a lost link is not answered; an open dialog asks again.

@@ -5,7 +5,6 @@
 
 use super::gauge;
 use super::palette::{self, Col, PROMPT_INK, SLATE};
-use super::scrollback::Scrollback;
 use super::tabs::TabRow;
 use super::text::elide_middle;
 use crate::provider;
@@ -58,8 +57,8 @@ pub(super) fn nav(k: &KeyEvent, navigating: bool) -> Option<Nav> {
 }
 
 /// A promoted row's label and ink: the focused tab bracketed and bold, the rest
-/// spaced, dim while dying.
-fn focus_label(name: &str, hue: Color, focused: bool, dying: bool) -> (String, Style) {
+/// spaced, and `dim` where the agent does nothing any more.
+fn focus_label(name: &str, hue: Color, focused: bool, dim: bool) -> (String, Style) {
     let text = if focused {
         format!("[{name}]")
     } else {
@@ -69,7 +68,7 @@ fn focus_label(name: &str, hue: Color, focused: bool, dying: bool) -> (String, S
     if focused {
         style = style.add_modifier(Modifier::BOLD);
     }
-    if dying {
+    if dim {
         style = style.add_modifier(Modifier::DIM);
     }
     (text, style)
@@ -337,7 +336,7 @@ impl MatrixRow {
     ) -> Self {
         let (id, sb) = (row.id, row.sb);
         let hue = sb.agent().hue();
-        let dim = row.lingering;
+        let dim = row.lingering || row.dismissed;
         let idle = row.demoted;
         let demoted = idle.is_some();
 
@@ -366,7 +365,7 @@ impl MatrixRow {
             label,
             turns: match idle {
                 Some(idle) => idle_age_mark(idle),
-                None => turn_cells(sb, dim),
+                None => turn_cells(row),
             },
             tokens: provider::humanize_tokens(tokens),
             bar: gauge::size_bar_text(sb.lines_touched()),
@@ -420,15 +419,18 @@ fn idle_age_mark(idle: Duration) -> String {
 }
 
 /// The row's turn glyphs, most recent [`MATRIX_TURNS_W`] kept: `●` a turn that
-/// made a tool call, `○` one that did not.  A `dying` row — one in its linger
-/// window — leads with `√`, or `╳` if it ended on an error.
-fn turn_cells(sb: &Scrollback, dying: bool) -> String {
-    let mut s = String::new();
-    if dying {
-        s.push(if sb.last_is_error() { '╳' } else { '√' });
-    }
+/// made a tool call, `○` one that did not.  The row of an ended agent leads
+/// with `√`, or `╳` if it ended on an error, and of a dismissed one with `–`.
+fn turn_cells(row: &TabRow<'_>) -> String {
+    let mark = match (row.lingering, row.dismissed) {
+        (true, _) if row.sb.last_is_error() => Some('╳'),
+        (true, _) => Some('√'),
+        (false, true) => Some('–'),
+        (false, false) => None,
+    };
+    let mut s = String::from_iter(mark);
     let room = MATRIX_TURNS_W.saturating_sub(s.chars().count());
-    for had_call in sb.turns(room) {
+    for had_call in row.sb.turns(room) {
         s.push(if had_call { '●' } else { '○' });
     }
     s

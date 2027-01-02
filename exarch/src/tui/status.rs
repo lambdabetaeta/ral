@@ -26,6 +26,7 @@ pub(super) enum StateSpan {
         /// How long the agent's shell has been silent, if it is.
         silent: Option<Duration>,
     },
+    Dismissed,
     Ended,
 }
 
@@ -58,7 +59,7 @@ impl StateSpan {
                 silent,
                 ..
             } => silent,
-            Self::Active { .. } | Self::Ended => None,
+            Self::Active { .. } | Self::Dismissed | Self::Ended => None,
         }
     }
 
@@ -71,7 +72,7 @@ impl StateSpan {
             Self::Active { state, waited, .. } if state.pending() => {
                 Some(self.unheard().unwrap_or(waited))
             }
-            Self::Active { .. } | Self::Ended => None,
+            Self::Active { .. } | Self::Dismissed | Self::Ended => None,
         }
     }
 }
@@ -91,7 +92,7 @@ pub(super) fn rule_line(
     let slate = |text: String| Span::styled(text, Style::default().fg(SLATE));
     let timing = state.timing();
     let context = context_window
-        .filter(|&cap| cap > 0)
+        .filter(|&cap| cap > 0 && last_input > 0)
         .map(|cap| ((last_input.saturating_mul(100)).saturating_add(cap / 2) / cap).min(999));
     let lay = |tracks: bool, counts: bool, model: &str| {
         // The clock runs from the state's own start, so a streamed count that freezes under
@@ -107,7 +108,7 @@ pub(super) fn rule_line(
             ""
         })));
         left.extend([state_label(state), slate(format!("{SEP}{model}{SEP}"))]);
-        // An unknown window keeps its column and reads `?`.
+        // An unknown window, or a request not counted yet, keeps its column and reads `?`.
         match (context, tracks) {
             (Some(pct), true) => left.extend(ctx_ramp(pct)),
             (None, true) => left.push(slate(format!("ctx {} ", " ".repeat(CTX_BAR_W)))),
@@ -173,6 +174,7 @@ fn state_label(span: StateSpan) -> Span<'static> {
         } => (streamed_count(streamed), PURPLE),
         StateSpan::Active { .. } if span.unheard().is_some() => ("shell silent".into(), SLATE),
         StateSpan::Active { state, .. } => (state.label().to_owned(), SLATE),
+        StateSpan::Dismissed => ("dismissed".to_owned(), SLATE),
         StateSpan::Ended => ("ended".to_owned(), SLATE),
     };
     Span::styled(STATE_SLOT.left(&label), Style::default().fg(ink))

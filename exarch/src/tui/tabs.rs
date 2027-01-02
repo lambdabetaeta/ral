@@ -101,6 +101,7 @@ pub(super) struct TabRow<'a> {
     pub parent: Option<AgentId>,
     pub sb: &'a Scrollback,
     pub lingering: bool,
+    pub dismissed: bool,
     pub demoted: Option<Duration>,
 }
 
@@ -321,6 +322,7 @@ impl Tabs {
                     parent: t.parent,
                     sb: t.scrollback()?,
                     lingering: t.lingering(),
+                    dismissed: dismissed(t.id),
                     demoted: (t.id != focused).then(|| demoted(t.id)).flatten(),
                 })
             })

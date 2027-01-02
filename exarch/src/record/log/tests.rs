@@ -1282,12 +1282,15 @@ fn a_dismissal_leaves_what_came_by_itself_and_ends_by_a_post_that_may_wake() {
     exarchate.assert_refused(of_parent(), "may not wake it");
     let _ = dismiss(&mut exarchate, parent(ROOT));
     exarchate.assert_refused(of_parent(), "may not wake it");
+    let called_off = |exarchate: &Seeded| exarchate.log.control(CHILD).unwrap().mail().called_off();
+    assert!(called_off(&exarchate), "also when dismissed again");
 
     let _ = append(&mut exarchate, control(CHILD, post(LocalSender::Human)));
     assert_eq!(life(&exarchate, CHILD), Life::Idle);
     assert_eq!(life(&exarchate, GRAND), stands, "each is woken by itself");
 
     let _ = dismiss(&mut exarchate, parent(ROOT));
+    assert!(!called_off(&exarchate), "nothing was owed this time");
     let of_grandchild = Line::Decision(post_line(GRAND, vec![CHILD], Vec::new()));
     exarchate.assert_refused(of_grandchild, "may not wake it");
     let _ = append(&mut exarchate, of_parent());

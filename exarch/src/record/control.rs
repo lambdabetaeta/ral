@@ -107,6 +107,10 @@ impl ControlState {
         self.model.step_local(control)
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn mail(&self) -> &Mail {
         &self.mail
     }

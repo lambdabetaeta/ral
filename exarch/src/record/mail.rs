@@ -58,6 +58,8 @@ pub struct Mail {
     status: Option<(u64, Status<FOValue>)>,
     named: u64,
     opening_due: bool,
+    /// The latest dismissal failed an answer that was owed.
+    called_off: bool,
 }
 
 impl Mail {
@@ -69,6 +71,7 @@ impl Mail {
             status: None,
             named: 0,
             opening_due: true,
+            called_off: false,
         }
     }
 
@@ -110,6 +113,10 @@ impl Mail {
 
     pub fn is_dismissed(&self) -> bool {
         matches!(self.life, Life::Dismissed { .. })
+    }
+
+    pub(crate) fn called_off(&self) -> bool {
+        self.called_off
     }
 
     pub fn job(&self) -> Option<JobId> {
@@ -242,9 +249,11 @@ impl Mail {
     /// Dismiss: an answer owed fails, and only what came by itself is still to be read. The
     /// person's word stands, whoever dismisses again.
     pub(super) fn dismiss(&mut self, line: u64, parent: Option<AgentId>, by_person: bool) {
-        if self.owes(parent) {
+        let owed = self.owes(parent);
+        if owed {
             self.answer(line, Status::Failed(Cause::Dismissed));
         }
+        self.called_off = owed || self.is_dismissed() && self.called_off;
         self.answering = None;
         self.pending.retain(|_, post| !is_asked(&post.sender));
         let by_person = by_person || self.life == Life::Dismissed { by_person: true };

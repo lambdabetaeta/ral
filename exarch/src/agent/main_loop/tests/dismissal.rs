@@ -115,7 +115,12 @@ fn a_dismissal_returns_once_all_is_still_and_a_post_wakes_with_a_fresh_shell() {
     let asked = |row: &Record| matches!(row, Record::Forensic(Forensic::TurnStarted { .. }));
     let [read, asked] = [told.iter().position(read), told.iter().position(asked)];
     assert!(read.is_some() && read < asked, "{told:?}");
-    assert_eq!(told.iter().filter(|row| tells(row, "now woken")).count(), 1);
+    assert_eq!(
+        told.iter()
+            .filter(|row| tells(row, "was called off. Your helpers were dismissed too."))
+            .count(),
+        1
+    );
     assert!(
         told.iter().any(
             |row| matches!(row, Record::Transcript(Transcript::ToolResult(result))
@@ -210,13 +215,13 @@ fn a_dismissed_agent_outlives_whatever_becomes_of_its_shells() {
     assert!(began.elapsed() < WAIT, "the stop ends the wait");
 
     let told = until(&say("third"), &|row| answers(row, "third"));
-    assert!(told.iter().any(|row| tells(row, "now woken")));
+    assert!(told.iter().any(|row| tells(row, "told to end. Pins")));
     let _ = until(&dismiss, &|row| {
         matches!(row, Record::Forensic(Forensic::TeardownFailed { failure })
             if failure.contains("what it started may still run"))
     });
     stills();
     let told = until(&say("fourth"), &|row| answers(row, "fourth"));
-    assert!(told.iter().any(|row| tells(row, "now woken")));
+    assert!(told.iter().any(|row| tells(row, "told to end. Pins")));
     assert_eq!(factory.dialled(), 7);
 }

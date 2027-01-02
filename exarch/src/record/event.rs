@@ -155,7 +155,7 @@ impl Event {
             Record::Transcript(transcript) => Self::transcript(transcript),
             Record::Control(Control::Dismissed) => {
                 let words = "it does nothing until a message wakes it";
-                Some(Self::new(Sign::Note, "dismissed", None, words))
+                Some(Self::new(Sign::Note, "dismissed:", None, words))
             }
             Record::Control(_) => None,
             Record::Display(display) => Self::display(display),

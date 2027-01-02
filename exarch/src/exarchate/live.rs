@@ -260,6 +260,13 @@ impl LiveStates {
             .map(|(&agent, live)| (agent, live.vitals.state, live.vitals.since))
     }
 
+    /// Whether an agent other than `agent` has a command in hand.
+    pub(crate) fn others_evaluate(&self, agent: AgentId) -> bool {
+        (self.0.iter()).any(|(&id, live)| {
+            id != agent && live.death.is_none() && live.vitals.state == AgentState::Evaluating
+        })
+    }
+
     /// Whether there were roots, and all have gone.
     pub(crate) fn ended(&self) -> bool {
         let mut roots = self.0.values().filter(|live| live.root).peekable();
